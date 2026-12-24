@@ -12,7 +12,7 @@ See [what was measured on specific binaries](docs/verified-share.md).
 
 | Goal | Start here | What you need |
 |---|---|---|
-| Run without building Rattle or installing Python | [CPU container and two example searches](docs/container-runtime.md) | A reviewed image and its independent pins, Docker on Linux x86-64 with AVX2 |
+| Run without building Rattle or installing Python | [CPU container and two example searches](docs/container-runtime.md) | The Dockerfile and independent pins, Docker on Linux x86-64 with AVX2 |
 | Rebuild the engine with a prebuilt Rattle compiler | [Install the pinned compiler and standalone AnTT](containers/toolchain/README.md#receiver) | A reviewed tool image, authenticated sources and the native build dependencies below |
 | Run an existing package | [Install the runtime and check the CLI](docs/preview-runtime.md#use-an-existing-package) | A trusted package, an independently saved manifest digest, Linux x86-64 with AVX2 and Python 3.12 |
 | Try a first search without external data | [Generate a synthetic pocket and check two searches](docs/preview-portable.md) | The runtime above and three scripts for search and independent readback. This checks execution and repeatability only. |
@@ -23,8 +23,9 @@ See [what was measured on specific binaries](docs/verified-share.md).
 
 The source code in this repository is licensed under [Apache-2.0](LICENSE).
 This development preview provides source and reproducible build materials.
-Prebuilt CPU packages and runtime images are distributed with the release
-checksums and notices in this repository. The current source and CPU package are
+The prebuilt CPU package is distributed with the release checksums. The
+runtime Docker recipe is included, while the reviewed registry image remains
+pending. The current source and CPU package are
 available from the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview).
 If you have only this source tree, start with the native build. The
 reference executable and its objects are used solely for separate
