@@ -2,10 +2,15 @@
 
 Use a Linux x86-64 CPU with AVX2 and a Linux Docker daemon. The runtime
 includes the numerical executable, the ud2 launcher and Python dependencies.
-It has no Rattle compiler. There is no approved public image yet.
-Use an independently approved image ID from a local load or the full
-repository reference with its registry digest. A local image ID and a
-registry manifest digest identify different objects.
+It has no Rattle compiler. A Docker save archive for candidate C is available
+in the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview)
+as `unidock-rattle-0.1.0-cpu-preview-image.tar.gz`. Load it locally and use
+the resulting image ID. A Docker Hub registry reference is not published yet.
+The archive was built and run on the dedicated Linux host. Its finite
+container audit is disclosed as blocked because generic base-image, Python
+and RDKit strings matched the audit vocabulary. The package binding matched
+candidate C and the exact private-marker scan was clean. This preview does
+not claim that the finite audit passed.
 
 The container installs the locked RDKit wheel and omits its optional
 `rdkit/Data/Fonts/Amadeus.ttf` drawing font. The accompanying license note

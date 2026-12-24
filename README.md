@@ -12,7 +12,7 @@ See [what was measured on specific binaries](docs/verified-share.md).
 
 | Goal | Start here | What you need |
 |---|---|---|
-| Run without building Rattle or installing Python | [CPU container and two example searches](docs/container-runtime.md) | The Dockerfile and independent pins, Docker on Linux x86-64 with AVX2 |
+| Run without building Rattle or installing Python | [CPU container and two example searches](docs/container-runtime.md) | The public CPU image archive or a local Docker build, Docker on Linux x86-64 with AVX2 |
 | Rebuild the engine with a prebuilt Rattle compiler | [Install the pinned compiler and standalone AnTT](containers/toolchain/README.md#receiver) | A reviewed tool image, authenticated sources and the native build dependencies below |
 | Run an existing package | [Install the runtime and check the CLI](docs/preview-runtime.md#use-an-existing-package) | A trusted package, an independently saved manifest digest, Linux x86-64 with AVX2 and Python 3.12 |
 | Try a first search without external data | [Generate a synthetic pocket and check two searches](docs/preview-portable.md) | The runtime above and three scripts for search and independent readback. This checks execution and repeatability only. |
@@ -24,8 +24,9 @@ See [what was measured on specific binaries](docs/verified-share.md).
 The source code in this repository is licensed under [Apache-2.0](LICENSE).
 This development preview provides source and reproducible build materials.
 The prebuilt CPU package is distributed with the release checksums. The
-runtime Docker recipe is included, while the reviewed registry image remains
-pending. The current source and CPU package are
+runtime Docker recipe and a Docker save archive of the candidate C image are
+included. A Docker Hub registry reference is still pending. The current source,
+CPU package and image archive are
 available from the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview).
 If you have only this source tree, start with the native build. The
 reference executable and its objects are used solely for separate
@@ -203,9 +204,10 @@ curl -fL --retry 5 --retry-all-errors -o "$dir/rattle.tar.gz" \
 
 `JOBS` sets the bootstrap parallelism and defaults to 2. The runtime image
 contains the package under `/opt/udr` with PyYAML and RDKit, runs as an
-unprivileged user and starts `ud2`. The end-to-end image build has not yet
-been run on this revision. The [runtime recipe](containers/runtime/Dockerfile)
-packages an already reviewed build instead and is described in the
+unprivileged user and starts `ud2`. The end-to-end image build has been run for
+candidate C. The resulting image config ID and archive checksum are recorded
+in the release evidence. The [runtime recipe](containers/runtime/Dockerfile)
+packages the pinned distribution context and is described in the
 [container guide](docs/container-runtime.md).
 
 ## Build the native CPU package

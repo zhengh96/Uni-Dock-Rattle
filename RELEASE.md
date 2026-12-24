@@ -16,6 +16,17 @@ targeted negative controls. The proof records cover the stated modules and
 their assumptions. They do not prove every docking trajectory, physical
 binding result, ranking decision or optimization stopping point.
 
+The release also contains `unidock-rattle-0.1.0-cpu-preview-image.tar.gz`, a
+Docker save archive built from candidate C. Its SHA-256 is
+`cf9e237b8b6716cbfa9c76ddb57ef4a4fa371682f62e01c7e0743c57f274eceb`. Load the
+archive with `docker load` on Linux x86-64 with AVX2. The runtime image was
+executed as UID 65532 with a read-only root, no network and dropped
+capabilities. The finite image audit returned `blocked` on generic
+base-image, Python and RDKit vocabulary matches. Package binding matched
+candidate C, and an exact scan found no internal paths, private repository
+names, GitHub tokens or OpenSSH private-key markers. This preview does not
+claim that the finite audit passed.
+
 Use the synthetic first-run guide before providing real prepared DMS inputs.
 Real inputs, output poses and benchmark records remain the responsibility of
 the user. The CPU preview has no GPU backend and does not prepare raw
