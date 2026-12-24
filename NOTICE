@@ -1,9 +1,8 @@
 Uni-Dock-Rattle
 Copyright 2026 Hang Zheng
 
-This product includes software derived from Uni-Dock
-(https://github.com/dptech-corp/unidock-agent, revision
-bd2c5a876ac95e2047f53b2faf5c34325614fa6e),
+This product includes software derived from the upstream unidock-agent
+source at revision bd2c5a876ac95e2047f53b2faf5c34325614fa6e,
 licensed under the Apache License, Version 2.0. The following files contain
 portions reimplemented for Rattle by Hang Zheng in 2026:
 
