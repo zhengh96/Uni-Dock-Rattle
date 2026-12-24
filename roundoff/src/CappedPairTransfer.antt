@@ -1,0 +1,123 @@
+-- The reference factor depends on the sign of the real energy, not on
+-- the result of the IEEE comparison in curl. Both laws hold across zero.
+from DockRoundoff.Exponential use product
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, stable, ℝ_algebra
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, square, to_≡, ◌&◌, ◌✕◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, inv, max, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, max-eq_left, max-eq_right, mul-inv
+from reals.Field.Size use ≤_cases
+from reals.Field.Strict use zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Order use max-≤, ≤-max_left, ≤-max_right
+from std.Logic use inr
+from std.Path use subst, ◌≡◌
+
+abbrev ten : ℝ
+ten = rat (10 // 1)
+
+abbrev positive : ℝ → ℝ
+positive x = max x 𝟘
+
+pub safe : (x : ℝ) → 𝟘 < ten + positive x
+safe x = <_of_<_of_≤ _ _ _ (zero-lt-one ℝ)
+    (lin (≤-max_right ℝ_algebra x 𝟘) (reify atom) unfold follows in tt)
+
+abbrev pub scale : ℝ → ℝ
+scale x = ten * inv (ten + positive x) (inr (safe x))
+
+abbrev pub capped : ℝ → ℝ
+capped x = x * scale x
+
+abbrev pub partial : ℝ → ℝ → ℝ
+partial x g = g * (scale x * scale x)
+
+law : (x : ℝ) → (ten + positive x) * scale x ≡ ten
+law x = to_≡ (lin (of_≡ (mul-inv (ten + positive x) (inr (safe x))))
+    (reify atom) unfold follows in tt)
+
+hot : (x : ℝ) → 𝟘 ≤ x → (ten + x) * scale x ≡ ten
+hot x h = subst (λ z. (ten + z) * scale x ≡ ten) (max-eq_left ℝ x 𝟘 h) (law x)
+
+pub identify : (x t : ℝ) → 𝟘 ≤ x → (ten + x) * t ≡ ten → t ≡ scale x
+identify x t nonnegative h =
+    to_≡ (lin (multiple t (of_≡ (hot x nonnegative)) & multiple (scale x) (of_≡ h))
+        (reify atom) unfold follows in tt)
+
+pub cold : (x : ℝ) → x ≤ 𝟘 → scale x ≡ 𝟙
+cold x h =
+    let p = subst (λ z. (ten + z) * scale x ≡ ten) (max-eq_right ℝ x 𝟘 h) (law x) in
+    to_≡ (lin (of_≡ p) (reify atom) unfold follows in tt)
+
+limits : (x : ℝ) → (𝟘 ≤ scale x) × (scale x ≤ 𝟙)
+limits x =
+    let t = scale x in
+    let h = ≤-max_right ℝ_algebra x 𝟘 in
+    let p = of_≡ (law x) in
+    let lo : 𝟘 ≤ t = lin (multiple t p & square t & h ✕ square t)
+        (reify atom) unfold follows in tt in
+    (lo, lin (p & h ✕ lo) (reify atom) unfold follows in tt)
+
+pub unit : (x : ℝ) → abs (scale x) ≤ 𝟙
+unit x = let h = limits x in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) h.1
+
+-- Inside the positive branch the secant slope is the product of the
+-- endpoint factors. Across zero each positive endpoint moves toward 0.
+both : (x y e : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → abs (x - y) ≤ e → abs (capped x - capped y) ≤ e
+both x y e X Y close =
+    let u = scale x in
+    let v = scale y in
+    let p = of_≡ (hot x X) in
+    let q = of_≡ (hot y Y) in
+    let bound = product _ _ _ _ (product _ _ _ _ close (unit x)) (unit y) in
+    let h = p & q & multiple v p & multiple u q & of_abs_le _ _ bound in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+mixed : (x y e : ℝ) → x ≤ 𝟘 → 𝟘 ≤ y → abs (x - y) ≤ e → abs (capped x - capped y) ≤ e
+mixed x y e X Y close =
+    let v = limits y in
+    let h = X & Y ✕ v.0 & Y ✕ v.1 & of_abs_le _ _ close & multiple x (of_≡ (cold x X)) in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+reverse : (x y e : ℝ) → abs (x - y) ≤ e → abs (y - x) ≤ e
+reverse x y e close =
+    let h = of_abs_le _ _ close in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+pub contraction : (x y e : ℝ) → abs (x - y) ≤ e → abs (capped x - capped y) ≤ e
+contraction x y e close =
+    ≤_cases x 𝟘 (stable _ _)
+      (λ X. ≤_cases y 𝟘 (stable _ _)
+        (λ Y. rw (cold x X, cold y Y)
+            (let h = of_abs_le _ _ close in
+             abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)))
+        (λ Y. mixed x y e X Y close))
+      (λ X. ≤_cases y 𝟘 (stable _ _)
+        (λ Y. reverse _ _ _ (mixed y x e Y X (reverse x y e close)))
+        (λ Y. both x y e X Y close))
+
+clip : (x y e : ℝ) → abs (x - y) ≤ e → positive x ≤ positive y + e
+clip x y e close =
+    let h = of_abs_le _ _ close & ≤-max_left ℝ_algebra y 𝟘 & ≤-max_right ℝ_algebra y 𝟘 in
+    max-≤ ℝ_algebra x 𝟘 _ (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt)
+
+pub sensitivity : (x y e : ℝ) → abs (x - y) ≤ e
+    → abs (scale x * scale x - scale y * scale y) ≤ rat (1 // 5) * e
+sensitivity x y e close =
+    let u = scale x in
+    let v = scale y in
+    let h = clip x y e close & clip y x e (reverse _ _ _ close) in
+    let dist = abs_le (positive x - positive y) e (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) in
+    let scaled = product _ _ _ _ (product _ _ _ _ dist (unit x)) (unit y) in
+    let p = multiple v (of_≡ (law x)) & multiple u (of_≡ (law y)) & of_abs_le _ _ scaled in
+    let delta = abs_le (u - v) (rat (1 // 10) * e) (lin p (reify atom) unfold follows in tt)
+        (lin p (reify atom) unfold follows in tt) in
+    let q = limits x & limits y in
+    let sum = abs_le (u + v) (rat (2 // 1)) (lin q (reify atom) unfold follows in tt)
+        (lin q (reify atom) unfold follows in tt) in
+    let z = of_abs_le _ _ (product _ _ _ _ delta sum) in
+    abs_le _ _ (lin z (reify atom) unfold follows in tt) (lin z (reify atom) unfold follows in tt)

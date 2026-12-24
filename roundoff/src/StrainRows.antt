@@ -1,0 +1,123 @@
+-- With a gradient buffer present, a nondegenerate dihedral contributes
+-- one energy and four ordered triplets. Skipped rows affect neither fold.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainSweep as X
+from Physics use product, zero
+from RattleFloats.Ieee use Float
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub record Site : Type 1 where
+  pub index : ℕ
+  pub jac : G.Coordinate → Float
+  pub slope : G.Coordinate → F.Ref
+  pub bound : G.Coordinate → ℚ
+  pub out : N.strain_write_result
+
+pub record Term : Type 1 where
+  pub energy : Float
+  pub value : F.Ref
+  pub total : Float
+  pub rate : Float
+  pub derivative : F.Ref
+  pub a : Site
+  pub b : Site
+  pub c : Site
+  pub d : Site
+
+pub data Row : Type 1 where
+  skipped : Row
+  active : Term → Row
+
+abbrev pub at_site : Term → Site → X.Entry
+at_site t s = record { index = s.index; rate = t.rate; reference = t.derivative;
+    jac = s.jac; slope = s.slope; bound = s.bound; out = s.out }
+
+abbrev pub entries : List Row → List X.Entry
+entries [] = []
+entries (skipped ∷ rs) = entries rs
+entries (active t ∷ rs) =
+    at_site t t.a ∷ at_site t t.b ∷ at_site t t.c ∷ at_site t t.d ∷ entries rs
+
+abbrev pub scores : List Row → E.Events
+scores [] = []
+scores (skipped ∷ rs) = scores rs
+scores (active t ∷ rs) = (true, t.energy, t.total, t.value.0, t.value.1) ∷ scores rs
+
+-- Each site reads the latest triplet, including writes in prior rows.
+abbrev pub Receipts : Float → X.Field → Float → ℚ → List Row → Type 0
+Receipts w g s m [] = Unit
+Receipts w g s m (skipped ∷ rs) = Receipts w g s m rs
+Receipts w g s m (active t ∷ rs) =
+    let i = at_site t t.a in let j = at_site t t.b in
+    let k = at_site t t.c in let l = at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let v = X.next u k in
+    E.Add s t.energy t.total × F.Tracks t.energy t.value × E.Room m t.energy ×
+    X.Call w g i × X.Call w h j × X.Call w u k × X.Call w v l ×
+    Receipts w (X.next v l) t.total (E.advance m t.energy) rs
+
+pub unpack : (w : Float) (g : X.Field) (s : Float) (m : ℚ) (rs : List Row) →
+    Receipts w g s m rs →
+    E.Calls s (scores rs) × E.Local (scores rs) × E.Fits m (scores rs) ×
+    X.Calls w g (entries rs)
+unpack w g s m [] receipts = (tt, tt, tt, tt)
+unpack w g s m (skipped ∷ rs) receipts = unpack w g s m rs receipts
+unpack w g s m (active t ∷ rs) receipts =
+    let i = at_site t t.a in let j = at_site t t.b in
+    let k = at_site t t.c in let l = at_site t t.d in
+    let after = X.next (X.next (X.next (X.next g i) j) k) l in
+    let rest = unpack w after t.total (E.advance m t.energy) rs receipts.7 in
+    ((receipts.0, rest.0), (receipts.1, rest.1), (receipts.2, rest.2),
+     (receipts.3, (receipts.4, (receipts.5, (receipts.6, rest.3)))))
+
+-- Independent specification of each update. No observed output or
+-- intermediate product appears on the right of the history identity.
+abbrev push : Float → G.Coordinate → Site → Z.Write
+push f a s = (s.index, Z.plus (product f (s.jac a)))
+
+abbrev pub increments : Float → G.Coordinate → List Row → List Z.Write
+increments w a [] = []
+increments w a (skipped ∷ rs) = increments w a rs
+increments w a (active t ∷ rs) =
+    let f = product w t.rate in
+    push f a t.a ∷ push f a t.b ∷ push f a t.c ∷ push f a t.d ∷ increments w a rs
+
+pub history : (w : Float) (a : G.Coordinate) (rs : List Row) →
+    X.writes w a (entries rs) ≡ increments w a rs
+history w a [] = refl
+history w a (skipped ∷ rs) = history w a rs
+history w a (active t ∷ rs) =
+    let f = product w t.rate in
+    ap (λ tail. push f a t.a ∷ push f a t.b ∷ push f a t.c ∷ push f a t.d ∷ tail)
+        (history w a rs)
+
+pub finish : (rs : List Row) (w old : Float) (r : N.strain_finish_result)
+    (p prior : F.Ref) (m : ℚ) (g : X.Field) (v : X.Reference) →
+    Receipts w g zero Q.𝟘 rs → F.Tracks w p → E.State old m prior.0 prior.1 →
+    X.Matches g v → S.Room w (E.final zero (scores rs)) → E.Room m r.0 →
+    N.strain_finish old w (E.final zero (scores rs)) r →
+    let sum = E.final zero (scores rs) in let es = entries rs in
+    (sum ≡ full zero (E.terms (scores rs))) ×
+    (r.0 ≡ product w sum) × S.Add old r.0 r.1 m prior (S.target w sum p (S.subtotal (scores rs))) ×
+    ((a : G.Coordinate) (i : ℕ) →
+        (X.final g es a i ≡ Z.fold (g a i) (Z.history i (increments w a rs))) ×
+        F.Tracks (X.final g es a i) (X.reference w p v es a i))
+finish rs w old r p prior m g v receipts weight incoming field space room post =
+    let facts = unpack w g zero Q.𝟘 rs receipts in
+    let sum = E.from_zero (scores rs) facts.0 facts.1 facts.2 in
+    let score = S.finish (scores rs) w old r p prior m facts.0 facts.1 facts.2
+        weight incoming space room post in
+    let result = X.ordered w p g v (entries rs) weight field facts.3 in
+    (sum.0, score.0, score.1, λ a i.
+        ((result a i).0 ∙ ap (λ xs. Z.fold (g a i) (Z.history i xs)) (history w a rs),
+         (result a i).1))

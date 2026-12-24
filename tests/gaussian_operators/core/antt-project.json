@@ -1,0 +1,21 @@
+{
+  "name": "CoreSpec",
+  "src": "../../../../toolchain/rattle/library/core/specs",
+  "mounts": {
+    "Rattle.core.specs": ".",
+    "RattleAssertions": "../../../../toolchain/rattle/logic/assertions",
+    "RattleFloats": "../../../../toolchain/rattle/logic/floats",
+    "RattleGenerated": "../../../../toolchain/rattle/logic/generated",
+    "RattleIeee": "../../../../toolchain/rattle/logic/semantics/ieee",
+    "RattleIntegers": "../../../../toolchain/rattle/logic/semantics/integers",
+    "RattleLanguage": "../../../../toolchain/rattle/logic/semantics/language",
+    "RattleOwnership": "../../../../toolchain/rattle/logic/ownership",
+    "RattleSep": "../../../../toolchain/rattle/logic/sep",
+    "RattleSpecs": "../../../../toolchain/rattle/logic/specs",
+    "RattleTriples": "../../../../toolchain/rattle/logic/triples",
+    "RattleTypes": "../../../../toolchain/rattle/logic/types",
+    "native": "../../../../toolchain/antt/lib/native",
+    "reals": "../../../../toolchain/antt/lib/reals",
+    "std": "../../../../toolchain/antt/lib"
+  }
+}

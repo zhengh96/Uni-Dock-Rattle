@@ -1,0 +1,82 @@
+from Rattle.core.specs.Numbers.F64.Operators use IsDifference, IsQuotient, IsSum
+from Rattle.physics.crate.proofs.Operators use default_tactic
+use Rattle.physics.specs as Physics
+from Rattle.physics.specs use diff, response, same, slope, zero
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Float use Float, binary64, canonicalize, fin, nan
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use le
+from RattleOwnership.Values use or_nan, plain
+from RattleTyping.Scalars {0} use Compared, InRange, converted, floats, rounding
+from std.Bool use Bool, false, true
+from std.Logic use ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- The dialect lowers subtraction and division in place. Match its two
+-- RoundingCast operands and the ChooseBits result to the core contracts.
+abbrev cast : Float → Float
+cast a = (converted rounding (floats (plain binary64)) (floats (or_nan binary64)) a).result
+
+abbrev Difference : Float → Float → Float → Type 0
+Difference a b r = canonicalize r ≡ sub binary64 (cast a) (cast b)
+
+abbrev Quotient : Float → Float → Float → Type 0
+Quotient a b r = canonicalize r ≡ div binary64 (cast a) (cast b)
+
+pub lowered : (a b r : Float)
+    → (IsDifference binary64 a b r ≡ Difference a b r) ×
+      (IsQuotient binary64 a b r ≡ Quotient a b r)
+lowered a b r = (refl, refl)
+
+pub record Number : Type 0 where
+    pub value : Float
+    pub range : InRange (floats (plain binary64)) value
+
+pub surface_gap : (r radii gap : Number)
+    → Difference r.value radii.value gap.value → same gap.value (diff r.value radii.value)
+surface_gap = first_of (grind_qf, grind default_tactic)
+
+-- The upper sum and comparison are executed only when the lower test succeeds.
+pub pocket_axis : (low high x lower upper : Number) (result : Bool)
+    → Difference low.value (fin false 1 (pos 3)) lower.value
+    → ((Compared le (floats (plain binary64)) false lower.value x.value × (result ≡ false)) ⊎
+       (Compared le (floats (plain binary64)) true lower.value x.value ×
+        IsSum binary64 high.value (fin false 1 (pos 3)) upper.value ×
+        Compared le (floats (plain binary64)) result x.value upper.value))
+    → result ≡ Physics.pocket_axis low.value high.value x.value
+pocket_axis = first_of (grind_qf, grind default_tactic)
+
+abbrev one : Float
+one = fin false 1 (pos 0)
+
+pub record Interior (x lo hi v s : Number) : Type 0 where
+    pub width : Number
+    pub num : Number
+    pub span : Difference hi.value lo.value width.value
+    pub left : Difference hi.value x.value num.value
+    pub divided : Quotient num.value width.value v.value
+    pub derivative : Quotient (fin true 1 (pos 0)) width.value s.value
+
+-- Comparisons are scalar operations. A false result can include a NaN.
+abbrev Trace : (x lo hi v s : Number) → Type 0
+Trace x lo hi v s =
+    (Compared le (floats (plain binary64)) true x.value lo.value × (v.value ≡ one) × (s.value ≡ zero)) ⊎
+    (Compared le (floats (plain binary64)) false x.value lo.value ×
+        ((Compared le (floats (plain binary64)) true hi.value x.value × (v.value ≡ zero) × (s.value ≡ zero)) ⊎
+         (Compared le (floats (plain binary64)) false hi.value x.value × Interior x lo hi v s)))
+
+pub descending_value : (x lo hi v s : Number)
+    → Trace x lo hi v s → same v.value (response x.value lo.value hi.value)
+descending_value = first_of (grind_qf, grind default_tactic)
+
+pub descending_slope : (x lo hi v s : Number)
+    → Trace x lo hi v s → same s.value (slope x.value lo.value hi.value)
+descending_slope = first_of (grind_qf, grind default_tactic)
+
+pub edges :
+    let n = nan true true 7 in
+    (response zero zero zero ≡ one) × (slope zero zero one ≡ zero) ×
+    (response one zero one ≡ zero) × (slope one zero one ≡ zero) ×
+    Compared le (floats (plain binary64)) false n zero ×
+    Compared le (floats (plain binary64)) false one n × (slope n zero one ≡ fin true 1 (pos 0))
+edges = (refl, refl, refl, refl, refl, refl, refl)

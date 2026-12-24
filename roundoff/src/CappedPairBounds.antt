@@ -1,0 +1,161 @@
+-- Range proof for the exact fields read by curl. Neither switch
+-- endpoints nor the sign or activity of a charge is restricted here.
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.Hbond as B
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+from Physics use zero
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, inv, leb, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌, ◌-◌ as ◌-ᵣ◌, ◌//◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use leb→≤, total, ℚ_algebra, ≤_antisymm, ≤→leb
+from reals.Solver.Order use abs-≤
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use sym, refl, ◌∙◌, ◌≡◌
+
+-- With r = 1, f = 1, q = 16 and zero incoming contact terms, the
+-- actual electrostatic contract alone exceeds the original limit 128.
+pub charged_example :
+    let one = fin false 1 (pos 0) in
+    let two = fin false 1 (pos 1) in
+    let energy = fin false 83 (pos 4) in
+    let slope = fin true 83 (pos 5) in
+    E.Contract one one (fin false 1 (pos 4)) zero zero
+        (one, zero, one, energy, two, energy, energy, slope) ×
+    (Q.◌<◌ (nat 128) (val energy))
+unfolding computes tests val
+charged_example = ((refl, refl, refl, refl, refl, refl, refl, refl), λ bad. bad)
+
+-- Cancellation at the electrostatic handoff. At d = 0 use incoming
+-- energy e as the near Gaussian coefficient and all other terms zero.
+-- Although r = 1 and q = 1 yield positive exact energy, curl sees zero.
+pub cancellation :
+    let one = fin false 1 (pos 0) in
+    let two = fin false 1 (pos 1) in
+    let f = fin false 4503599627370497 (negsuc 58) in
+    let e = fin true 5840605766746113 (negsuc 52) in
+    let a = fin false 5840605766746113 (negsuc 52) in
+    let s = fin true 5840605766746113 (negsuc 51) in
+    E.Contract one f one e zero (one, zero, one, a, two, a, zero, s) ×
+    (lt zero zero ≡ false) ×
+    (val e + (83 // 1) *ᵣ val f ≡ 19 // 576460752303423488) ×
+    (Q.◌<◌ Q.𝟘 (val e + (83 // 1) *ᵣ val f))
+unfolding computes tests val
+cancellation = ((refl, refl, refl, refl, refl, refl, refl, refl),
+                refl, ≤_antisymm _ _ tt tt, λ bad. bad)
+
+opposite : (x y : ℚ) → leb x y ≡ false → y ≤ᵣ x
+opposite x y h = total x y (λ bad. false≢true (sym h ∙ true_of_T _ (≤→leb x y bad)))
+
+inverse : (x : ℚ) → Q.𝟙 ≤ᵣ x → Q.abs (inv x) ≤ᵣ Q.𝟙
+inverse x h =
+    let positive : Q.◌<◌ Q.𝟘 x = S.lin h (reify S.atom) unfold S.follows in tt in
+    let unit = mul-inv_of_pos x positive in
+    let pos = total (inv x) Q.𝟘 (inv-pos x positive) in
+    let facts = unit & pos & h ✕ pos in
+    abs-≤ ℚ_algebra _ _ (S.lin facts (reify S.atom) unfold S.follows in tt)
+        (S.lin facts (reify S.atom) unfold S.follows in tt)
+
+clamp : (r : ℚ) (on : Bool) → E.right r ≡ on →
+    (Q.abs (inv (E.clamped r)) ≤ᵣ Q.𝟙) ×
+    (Q.abs (E.value r) ≤ᵣ Q.𝟙 → Q.abs (E.applied r) ≤ᵣ Q.𝟙)
+unfolding computes
+clamp r true h = rw h (inverse r (leb→≤ Q.𝟙 r (T_of_true _ h)), λ p. p)
+clamp r false h = rw h (tt, λ _. tt)
+
+switch : (r : ℚ) (lo hi : Bool) → leb r (nat 6) ≡ lo → leb (nat 8) r ≡ hi →
+    (Q.abs (E.value r) ≤ᵣ Q.𝟙) × (Q.abs (E.gradient r) ≤ᵣ 1 // 2)
+switch r true hi l h = rw l (unfold computes in (tt, tt))
+switch r false true l h = rw (l, h) (unfold computes in (tt, tt))
+switch r false false l h =
+    let range = opposite r (nat 6) l & opposite (nat 8) r h in
+    let bound = abs-≤ ℚ_algebra ((nat 8 -ᵣ r) *ᵣ (1 // 2)) Q.𝟙
+        (S.lin range (reify S.atom) unfold S.follows in tt)
+        (S.lin range (reify S.atom) unfold S.follows in tt) in
+    rw (l, h) (bound, unfold computes in tt)
+
+-- The H-bond direction coefficient has magnitude at most one even
+-- at the two knots of the ramp with the binary64 lower endpoint.
+bond : (d : ℚ) (lo hi : Bool) → leb d B.lower ≡ lo → leb Q.𝟘 d ≡ hi →
+    Q.abs (B.value d) ≤ᵣ Q.𝟙
+bond d true hi l h = rw l (unfold computes in tt)
+bond d false true l h = rw (l, h) (unfold computes in tt)
+bond d false false l h =
+    let width = Q.𝟘 -ᵣ B.lower in
+    let q = inv width in
+    let pos : Q.𝟘 ≤ᵣ q = unfold computes in tt in
+    let eq = mul-inv_of_pos width (unfold computes in λ bad. bad) in
+    let range = opposite d B.lower l ✕ pos & opposite Q.𝟘 d h ✕ pos & eq in
+    let bound = abs-≤ ℚ_algebra ((Q.𝟘 -ᵣ d) *ᵣ q) Q.𝟙
+        (S.lin range (reify S.atom) unfold S.follows in tt)
+        (S.lin range (reify S.atom) unfold S.follows in tt) in
+    rw (l, h) bound
+
+lift : (x m : ℚ) → Q.abs x ≤ᵣ m → abs (rat {R = ℝ} x) ≤ rat m
+lift x m h = rw (← rat-abs ℝ_algebra x) (rat_mono _ _ h)
+
+bounded : (x : Float) (m : ℚ) → Good x → abs (real x) ≤ rat m → Bounded x m
+bounded x m X h = (X, rat_reflects (Q.abs (val x)) m (rw (rat-abs ℝ_algebra (val x)) h))
+
+direction : (d k : Float) (on : Bool) → Bounded k (nat 1) →
+    abs (cond on (real k * rat (B.value (val d))) 𝟘) ≤ 𝟙
+direction d k false K = lift Q.𝟘 Q.𝟙 (unfold computes in tt)
+direction d k true K =
+    let p = lift (B.value (val d)) Q.𝟙 (bond (val d) _ _ refl refl) in
+    let h = of_abs_le _ _ (product _ _ _ _ (size k _ K) p) in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+charges : (r f q : Float) → Bounded f (nat 1) → Bounded q (nat 16) →
+    (abs (I.potential r f q) ≤ rat (nat 1328)) × (abs (I.rate r f q) ≤ rat (nat 3320))
+charges r f q F Q =
+    let x = val r in
+    let (c, a) = clamp x _ refl in
+    let (v, g) = switch x _ _ refl refl in
+    let unit = lift (inv (E.clamped x)) _ c in
+    let scale = lift (83 // 1) (nat 83) (unfold computes in tt) in
+    let factor = product _ _ _ _ (product _ _ _ _ scale (size f _ F)) (size q _ Q) in
+    let amplitude = product _ _ _ _ factor (product _ _ _ _ unit unit) in
+    let two = lift (2 // 1) (nat 2) (unfold computes in tt) in
+    let decay = product _ _ _ _ (product _ _ _ _ two (lift _ _ (a v))) unit in
+    let h = of_abs_le _ _ decay & of_abs_le _ _ (lift _ _ g) in
+    let rate = abs_le (rat (E.gradient x) - rat (2 // 1) * rat (E.applied x) * rat (inv (E.clamped x)))
+        (rat (5 // 2)) (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let e = of_abs_le _ _ (product _ _ _ _ amplitude (lift _ _ v)) in
+    let s = of_abs_le _ _ (product _ _ _ _ amplitude rate) in
+    (abs_le _ _ (lin e (reify atom) unfold follows in tt) (lin e (reify atom) unfold follows in tt),
+     abs_le _ _ (lin s (reify atom) unfold follows in tt) (lin s (reify atom) unfold follows in tt))
+
+abbrev pub Inputs : I.Result → Type 0
+Inputs z = Bounded z.1.6 (nat 2048) × Bounded z.1.7 (nat 4352) × Bounded z.0.2.2 (nat 2)
+
+pub ranges : (d a b w h t k angle : Float) (hydro aromatic active : Bool)
+    (r f q : Float) (z : I.Result)
+    → Bounded k (nat 1) → Bounded f (nat 1) → Bounded q (nat 16)
+    → I.Guarantees d a b w h t k angle hydro aromatic active r f q z → Inputs z
+ranges d a b w h t k angle hydro aromatic active r f q z K F Q p =
+    let (u, v) = charges r f q F Q in
+    let e = of_abs_le _ _ (size _ _ p.1) & of_abs_le _ _ u & of_abs_le _ _ p.3.3 in
+    let s = of_abs_le _ _ (size _ _ p.2) & of_abs_le _ _ v & of_abs_le _ _ p.3.4 in
+    let g = of_abs_le _ _ (direction d k (C.active active d) K) & of_abs_le _ _ p.4.2 in
+    (bounded _ _ p.3.0.6 (abs_le _ _ (lin e (reify atom) unfold follows in tt)
+                                     (lin e (reify atom) unfold follows in tt)),
+     bounded _ _ p.3.0.7 (abs_le _ _ (lin s (reify atom) unfold follows in tt)
+                                     (lin s (reify atom) unfold follows in tt)),
+     bounded _ _ p.0.6.2 (abs_le _ _ (lin g (reify atom) unfold follows in tt)
+                                     (lin g (reify atom) unfold follows in tt)))

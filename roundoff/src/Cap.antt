@@ -1,0 +1,116 @@
+-- Finite-error transfer through the soft cap and both partial derivatives.
+from Prim.Native.Nat use ◌^◌
+from Physics use capped, damped, energy, partial, zero
+from RattleFloats.Code use add, div, done, lit, mul
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Proofs.Bounds use val_strict, ◌<ᶠ◌
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good, Sized
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use mul_nonneg, total, ℚ_algebra
+from reals.Solver.Order use abs_nonneg, abs_of_nonneg
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval, value-norm
+from std.Bool use cond, false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub limit : ℚ → Atom
+limit m = record { least = 𝟘; most = m; powers = [] }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 128), limit (nat 16384), limit (1 // 10) ]
+
+abbrev rhs : Expr
+rhs = P.lit 1 1 ⊕ ⊖ (P.lit 10 1 ⊗ var 2)
+
+abbrev setting : Setting
+setting = record {
+    ranges = []; rules = [ (0, 2, P.norm rhs) ]; rounds = 4; given = 3; small = 1 // (2 ^ 100);
+}
+
+abbrev code : List Step
+code = (lit 0x4024000000000000 λ ten. add ten 0 λ d. div ten d (var 2) λ t.
+        mul t t λ factor. mul 0 t λ _. mul 1 factor λ _. done) 2
+
+abbrev factor : Expr
+factor = P.lit 10 1 ⊗ var 2
+
+abbrev claims : List Claim
+claims = [
+    record { computed = var 6; wanted = var 0 ⊗ factor; most = 1 // 1099511627776; powers = [] },
+    record { computed = var 7; wanted = var 1 ⊗ (factor ⊗ factor); most = 1 // 8589934592; powers = [] }
+]
+
+cap_check : T (accepts setting atoms [ var 0, var 1 ] code claims)
+unfolding tests
+cap_check = tt
+
+pub size : (m x : ℚ) → 𝟘 ≤ m → abs x ≤ m → Sized [] (limit m) x
+size m x nonnegative bound =
+    let p : 𝟘 ≤ abs x = abs_nonneg ℚ_algebra x in
+    (unfold computes in tt, nonnegative, lin p (reify atom) unfold follows in tt,
+     lin bound (reify atom) unfold follows in tt)
+
+abbrev pub ratio : ℚ → ℚ
+ratio x = (10 // 1) * inv (10 // 1 + x)
+
+abbrev pub Within : Float → ℚ → ℚ → Type 0
+Within x y epsilon = Good x × abs (val x - y) ≤ epsilon * 𝟙
+
+abbrev pub Result : Float → Float → Float → Float → Type 0
+Result u g e d =
+    let t = ratio (val u) in
+    Within e (val u * t) (1 // 1099511627776) × Within d (val g * (t * t)) (1 // 8589934592)
+
+inverse : (x : ℚ) → 𝟘 < x → let q = inv (10 // 1 + x) in
+    (abs q ≤ 1 // 10) × (x * q ≡ 1 // 1 + neg ((10 // 1) * q))
+inverse x pos =
+    let den = 10 // 1 + x in
+    let q = inv den in
+    let xp : 𝟘 ≤ x = total x 𝟘 pos in
+    let large : 𝟘 < den = lin xp (reify atom) unfold follows in tt in
+    let eq = mul-inv_of_pos den large in
+    let qp : 𝟘 ≤ q = total q 𝟘 (inv-pos den large) in
+    let prod : 𝟘 ≤ x * q = mul_nonneg x q xp qp in
+    let ab : abs q ≡ q = abs_of_nonneg ℚ_algebra q qp in
+    let tight : abs q ≤ 1 // 10 = lin (eq & prod & ab) (reify atom) unfold follows in tt in
+    (tight, lin eq (reify atom) unfold follows in tt)
+
+pub cap_roundoff : (u g : Float) → Good u → Good g → zero <ᶠ u
+    → abs (val u) ≤ nat 128 → abs (val g) ≤ nat 16384
+    → Result u g (energy u) (partial u g)
+unfolding tests eval val
+cap_roundoff u g U G hit small bounded =
+    let x = val u in
+    let q = inv (10 // 1 + x) in
+    let (tight, solve) = inverse x (val_strict zero u tt U.0 hit) in
+    let xs = [ u, g ] in
+    let ρ = [ x, val g, q ] in
+    let (good, holds) = accurate setting atoms [ var 0, var 1 ] code claims cap_check [] ρ xs tt refl
+        (size _ x (unfold computes in tt) small,
+         (size _ (val g) (unfold computes in tt) bounded, (size _ q (unfold computes in tt) tight, tt)))
+        (solve ∙ sym (value-norm ℚ_algebra ρ rhs), tt)
+        ((U, refl), ((G, refl), tt)) tt in
+    let exact : Result u g (capped u) (damped u g) =
+        ((good_at (run code xs) 6 good, holds.0), (good_at (run code xs) 7 good, holds.1.0)) in
+    subst (λ on. Result u g (cond on (capped u) u) (cond on (damped u g) g)) (sym hit) exact
+
+pub both_partials : (u r a : Float) → Good u → Good r → Good a → zero <ᶠ u
+    → abs (val u) ≤ nat 128 → abs (val r) ≤ nat 16384 → abs (val a) ≤ nat 16384
+    → Result u r (energy u) (partial u r) × Result u a (energy u) (partial u a)
+both_partials u r a U R A hit small radial angular =
+    (cap_roundoff u r U R hit small radial, cap_roundoff u a U A hit small angular)
+
+pub unchanged : (u r a : Float) → lt zero u ≡ false
+    → (energy u ≡ u) × (partial u r ≡ r) × (partial u a ≡ a)
+unchanged u r a cold =
+    subst (λ on. (cond on (capped u) u ≡ u) × (cond on (damped u r) r ≡ r)
+                × (cond on (damped u a) a ≡ a)) (sym cold) (refl, refl, refl)

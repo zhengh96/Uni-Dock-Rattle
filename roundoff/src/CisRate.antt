@@ -1,0 +1,338 @@
+-- Rate-only experiment on represented folded coordinates. The existing
+-- strain_ramp result supplies the width and retains its energy contract.
+from Prim.Native.Nat use ℕ, ◌^◌
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainPotential as P
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.StrainOverflow use positive_step
+from DockRoundoff.StrainRamp use ratio, width as ramp_width
+from Physics use cut_rate, diff, product, quotient, same, strain_energy, strain_half, strain_rate, strain_slope, unit, zero
+from RattleFloats.Ieee use Float, binary64, eq, fin, le, neg as flip
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use div-fits, in_range, sub_good
+from RattleFloats.Proofs.Exact use fl_scaled
+from RattleFloats.Proofs.FloatOps use InRange, div_val, eq_iff, le_iff, mul_val, neg_val, sub_val
+from RattleFloats.Proofs.RoundRat use same_val
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_nonneg, ℝ_algebra
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Real as V
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as size, inv, neg as minus, rat, 𝟘 as Z, 𝟙 as one, ◌*◌ as ◌·◌,
+    ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from reals.Field.FieldLaws use mul-inv
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-neg, abs-≤, abs_of_nonneg, mul_cancel, neg-neg, neg-≤-abs, ≤-abs
+from reals.Solver.Ring use rat-neg
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌||◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Contract : Float → Bool → Float → Float → Float → Type 0
+Contract dist positive width share result =
+    same result (cut_rate share positive width ((le dist zero) || (le width dist)))
+
+off : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+off true bad = absurd (bad refl)
+off false _ = refl
+
+either : (a b : Bool) → (a ≡ true) ⊎ (b ≡ true) → (a || b) ≡ true
+either true b h = refl
+either false b (inl eq) = absurd (false≢true eq)
+either false b (inr eq) = eq
+
+pub inactive : (d : Float) (side : Bool) (w s out : Float) →
+    IsFinite d → IsFinite w → (val d ≤ 𝟘) ⊎ (val w ≤ val d) →
+    Contract d side w s out → out ≡ zero
+inactive d side w s out D W (inl low) post =
+    let below = true_of_T _ ((le_iff d zero D tt).1 (unfold val in low)) in
+    let flat = either (le d zero) (le w d) (inl below) in
+    same_finite out zero tt (subst (λ b. same out (cut_rate s side w b)) flat post)
+inactive d side w s out D W (inr high) post =
+    let above = true_of_T _ ((le_iff w d W D).1 high) in
+    let flat = either (le d zero) (le w d) (inr above) in
+    same_finite out zero tt (subst (λ b. same out (cut_rate s side w b)) flat post)
+
+-- A sufficient finite-quotient test, with no lower bound on dist or
+-- width beyond their strict ordering.
+abbrev pub Room : Float → Float → Type 0
+Room w s = val s ≤ nat (2 ^ 1020) * val w
+
+divide : (x w : Float) (y : ℚ) → HasVal x y → IsFinite w → 𝟘 < val w →
+    abs (y / val w) ≤ nat (2 ^ 1020) →
+    HasVal (quotient x w) (fl binary64 (y / val w))
+divide x w y X W above room =
+    let apart : ¬ (val w ≡ 𝟘) = λ eq. above (rw eq (unfold computes in tt)) in
+    let op = div_val binary64 x w X.0 W apart (in_range (val x / val w) (rw X.1 room)) in
+    (op.0, op.1 ∙ ap (λ n. fl binary64 (n / val w)) X.1)
+
+signed_div : (s w : Float) (side : Bool) →
+    IsFinite s → IsFinite w → 𝟘 < val w → abs (ratio s w) ≤ nat (2 ^ 1020) →
+    Good (cut_rate s side w false) ×
+    (val (cut_rate s side w false) ≡ signed side (fl binary64 (ratio s w)))
+signed_div s w false S W above room =
+    let op = divide s w (val s) (S, refl) W above room in
+    ((op.0, div-fits binary64 s w), op.1)
+signed_div s w true S W above room =
+    let q = ratio s w in
+    let eq : neg (val s) / val w ≡ neg q = ring (reify atom) unfold alike in tt in
+    let op = divide (flip s) w _ (neg_val s S) W above
+        (rw (eq, abs-neg ℚ_algebra q) room) in
+    ((op.0, div-fits binary64 (flip s) w), op.1 ∙ ap (fl binary64) eq ∙ fl-neg binary64 q)
+
+sign : (side : Bool) (x : ℚ) → signed side (signed side x) ≡ x
+sign false x = refl
+sign true x = neg-neg ℚ_algebra x
+
+abbrev pub loss : ℚ → ℚ
+loss q = bit 53 * q + bit 1075
+
+near : (side : Bool) (q : ℚ) → 𝟘 ≤ q →
+    abs (signed side (fl binary64 q) - signed side q) ≤ loss q
+near false q ge =
+    let facts = fl_error binary64 q & abs_of_nonneg ℚ_algebra q ge in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                         (lin facts (reify atom) unfold follows in tt)
+near true q ge =
+    let facts = fl_error binary64 q & abs_of_nonneg ℚ_algebra q ge in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                         (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub Result : Bool → Float → Float → Float → Type 0
+Result side w s out =
+    let q = ratio s w in
+    Good out × (out ≡ cut_rate s side w false) ×
+    (val out ≡ signed side (fl binary64 q)) ×
+    (abs (val out - signed side q) ≤ loss q) ×
+    (𝟘 < val s → 𝟘 < signed side (val out))
+
+pub directed : (d : Float) (side : Bool) (w s out : Float) →
+    IsFinite d → IsFinite w → Good s → 𝟘 ≤ val s → Room w s →
+    𝟘 < val d → val d < val w → val w ≤ 7 // 4 →
+    Contract d side w s out → Result side w s out
+directed d side w s out D W S nonneg room above below limit post =
+    let lower = off (le d zero) λ h. above (unfold val in (le_iff d zero D tt).0 (T_of_true _ h)) in
+    let upper = off (le w d) λ h. below ((le_iff w d W D).0 (T_of_true _ h)) in
+    let live : (le d zero || le w d) ≡ false = rw (lower, upper) refl in
+    let term = subst (λ b. same out (cut_rate s side w b)) live post in
+    let positive : 𝟘 < val w = lin (above & below) (reify atom) unfold follows in tt in
+    let q = ratio s w in
+    let eq : q * val w ≡ val s =
+        lin (multiple (val s) (mul-inv_of_pos _ positive)) (reify atom) unfold follows in tt in
+    let low : 𝟘 ≤ q = mul_cancel ℚ_algebra _ _ _ positive
+        (lin (eq & nonneg) (reify atom) unfold follows in tt) in
+    let high : q ≤ nat (2 ^ 1020) = mul_cancel ℚ_algebra _ _ _ positive
+        (lin (eq & room) (reify atom) unfold follows in tt) in
+    let absq = abs_of_nonneg ℚ_algebra q low in
+    let op = signed_div s w side S.0 W positive (rw absq high) in
+    let word = same_finite out _ op.0.0 term in
+    let value = ap val word ∙ op.1 in
+    let nz : 𝟘 < val s → 𝟘 < fl binary64 q = λ h.
+        lin (positive_step s S h & eq & low ✕ limit & fl_error binary64 q & absq)
+            (reify atom) unfold follows in tt in
+    (rw word op.0, word, value, rw value (near side q low),
+        λ h. rw (value, sign side (fl binary64 q)) (nz h))
+
+abbrev pub Inputs : Float → Float → Float → Float → Float → Type 0
+Inputs d h t s w =
+    Good d × Good h × Good t × Good s × (𝟘 ≤ val t) × (val t ≤ val h) ×
+    (val h ≤ 7 // 4) × (𝟘 ≤ val s) × Room w s × (𝟘 < val d) × (val d < val w)
+
+-- All five production clauses stay in force. The second rate is a
+-- separate return, with a separate contract and the same stored width.
+pub corrected : (d : Float) (negative : Bool) (h t s : Float)
+    (r : N.strain_ramp_result) (out : Float) →
+    Inputs d h t s r.0 → N.strain_ramp d negative h t s false r →
+    Contract d (not negative) r.0 s out → Result (not negative) r.0 s out
+corrected d negative h t s r out args post rate =
+    let (D, H, T, S, low, high, upper, ge, room, posd, below) = args in
+    let W = ramp_width h t r.0 H T low high upper post.0 in
+    directed d (not negative) r.0 s out D.0 W.0 S ge room posd below
+        (lin (W.1 & upper) (reify atom) unfold follows in tt) rate
+
+pub saturated : (d : Float) (negative : Bool) (h t s : Float)
+    (r : N.strain_ramp_result) (out : Float) →
+    Inputs d h t s r.0 → N.strain_ramp d negative h t s false r →
+    diff r.0 d ≡ r.0 → Contract d (not negative) r.0 s out →
+    (r.1 ≡ r.0) × (r.2 ≡ s) × (r.3 ≡ zero) × Result (not negative) r.0 s out
+saturated d negative h t s r out args post lost rate =
+    let (D, H, T, S, low, high, upper, ge, room, posd, below) = args in
+    let W = ramp_width h t r.0 H T low high upper post.0 in
+    let eq = same_finite r.1 r.0 W.0 (subst (same r.1) lost post.1) in
+    let pos : 𝟘 < val r.0 = lin (posd & below) (reify atom) unfold follows in tt in
+    let live = off (le r.1 zero) λ p.
+        pos (rw (← eq) (unfold val in (le_iff r.1 zero (rw eq W.0) tt).0 (T_of_true _ p))) in
+    let stop = true_of_T _ ((le_iff r.0 r.1 W.0 (rw eq W.0)).1 (rw eq (lin pos (reify atom) unfold follows in tt))) in
+    let energy : strain_energy r.1 r.0 s r.4 ≡ s = rw (live, stop) refl in
+    let old : strain_rate r.1 r.0 s false (strain_slope d negative h) ≡ zero = rw (live, stop) refl in
+    (eq, same_finite r.2 s S.0 (subst (same r.2) energy post.2),
+        same_finite r.3 zero tt (subst (same r.3) old post.3),
+        corrected d negative h t s r out args post rate)
+
+abbrev tiny : Float
+tiny = fin false 1 (negsuc 59)
+
+abbrev half : Float
+half = fin false 4716158501352293 (negsuc 51)
+
+abbrev legacy : N.strain_ramp_result
+legacy = (half, half, unit, zero, strain_half unit half)
+
+-- Both mirrors at the actual threefold half-period, 0x1.0c152382d7365p+0.
+pub tiny_case : (negative : Bool) →
+    let out = fin (not negative) 8601241708833989 (negsuc 52) in
+    Inputs tiny half zero unit half ×
+    N.strain_ramp tiny negative half zero unit false legacy ×
+    (diff half tiny ≡ half) × Contract tiny (not negative) half unit out ×
+    (𝟘 < signed (not negative) (val out))
+unfolding val computes tests
+tiny_case false =
+    (((tt, tt), (tt, tt), (tt, tt), (tt, tt), tt, tt, tt, tt, tt, λ h. h, λ h. h),
+     (refl, refl, refl, refl, refl), refl, refl, λ h. h)
+tiny_case true =
+    (((tt, tt), (tt, tt), (tt, tt), (tt, tt), tt, tt, tt, tt, tt, λ h. h, λ h. h),
+     (refl, refl, refl, refl, refl), refl, refl, λ h. h)
+
+-- Loss of the distance is possible only within this absolute envelope.
+-- It is not a sufficient condition for the rounded words to coincide.
+pub height_loss : (w d : Float) → IsFinite w → IsFinite d →
+    𝟘 < val d → val d < val w → val w ≤ 7 // 4 → diff w d ≡ w →
+    val d ≤ loss (val w)
+height_loss w d W D lo hi cap lost =
+    let exact = val w - val d in
+    let nonneg : 𝟘 ≤ exact = lin hi (reify atom) unfold follows in tt in
+    let size = abs_of_nonneg ℚ_algebra exact nonneg in
+    let op = sub_val binary64 w d W D
+        (in_range exact (lin (size & lo & cap) (reify atom) unfold follows in tt)) in
+    let back : val w ≡ fl binary64 exact = sym (ap val lost) ∙ op.1 in
+    lin (back & lo & size & fl_error binary64 exact) (reify atom) unfold follows in tt
+
+-- Charge the replacement of the stored ramp width by the exact real
+-- half-period minus the represented tolerance. This cost can dominate.
+abbrev pub span : Float → ℝ
+span t = P.half P.threefold -ᵣ real t
+
+abbrev pub model : (t s : Float) → ℕ → Bool → Bool → 𝟘 ≤ val t → 𝟘 ≤ val s →
+    Z <ᵣ span t → P.Law
+model t s n back side valid nonnegative positive =
+    let m : P.Ramp = record {
+        kind = P.threefold; tolerance = real t; share = real s; multiple = n;
+        negative = back; valid = rat_nonneg _ valid; nonnegative = rat_nonneg _ nonnegative;
+        positive = positive } in
+    P.ramp m (cond side P.right P.left)
+
+abbrev pub penalty : (w t s : Float) → Z <ᵣ span t → ℝ
+penalty w t s positive =
+    let q = ratio s w in
+    rat (loss q) +ᵣ size (rat q · (span t -ᵣ real w) · inv (span t) (inr positive))
+
+change : (q w a u : ℝ) (positive : Z <ᵣ u) → q · w ≡ a →
+    let j = inv u (inr positive) in
+    q -ᵣ a · j ≡ q · (u -ᵣ w) · j
+change q w a u positive eq =
+    let j = inv u (inr positive) in
+    V.to_≡ (V.lin (V.multiple q (V.of_≡ (mul-inv u (inr positive))) &
+        V.multiple j (V.of_≡ eq)) (reify V.atom) unfold V.follows in tt)
+
+abbrev slope : Bool → ℝ → ℝ
+slope true a = a · minus one
+slope false a = minus (a · minus one)
+
+track : (out : Float) (side : Bool) (q : ℚ) (a b : ℝ) →
+    abs (val out - signed side q) ≤ loss q → (rat q -ᵣ a ≡ b) →
+    Good out → F.Tracks out (slope side a, rat (loss q) +ᵣ size b)
+track out false q a b bound eq good =
+    let facts = of_abs_le _ _ (E.lift out q _ bound) & V.of_≡ eq &
+        ≤-abs ℝ_algebra b & neg-≤-abs ℝ_algebra b in
+    (good, abs_le (real out -ᵣ minus (a · minus one)) _
+        (V.lin facts (reify V.atom) unfold V.follows in tt)
+        (V.lin facts (reify V.atom) unfold V.follows in tt))
+track out true q a b bound eq good =
+    let facts = of_abs_le _ _ (E.lift out (neg q) _ bound) & V.of_≡ (rat-neg ℝ_algebra q) &
+        V.of_≡ eq & ≤-abs ℝ_algebra b & neg-≤-abs ℝ_algebra b in
+    (good, abs_le (real out -ᵣ a · minus one) _
+        (V.lin facts (reify V.atom) unfold V.follows in tt)
+        (V.lin facts (reify V.atom) unfold V.follows in tt))
+
+identify : (t s : Float) (n : ℕ) (back side : Bool) (x : ℝ)
+    (valid : 𝟘 ≤ val t) (nonnegative : 𝟘 ≤ val s) (positive : Z <ᵣ span t) →
+    slope side (real s · inv (span t) (inr positive)) ≡
+        P.rate (model t s n back side valid nonnegative positive) x
+identify t s n back false x valid nonnegative positive = refl
+identify t s n back true x valid nonnegative positive = refl
+
+-- The rate of the selected real branch is constant. Its interpretation
+-- as a derivative on a path additionally requires StrainPotential.local.
+pub transfer : (w t s out : Float) (n : ℕ) (back side : Bool) (x : ℝ)
+    (valid : 𝟘 ≤ val t) (nonnegative : 𝟘 ≤ val s) (positive : Z <ᵣ span t) →
+    𝟘 < val w → Result side w s out →
+    let law = model t s n back side valid nonnegative positive in
+    F.Tracks out (P.rate law x, penalty w t s positive)
+transfer w t s out n back side x valid nonnegative positive above result =
+    let q = ratio s w in
+    let mul : q * val w ≡ val s =
+        lin (multiple (val s) (mul-inv_of_pos _ above)) (reify atom) unfold follows in tt in
+    let eq = sym (rat-mul q (val w)) ∙ ap (λ y. rat {R = ℝ} y) mul in
+    let diff = change (rat q) (real w) (real s) (span t) positive eq in
+    let aim = real s · inv (span t) (inr positive) in
+    rw (← identify t s n back side x valid nonnegative positive)
+        (track out side q aim _ result.3 diff result.0)
+
+-- The consumer can check the quotient range before calling the fragment.
+-- Scaling by this power of two is exact even for subnormal widths.
+abbrev pub ceiling : Float
+ceiling = fin false 1 (pos 1020)
+
+pub within : (w s : Float) → Good w → IsFinite s → 𝟘 < val w → val w ≤ 7 // 4 →
+    IsFinite (product ceiling w) × ((le s (product ceiling w) ≡ true) ↔ Room w s)
+within w s W S posw cap =
+    let value : val ceiling ≡ nat (2 ^ 1020) = unfold val in refl in
+    let facts = multiple (val w) value & posw & cap in
+    let range : InRange binary64 (val ceiling * val w) =
+        (lin facts (reify atom) unfold follows in tt,
+         lin facts (reify atom) unfold follows in tt) in
+    let v = mul_val binary64 ceiling w tt W.0 range in
+    let at : val (product ceiling w) ≡ nat (2 ^ 1020) * val w =
+        v.1 ∙ ap (λ y. fl binary64 (y * val w)) value ∙ fl_scaled binary64 w W.1 W.0 1020 in
+    let pair = le_iff s (product ceiling w) S v.0 in
+    (v.0, (λ live. rw (← at) (pair.0 (T_of_true _ live)),
+           λ ok. true_of_T _ (pair.1 (rw at ok))))
+
+pub guarded : (d : Float) (negative : Bool) (h t s : Float)
+    (r : N.strain_ramp_result) (out : Float) →
+    Good d → Good h → Good t → Good s → 𝟘 ≤ val t → val t ≤ val h → val h ≤ 7 // 4 →
+    𝟘 < val s → 𝟘 < val d → val d < val r.0 →
+    N.strain_ramp d negative h t s false r → eq r.1 r.0 ≡ true →
+    le s (product ceiling r.0) ≡ true → Contract d (not negative) r.0 s out →
+    (r.2 ≡ s) × (r.3 ≡ zero) × (val d ≤ loss (val r.0)) ×
+    Result (not negative) r.0 s out × (𝟘 < signed (not negative) (val out))
+guarded d negative h t s r out D H T S low high upper poss posd below post hit safe rate =
+    let width = ramp_width h t r.0 H T low high upper post.0 in
+    let cap : val r.0 ≤ 7 // 4 = lin (width.1 & upper) (reify atom) unfold follows in tt in
+    let posw : 𝟘 < val r.0 = lin (posd & below) (reify atom) unfold follows in tt in
+    let good = sub_good h t H T
+        (rw (abs_of_nonneg ℚ_algebra (val h - val t) (lin high (reify atom) unfold follows in tt))
+            (lin (upper & low) (reify atom) unfold follows in tt)) in
+    let W : Good r.0 = rw (same_finite r.0 _ good.0.0 post.0) good.0 in
+    let height = sub_good r.0 d W D
+        (rw (abs_of_nonneg ℚ_algebra (val r.0 - val d) (lin below (reify atom) unfold follows in tt))
+            (lin (cap & posd) (reify atom) unfold follows in tt)) in
+    let word = same_finite r.1 (diff r.0 d) height.0.0 post.1 in
+    let equal = (eq_iff r.1 r.0 (rw word height.0.0) W.0).0 (T_of_true _ hit) in
+    let lost = sym (same_val binary64 r.0 _ W.1 height.0.1 posw (sym equal ∙ ap val word)) in
+    let room = (within r.0 s W S.0 posw cap).1.0 safe in
+    let inputs : Inputs d h t s r.0 =
+        (D, H, T, S, low, high, upper, lin poss (reify atom) unfold follows in tt, room, posd, below) in
+    let live = saturated d negative h t s r out inputs post lost rate in
+    (live.1, live.2, height_loss r.0 d W.0 D.0 posd below cap lost, live.3, live.3.4 poss)

@@ -1,0 +1,163 @@
+-- Select a live occurrence in one decision stream. Positions come from
+-- its frame, old gradient words from the writes preceding each call.
+from Prim.Native.Nat use ℕ
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular, Velocity
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralDifferentialNative as M
+use DockRoundoff.DihedralDifferentialInterval as I
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSweep as X
+use DockRoundoff.StrainWork as W
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, ≤_refl
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin
+from RattleFloats.Tracked use Good
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵣ◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub Ready : X.Field → Type 0
+Ready g = (a : G.Coordinate) (i : ℕ) → Good (g a i)
+
+abbrev exact : Float → F.Ref
+exact x = (real x, 𝟘)
+
+same : (x : Float) → Good x → F.Tracks x (exact x)
+same x h = (h, abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                          (lin (≤_refl 𝟘) (reify atom) unfold follows in tt))
+
+carry : (w : Float) (g : X.Field) (e : X.Entry) →
+    Good w → Ready g → X.Call w g e → Ready (X.next g e)
+carry w g e weight ready call =
+    let step = X.step w (exact w) g (λ a i. exact (g a i)) e (same w weight)
+        (λ a i. same (g a i) (ready a i)) call in
+    λ a i. ((step a).1 i).0
+
+abbrev pub before : X.Field → List D.Decision → X.Field
+before g pre = X.final g (R.entries (D.rows pre))
+
+pub focus : (x : D.Points) (w : Float) (g : X.Field) (s : Float) (m : ℚ)
+    (pre rest : List D.Decision) →
+    Good w → Ready g → D.Calls x (pre ++ rest) →
+    R.Receipts w g s m (D.rows (pre ++ rest)) →
+    let h = before g pre in
+    D.Calls x rest × Ready h × X.Calls w h (R.entries (D.rows rest))
+focus x w g s m [] rest weight ready frames receipts =
+    (frames, ready, (R.unpack w g s m (D.rows rest) receipts).3)
+focus x w g s m (D.drop f ∷ pre) rest weight ready frames receipts =
+    focus x w g s m pre rest weight ready frames.3 receipts
+focus x w g s m (D.take f t ∷ pre) rest weight ready frames receipts =
+    let i = R.at_site t t.a in let j = R.at_site t t.b in
+    let k = R.at_site t t.c in let l = R.at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let v = X.next u k in
+    let pa = carry w g i weight ready receipts.3 in
+    let pb = carry w h j weight pa receipts.4 in
+    let pc = carry w u k weight pb receipts.5 in
+    let pd = carry w v l weight pc receipts.6 in
+    focus x w (X.next v l) t.total (E.advance m t.energy) pre rest weight pd frames.4 receipts.7
+
+abbrev pub read : X.Field → ℕ → X.Entry → W.Site
+read g i e = record { old = (g G.first i, g G.second i, g G.third i);
+    bound = (e.bound G.first, e.bound G.second, e.bound G.third); out = e.out }
+
+abbrev pub words : X.Entry → M.Word
+words e = (e.jac G.first, e.jac G.second, e.jac G.third)
+
+pub connect : (w : Float) (g : X.Field) (e : X.Entry) (i : ℕ) (j : M.Word) →
+    Ready g → X.Call w g e → e.index ≡ i → words e ≡ j →
+    W.Call w e.rate j (read g i e)
+connect w g e i j ready call key jac =
+    let x = call.3 G.first in let y = call.3 G.second in let z = call.3 G.third in
+    rw (← key, ← jac)
+        (call.0, x.0.0, y.0.0, z.0.0,
+         (ready G.first e.index, x.1), (ready G.second e.index, y.1),
+         (ready G.third e.index, z.1), x.2, y.2, z.2)
+
+-- The host must supply the operands taken from the same Jacobian result.
+abbrev pub Operands : R.Term → N.dihedral_jacobian_result → Type 0
+Operands t J =
+    (words (R.at_site t t.a) ≡ J.5) × (words (R.at_site t t.b) ≡ J.8) ×
+    (words (R.at_site t t.c) ≡ J.9) × (words (R.at_site t t.d) ≡ J.6)
+
+abbrev pub sites : X.Field → D.Frame → R.Term → W.Site × W.Site × W.Site × W.Site
+sites g f t =
+    let i = R.at_site t t.a in let j = R.at_site t t.b in
+    let k = R.at_site t t.c in let l = R.at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let v = X.next u k in
+    (read g f.ids.0 i, read h f.ids.1 j, read u f.ids.2 k, read v f.ids.3 l)
+
+pub bind : (x : D.Points) (w : Float) (g : X.Field) (f : D.Frame) (t : R.Term)
+    (rest : List D.Decision) (J : N.dihedral_jacobian_result) →
+    let ds = D.take f t ∷ rest in
+    Good w → Ready g → D.Calls x ds → X.Calls w g (R.entries (D.rows ds)) → Operands t J →
+    let q = sites g f t in
+    F.Tracks t.rate t.derivative × S.Room w t.rate ×
+    W.Call w t.rate J.5 q.0 × W.Call w t.rate J.8 q.1 ×
+    W.Call w t.rate J.9 q.2 × W.Call w t.rate J.6 q.3
+bind x w g f t rest J weight ready frames calls jac =
+    let i = R.at_site t t.a in let j = R.at_site t t.b in
+    let k = R.at_site t t.c in let l = R.at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let v = X.next u k in
+    let a = calls.0 in let b = calls.1.0 in let c = calls.1.1.0 in let d = calls.1.1.1.0 in
+    let pa = carry w g i weight ready a in
+    let pb = carry w h j weight pa b in
+    let pc = carry w u k weight pb c in
+    (a.1, a.2, connect w g i f.ids.0 J.5 ready a frames.3.0 jac.0,
+     connect w h j f.ids.1 J.8 pa b frames.3.1 jac.1,
+     connect w u k f.ids.2 J.9 pb c frames.3.2 jac.2,
+     connect w v l f.ids.3 J.6 pc d frames.3.3 jac.3)
+
+-- One selected penalty, with velocities indexed by the same atom IDs.
+pub along : (t ρ : ℝ) (positive : 𝟘 < ρ) (x : D.Points) (f : D.Frame)
+    (path : ℕ → Curve {D = I.Window t ρ}) (motion : ℕ → V) →
+    let a = path f.ids.0 in let b = path f.ids.1 in
+    let c = path f.ids.2 in let d = path f.ids.3 in
+    let p = motion f.ids.0 in let h = motion f.ids.1 in
+    let k = motion f.ids.2 in let r = motion f.ids.3 in
+    (ok : Regular (ray c b)) (cut : Admissible (ray b a) (ray c b) (ray d c) ok)
+    (firstDot lastDot : Float) (J : N.dihedral_jacobian_result)
+    (w : Float) (g : X.Field) (s : Float) (m : ℚ)
+    (pre rest : List D.Decision) (term : R.Term) →
+    let z = I.center t ρ positive in
+    a t z ≡ M.point (x f.ids.0) → b t z ≡ M.point (x f.ids.1) →
+    c t z ≡ M.point (x f.ids.2) → d t z ≡ M.point (x f.ids.3) →
+    Velocity a t z p → Velocity b t z h → Velocity c t z k → Velocity d t z r →
+    T.Domain x f → A.ordered f.result.0 f.result.1 firstDot →
+    A.ordered f.result.2 f.result.1 lastDot → A.Jacobian f firstDot lastDot J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ Q.nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    let ds = pre ++ (D.take f term ∷ rest) in
+    Good w → Ready g → D.Calls x ds → R.Receipts w g s m (D.rows ds) → Operands term J →
+    let rows = sites (before g pre) f term in
+    let slope = M.ideal x f p h k r in
+    let φ = angle (ray b a) (ray c b) (ray d c) ok cut in
+    DerivAt φ t z slope × ((e : ℝ) → DerivAt φ t z e → slope ≡ e) ×
+    (abs (W.change rows.0 p + W.change rows.1 h + W.change rows.2 k + W.change rows.3 r
+              - real w * term.derivative.0 * slope)
+        ≤ W.paid (S.target w term.rate (exact w) term.derivative) J rows.0 rows.1 rows.2 rows.3 p h k r)
+along t ρ positive x f path motion ok cut firstDot lastDot J w g s m pre rest term
+    A0 B0 C0 D0 da db dc dd dom i j jac lo hi left right weight ready frames receipts ops =
+    let suffix = focus x w g s m pre (D.take f term ∷ rest) weight ready frames receipts in
+    let links = bind x w (before g pre) f term rest J weight suffix.1 suffix.0 suffix.2 ops in
+    let rows = sites (before g pre) f term in
+    W.along t ρ positive (path f.ids.0) (path f.ids.1) (path f.ids.2) (path f.ids.3)
+        ok cut x f firstDot lastDot J (motion f.ids.0) (motion f.ids.1) (motion f.ids.2) (motion f.ids.3)
+        w term.rate term.derivative rows.0 rows.1 rows.2 rows.3
+        A0 B0 C0 D0 da db dc dd dom suffix.0.0 i j jac lo hi left right
+        weight links.0 links.1 links.2 links.3 links.4 links.5

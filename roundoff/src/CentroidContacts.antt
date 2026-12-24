@@ -1,0 +1,140 @@
+-- External sweep, enabled inner wall with a nonempty mask, internal sweep.
+-- The same ordered mask drives the coordinate sum and the scatter.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F0
+use DockRoundoff.CartesianFieldSweep as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as Mask
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStepOuter as Q
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianTypedInternal as Typed
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.InternalSweep as H
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌*◌, ◌+◌
+use reals.Rational.Rat as Rat
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+use DockRoundoff.CartesianContacts as Join
+use DockRoundoff.CartesianWallOperand as P
+use DockRoundoff.CentroidNative as N
+use DockRoundoff.CentroidScale as Scale
+use DockRoundoff.CentroidSum as J
+use DockRoundoff.CentroidWrites as Y
+use DockRoundoff.CentroidTransfer as V
+use DockRoundoff.CentroidStable as A0
+use DockRoundoff.GradientNative as Native
+
+pub with_inner : (c : B.Setup) (sites : List U.Input) (a : D.Atoms) (out : F.Returns) (extra : K.Extra)
+    (enabled : Bool) (replies : A.Replies) (routes : X.Routes) (limits : S.Limit)
+    (logs : B.Journals c (I.indices 0 (Mask.mask sites))) →
+    (count : Float) (positions : J.Trace (I.indices 0 (Mask.mask sites)))
+    (lo hi : P.Triple) (center : Native.centroid_step_result) (bounds : G.Coordinate → Y.Limit)
+    (returns : X.Fields) (factor : Float) (flags : I.Key → C.Flags) (ks : List I.Key) (trace : H.Trace ks) →
+    let mask = Mask.mask sites in let ids = I.indices 0 mask in
+    let fs = B.actual_frames c ids logs in let empty : X.Fields = λ axis. W.cleared in
+    let es = O.events c fs out in let s = O.terminal zero fs in
+    let g : X.Fields = λ axis. W.run axis W.cleared (O.blocks fs out extra) in
+    let v = λ (axis : G.Coordinate). S.expected axis c out extra limits empty S.initial ids logs in
+    let b = E.magnitude Rat.𝟘 es in
+    let sum = J.last ids positions J.empty in
+    let op = P.operand center.1 lo hi center.2 in
+    let part = λ (axis : G.Coordinate). P.at_axis center.4 axis in
+    let mid : X.Fields = λ axis. Y.final ids (g axis) (returns axis) in
+    let ref = λ (axis : G.Coordinate). Y.expected ids (v axis) (part axis)
+        (Y.reference count (P.gradient center.2 axis)) (bounds axis) in
+    let next = E.advance b center.2.0 in
+    let allowance = E.uncertainty Rat.𝟘 𝟘 es + op.cost + rat (E.loss b center.2.0) in
+    let t = Join.ligand c factor flags in
+    let log = H.journal t ks trace center.3 in let xs = L.pairs t ks log in
+    let rows = T.events (L.batch t ks) log in
+    Mask.Aligned c.model 0 sites → B.Scanned c → B.Reached c ids →
+    O.Calls c zero fs out → Q.Rows c out extra a enabled replies routes empty ids logs →
+    ((axis : G.Coordinate) → S.Safe axis c out extra limits empty ids logs) →
+    E.Fits Rat.𝟘 es →
+    J.Counted count ids → ((axis : G.Coordinate) → J.Calls c.model axis ids positions J.empty Rat.𝟘) →
+    N.Domain sum center.1 lo hi → E.Room b center.2.0 → N.Receipt count sum lo hi s center →
+    ((axis : G.Coordinate) → Y.Calls ids (g axis) (part axis) (bounds axis) (returns axis)) →
+    H.Calls t a.ligand ks trace center.3 mid next →
+    R.Exactly c.model mask (U.flags c.pocket c.atoms) (B.entries fs) ×
+    F.Gradients c.model ids c.pocket.low c.pocket.high out ×
+    I.Distinct ids ×
+    ((axis : G.Coordinate) →
+        (P.at_axis sum axis ≡ full zero (J.words c.model axis ids)) ×
+        E.Estimate (P.at_axis center.1 axis) (rat (Scale.ideal count) * J.target c.model axis ids 𝟘)
+            (J.error c.model axis ids Rat.𝟘 𝟘 + rat (Scale.radius (P.at_axis sum axis)))) ×
+    P.Subgradient center.1 lo hi op.target (P.gradient center.2) ×
+    ((axis : G.Coordinate) → Y.AtSites mask (g axis) (part axis) (mid axis)) ×
+    Typed.Checked t a.ligand ks center.3 log ×
+    (Typed.tagged (T.visited (L.batch t ks) log) ≡ Typed.reference a.ligand (L.ids xs)) ×
+    (L.ids xs ≡ R.keys (T.expected (L.batch t ks))) ×
+    (E.final center.3 rows ≡ full zero (O.words fs out ++ (center.2.0 ∷ L.energies xs))) ×
+    E.State (E.final center.3 rows) (E.magnitude next rows)
+        (E.total (E.total 𝟘 es + op.target) rows)
+        (E.uncertainty next allowance rows) ×
+    ((axis : G.Coordinate) →
+        F0.Matches (H.final t ks trace mid axis) (H.expected t ks trace ref axis) ×
+        ((j : ℕ) → H.final t ks trace mid axis j ≡
+         Z.fold (mid axis j) (Z.history j (L.writes axis xs)))) ×
+    V.Transferred c.model ids count sum lo hi (P.gradient center.2)
+        (E.final center.3 rows) (E.magnitude next rows) (E.total 𝟘 es)
+        (E.uncertainty next allowance rows) rows ×
+    (A0.Stable center.1 lo hi (V.radius c.model ids sum) →
+        V.Approx lo hi (V.mean c.model ids count) (P.gradient center.2) 𝟘)
+with_inner c sites a out extra enabled replies routes limits logs count positions lo hi center
+           bounds returns factor flags ks trace aligned scanned reached walls traces safe fits
+           counted additions domain room receipt stores inner =
+    let mask = Mask.mask sites in let ids = I.indices 0 mask in
+    let fs = B.actual_frames c ids logs in let empty : X.Fields = λ axis. W.cleared in
+    let es = O.events c fs out in let s = O.terminal zero fs in
+    let b = E.magnitude Rat.𝟘 es in
+    let total = E.total 𝟘 es in let err = E.uncertainty Rat.𝟘 𝟘 es in
+    let g : X.Fields = λ axis. W.run axis W.cleared (O.blocks fs out extra) in
+    let v = λ (axis : G.Coordinate). S.expected axis c out extra limits empty S.initial ids logs in
+    let first = S.sweep c sites a out extra enabled replies routes limits logs
+        aligned scanned reached walls traces safe fits in
+    let central = J.ordered c.model mask count positions lo hi s center b total err
+        counted additions domain first.3 room receipt in
+    let updates = λ (axis : G.Coordinate). Y.distribute mask axis (g axis) (v axis)
+        count center.2 center.4 (bounds axis) (returns axis) central.3 (first.4 axis) (stores axis) in
+    let field : X.Fields = λ axis. Y.final ids (g axis) (returns axis) in
+    let target = λ (axis : G.Coordinate). Y.expected ids (v axis) (P.at_axis center.4 axis)
+        (Y.reference count (P.gradient center.2 axis)) (bounds axis) in
+    let t = Join.ligand c factor flags in
+    let op = P.operand center.1 lo hi center.2 in
+    let result = H.sweep t a.ligand ks trace center.3 field (E.advance b center.2.0)
+        (total + op.target) (err + op.cost + rat (E.loss b center.2.0))
+        target inner central.5 (λ axis. (updates axis).1) in
+    let xs = L.pairs t ks (H.journal t ks trace center.3) in
+    let terms = center.2.0 ∷ L.energies xs in
+    let rows = T.events (L.batch t ks) (H.journal t ks trace center.3) in
+    let next = E.advance b center.2.0 in
+    let charge = E.uncertainty next (err + op.cost + rat (E.loss b center.2.0)) rows in
+    let exact = V.finish c.model ids count (J.last ids positions J.empty) center.1 lo hi
+        (P.gradient center.2) (E.final center.3 rows) (E.magnitude next rows)
+        total charge rows (λ axis. (central.1 axis).1) central.2 result.7 in
+    let support = A0.stable center.1 lo hi (V.mean c.model ids count)
+        (V.radius c.model ids (J.last ids positions J.empty)) (P.gradient center.2)
+        (λ axis. (central.1 axis).1.1) central.2 in
+    let path = ap (λ z. full z (L.energies xs)) central.4 ∙ ap (λ z. full z terms) first.2 ∙
+        Join.append zero (O.words fs out) terms in
+    (first.0, first.1, central.0, central.1, central.2, (λ axis. (updates axis).0),
+     result.1, result.5, result.4, result.6 ∙ path, result.7, result.8, exact, support)

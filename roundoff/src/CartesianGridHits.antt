@@ -1,0 +1,55 @@
+-- A push by one receptor enters the queried bucket exactly when the
+-- fine-window and raster tests accept, at a unique triple of offsets.
+use Contact as C
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridClip as K
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridRows as W
+from std.Bool use Bool, true
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub offsets : C.Point → C.Point → C.Point
+offsets r q = (K.offset r.0 q.0, K.offset r.1 q.1, K.offset r.2 q.2)
+
+abbrev pub gate : C.Point → C.Point → Bool
+gate r p = C.padded (C.separation r.0 p.0) (C.separation r.1 p.1) (C.separation r.2 p.2)
+
+abbrev pub Hit : C.Point → C.Point → C.Point → C.Point → Type 0
+Hit n r q k =
+    B.Loop n r k × (B.write n r k ≡ L.address n (B.cells q))
+    × (gate r (B.slot r k) ≡ true)
+
+abbrev pub Wanted : C.Point → C.Point → Type 0
+Wanted r q =
+    (W.window r.0 q.0 ≡ true) × (W.window r.1 q.1 ≡ true)
+    × (W.window r.2 q.2 ≡ true) × (W.raster r q ≡ true)
+
+pub tuple : (p q : C.Point) → L.Same p q → p ≡ q
+tuple p q h =
+    ap (λ x. (x, p.1, p.2)) h.0 ∙ ap (λ y. (q.0, y, p.2)) h.1 ∙
+    ap (λ z. (q.0, q.1, z)) h.2
+
+pub gate_at : (r q : C.Point) → gate r (B.cells q) ≡ W.raster r q
+gate_at r q =
+    ap (gate r) (tuple (B.cells q) (C.fine q.0, C.fine q.1, C.fine q.2) (omega, omega, omega))
+
+pub hit_complete : (n r q : C.Point) → L.Inside n (B.cells q)
+    → Wanted r q → Hit n r q (offsets r q)
+hit_complete n r q inside want =
+    let x = K.offset_complete r.0 q.0 n.0 inside.0 want.0 in
+    let y = K.offset_complete r.1 q.1 n.1 inside.1 want.1 in
+    let z = K.offset_complete r.2 q.2 n.2 inside.2 want.2 in
+    let here = tuple (B.slot r (offsets r q)) (B.cells q) (x.1, y.1, z.1) in
+    ((x.0, y.0, z.0), B.write_address n r (offsets r q) ∙ ap (L.address n) here,
+     ap (gate r) here ∙ gate_at r q ∙ want.3)
+
+pub hit_sound : (n r q k : C.Point) → L.Inside n (B.cells q) → Hit n r q k
+    → Wanted r q × L.Same k (offsets r q)
+hit_sound n r q k inside hit =
+    let same = L.address_injective n (B.slot r k) (B.cells q)
+        (B.slot_inside n r k hit.0) inside (sym (B.write_address n r k) ∙ hit.1) in
+    let x = K.offset_sound r.0 q.0 n.0 k.0 hit.0.0 same.0 in
+    let y = K.offset_sound r.1 q.1 n.1 k.1 hit.0.1 same.1 in
+    let z = K.offset_sound r.2 q.2 n.2 k.2 hit.0.2 same.2 in
+    let here = tuple (B.slot r k) (B.cells q) same in
+    ((x.0, y.0, z.0, sym (ap (gate r) here ∙ gate_at r q) ∙ hit.2), (x.1, y.1, z.1))

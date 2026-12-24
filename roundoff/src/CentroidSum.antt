@@ -1,0 +1,159 @@
+-- Host receipts, one per active index. A skipped ligand consumes no
+-- term. The same list fixes all three orders and the divisor.
+from Prim.Native.Nat use ℕ, suc, ◌≤◌, ◌^◌
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CentroidNative as N
+use DockRoundoff.CentroidScale as C
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as D
+from DockRoundoff.Pruning use full
+from Physics use accumulate, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, ℝ_algebra, ≤_refl
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌ as ◌≤ᵣ◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌+◌ as ◌+ᵩ◌, ◌<◌ as ◌<ᵩ◌
+from reals.Rational.RatLaws use nat_mono
+from reals.Solver.Order use abs-mul, abs_nonneg, mul_mono₂
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Trace : List ℕ → Type 0
+Trace [] = Unit
+Trace (i ∷ ids) = O.Triple × Trace ids
+
+abbrev pub point : R.Model → G.Coordinate → ℕ → Float
+point m axis i = O.at_axis (F.point m i) axis
+
+abbrev pub words : R.Model → G.Coordinate → List ℕ → List Float
+words m axis [] = []
+words m axis (i ∷ ids) = O.at_axis (F.point m i) axis ∷ words m axis ids
+
+abbrev pub last : (ids : List ℕ) → Trace ids → O.Triple → O.Triple
+last [] trace s = s
+last (i ∷ ids) trace s = last ids trace.1 trace.0
+
+abbrev pub target : R.Model → G.Coordinate → List ℕ → ℝ → ℝ
+target m axis [] a = a
+target m axis (i ∷ ids) a = target m axis ids (a + real (point m axis i))
+
+abbrev pub bound : R.Model → G.Coordinate → List ℕ → ℚ → ℚ
+bound m axis [] b = b
+bound m axis (i ∷ ids) b = bound m axis ids (E.advance b (point m axis i))
+
+abbrev pub error : R.Model → G.Coordinate → List ℕ → ℚ → ℝ → ℝ
+error m axis [] b e = e
+error m axis (i ∷ ids) b e =
+    let x = point m axis i in
+    error m axis ids (E.advance b x) (e + 𝟘 + rat (E.loss b x))
+
+abbrev pub Calls : R.Model → G.Coordinate → (ids : List ℕ) → Trace ids → O.Triple → ℚ → Type 0
+Calls m axis [] trace s b = Unit
+Calls m axis (i ∷ ids) trace s b =
+    let x = point m axis i in
+    Good x × E.Room b x × E.Add (O.at_axis s axis) x (O.at_axis trace.0 axis) ×
+    Calls m axis ids trace.1 trace.0 (E.advance b x)
+
+pub fold : (m : R.Model) (axis : G.Coordinate) (ids : List ℕ) (trace : Trace ids)
+    (s : O.Triple) (b : ℚ) (a e : ℝ) →
+    Calls m axis ids trace s b → E.State (O.at_axis s axis) b a e →
+    (O.at_axis (last ids trace s) axis ≡ full (O.at_axis s axis) (words m axis ids)) ×
+    E.State (O.at_axis (last ids trace s) axis) (bound m axis ids b)
+        (target m axis ids a) (error m axis ids b e)
+fold m axis [] trace s b a e calls prior = (refl, prior)
+fold m axis (i ∷ ids) trace s b a e calls prior =
+    let x = point m axis i in
+    let exact : E.Estimate x (real x) 𝟘 =
+        (calls.0, abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                             (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)) in
+    let local = E.preserve (O.at_axis s axis) x (O.at_axis trace.0 axis) b a e (real x) 𝟘
+        prior exact calls.1 calls.2 in
+    let rest = fold m axis ids trace.1 trace.0 (E.advance b x) (a + real x)
+        (e + 𝟘 + rat (E.loss b x)) calls.3 local.1 in
+    (rest.0 ∙ ap (λ v. full v (words m axis ids)) local.0, rest.1)
+
+-- The cast correspondence is explicit. A fractional denominator cannot
+-- be used at this boundary, even if it meets the local reciprocal domain.
+abbrev pub Counted : Float → List ℕ → Type 0
+Counted count ids = Good count × (val count ≡ nat (T.length ids)) × (1 ≤ T.length ids)
+
+pub positive : (count : Float) (ids : List ℕ) → Counted count ids → C.Count count
+positive count ids h = (h.0, rw h.1 (nat_mono 1 (T.length ids) h.2))
+
+pub mean : (count x y : Float) (a e : ℝ) →
+    C.Count count → E.Estimate x a e → N.Scaled count x y →
+    E.Estimate y (rat (C.ideal count) * a) (e + rat (C.radius x))
+mean count x y a e c before scale =
+    let q = C.ideal count in
+    let r : ℝ = rat q in
+    let diff = real x - a in
+    let mag : abs r ≤ᵣ rat Q.𝟙 = rw (← rat-abs ℝ_algebra q) (rat_mono _ _ (C.size count c)) in
+    let product : abs (r * diff) ≤ᵣ rat Q.𝟙 * e =
+        rw (abs-mul ℝ_algebra r diff) (mul_mono₂ ℝ_algebra _ _ _ _
+            (abs_nonneg ℝ_algebra r) (abs_nonneg ℝ_algebra diff) mag before.1) in
+    let local : abs (real y - r * real x) ≤ᵣ rat (C.radius x) =
+        rw (← rat-mul q (val x)) scale.1 in
+    let both = of_abs_le _ _ product & of_abs_le _ _ local in
+    (scale.0, abs_le _ _ (lin both (reify atom) unfold follows in tt)
+                         (lin both (reify atom) unfold follows in tt))
+
+abbrev pub empty : O.Triple
+empty = (zero, zero, zero)
+
+pub cleared : (axis : G.Coordinate) → O.at_axis empty axis ≡ zero
+cleared G.first = refl
+cleared G.second = refl
+cleared G.third = refl
+
+pub begin : (axis : G.Coordinate) → E.State (O.at_axis empty axis) Q.𝟘 𝟘 𝟘
+begin axis = rw (cleared axis) E.start
+
+pub ordered : (m : R.Model) (mask : List Bool) (count : Float)
+    (trace : Trace (I.indices 0 mask)) (lo hi : O.Triple) (prior : Float)
+    (out : D.centroid_step_result) (b : ℚ) (a e : ℝ) →
+    let ids = I.indices 0 mask in let s = last ids trace empty in
+    Counted count ids → ((axis : G.Coordinate) → Calls m axis ids trace empty Q.𝟘) →
+    N.Domain s out.1 lo hi → E.State prior b a e → E.Room b out.2.0 →
+    N.Receipt count s lo hi prior out →
+    let p = out.1 in let wall = out.2 in let z = out.3 in
+    let op = O.operand p lo hi wall in
+    I.Distinct ids ×
+    ((axis : G.Coordinate) → (O.at_axis s axis ≡ full zero (words m axis ids)) ×
+        E.Estimate (O.at_axis out.1 axis) (rat (C.ideal count) * target m axis ids 𝟘)
+            (error m axis ids Q.𝟘 𝟘 + rat (C.radius (O.at_axis s axis)))) ×
+    O.Subgradient p lo hi op.target (O.gradient wall) ×
+    N.Shares count wall out.4 × (z ≡ accumulate prior out.2.0) ×
+    E.State out.3 (E.advance b out.2.0) (a + op.target) (e + op.cost + rat (E.loss b out.2.0))
+ordered m mask count trace lo hi prior out b a e counted calls domain incoming room post =
+    let ids = I.indices 0 mask in
+    let s = last ids trace empty in
+    let c = positive count ids counted in
+    let local = N.joint count s lo hi prior out b a e c domain incoming room post in
+    let series = λ (axis : G.Coordinate). fold m axis ids trace empty Q.𝟘 𝟘 𝟘 (calls axis) (begin axis) in
+    (I.indices_distinct 0 mask,
+     (λ axis. ((series axis).0 ∙ ap (λ v. full v (words m axis ids)) (cleared axis), mean count (O.at_axis s axis) (O.at_axis out.1 axis)
+        (target m axis ids 𝟘) (error m axis ids Q.𝟘 𝟘) c
+        ((series axis).1.0.0, (series axis).1.1) (local.1 axis))),
+     local.2, local.4, local.5, local.6)
+
+pub cancellation :
+    let a = fin false 1 (pos 0) in let b = fin false 1 (negsuc 53) in let c = fin true 1 (pos 0) in
+    (val (full zero [ a, b, c ]) ≡ Q.𝟘) ×
+    (Q.𝟘 <ᵩ val (full zero [ a, c, b ])) × (Q.𝟘 <ᵩ val a +ᵩ val b +ᵩ val c)
+unfolding computes tests val
+cancellation = (refl, λ bad. bad, λ bad. bad)

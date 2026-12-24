@@ -1,0 +1,80 @@
+-- Bind both ray contracts, the dot and the derivative switch to the same
+-- invocation of the three-row kernel. The two ray guards are on stored lengths.
+from DockRoundoff.DirectionRay use ray_from_source
+from DockRoundoff.Distance use Coordinate, exact2
+from DockRoundoff.ExplicitAngle use threshold
+use DockRoundoff.ExplicitGain as G
+from DockRoundoff.ExplicitTangent use Axis, Length, three_rows
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RayDomain use Direction, dot_domain, minimum, ray_size
+from DockRoundoff.Switch use Specification
+from DockRoundoff.VectorDirection use vector_direction
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use total, ℚ_algebra
+from reals.Solver.Order use abs-≤
+from std.Bool use false, false≢true
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+span : (x : ℚ) → threshold ≤ x → x ≤ 𝟘 → abs x ≤ 𝟙
+span x low high =
+    abs-≤ ℚ_algebra x 𝟙 (lin (low & high) (reify atom) unfold follows in tt)
+                        (lin (low & high) (reify atom) unfold follows in tt)
+
+-- A saturated unit response also has a zero derivative. Use the
+-- returned partial to distinguish that case, as in geometry::explicit.
+active_cosine : (c w g : Float) → Bounded c (nat 2) →
+    Specification (val c) threshold 𝟘 w g → eq g zero ≡ false → Bounded c 𝟙
+unfolding tests val
+active_cosine c w g C spec active =
+    let low = total (val c) threshold (λ le.
+        let flat = spec.0 le in
+        false≢true (sym active ∙ true_of_T _ ((eq_iff g zero flat.1.0 tt).1 flat.3))) in
+    let high = total 𝟘 (val c) (λ ge.
+        let flat = spec.1 ge in
+        false≢true (sym active ∙ true_of_T _ ((eq_iff g zero flat.1.0 tt).1 flat.3))) in
+    (C.0, span (val c) low high)
+
+pub guarded_ray : (a b c u v w : Float) (r : N.direction_ray_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64 → N.direction_ray a b c u v w r → val minimum ≤ val r.1 →
+    Length r.1 × Direction r.2
+guarded_ray a b c u v w r A B C U V W close call guard =
+    let g = ray_from_source a b c u v w r A.0 B.0 C.0 U.0 V.0 W.0 close call in
+    let radius = g.9.0 in
+    let low = G.minimum.0 & guard in
+    (((radius.0, lin radius.1 (reify atom) unfold follows in tt),
+        lin low (reify atom) unfold follows in tt),
+     ray_size a b c u v w r A B C U V W close call (lin low (reify atom) unfold follows in tt))
+
+pub from_rays : (a b c x y z u v w : Float)
+    (left right : N.direction_ray_result) (out : N.explicit_direction_result)
+    (t : N.explicit_tangent_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate x → Coordinate y → Coordinate z
+    → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64 → exact2 x y z u v w < nat 64
+    → N.direction_ray a b c u v w left → N.direction_ray x y z u v w right
+    → val minimum ≤ val left.1 → val minimum ≤ val right.1
+    → let p = left.2 in let q = right.2 in
+      N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 out → eq out.2 zero ≡ false →
+      N.explicit_tangent left.1 right.1 out.0 p.1 p.2 p.3 q.1 q.2 q.3 t →
+      Axis left.1 right.1 out.0 p.1 q.1 t.2.0 t.3.0 t.4.0 ×
+      Axis left.1 right.1 out.0 p.2 q.2 t.2.1 t.3.1 t.4.1 ×
+      Axis left.1 right.1 out.0 p.3 q.3 t.2.2 t.3.2 t.4.2
+from_rays a b c x y z u v w left right out t A B C X Y Z U V W
+          first second L R guard₁ guard₂ result active tangent =
+    let (l, P) = guarded_ray a b c u v w left A B C U V W first L guard₁ in
+    let (r, Q) = guarded_ray x y z u v w right X Y Z U V W second R guard₂ in
+    let p = left.2 in let q = right.2 in
+    let angle = vector_direction p.1 p.2 p.3 q.1 q.2 q.3 out.0 out.1 out.2
+        P.0 P.1 P.2 Q.0 Q.1 Q.2 (dot_domain p q P Q) result.0 (result.1, result.2) in
+    let bounded = active_cosine out.0 out.1 out.2 angle.1 angle.2 active in
+    three_rows left.1 right.1 out.0 p.1 p.2 p.3 q.1 q.2 q.3 t l r bounded
+        P.0 P.1 P.2 Q.0 Q.1 Q.2 tangent

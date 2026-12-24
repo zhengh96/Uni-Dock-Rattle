@@ -1,0 +1,10 @@
+{
+  "name": "Contact",
+  "src": "specs",
+  "mounts": {
+    "std": "../../toolchain/antt/lib",
+    "native": "../../toolchain/antt/lib/native",
+    "RattleIntegers": "../../toolchain/rattle/logic/semantics/integers"
+  },
+  "native-extensions": ["nat"]
+}

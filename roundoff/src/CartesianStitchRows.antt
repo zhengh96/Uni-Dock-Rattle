@@ -1,0 +1,83 @@
+-- Wall additions are compulsory, even before rows with no candidates.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as J
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- Read the last state straight from the dependent journal, independently
+-- of event generation. The empty row retains its wall result.
+abbrev pub last : Float → (ps : List T.Prepared) → T.Journal ps → Float
+last s [] log = s
+last s (p ∷ ps) log = last log.0.2 ps log.1
+
+pub last_event : (s : Float) (ps : List T.Prepared) (log : T.Journal ps)
+    → E.final s (T.events ps log) ≡ last s ps log
+last_event s [] log = refl
+last_event s (p ∷ ps) ((delta, inl miss, z), tail) = last_event z ps tail
+last_event s (p ∷ ps) ((delta, inr hit, z), tail) = last_event z ps tail
+
+abbrev pub Walls : Type 1
+Walls = ℕ → S.Operand
+
+abbrev pub Connect : Float → (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Walls → Type 0
+Connect s m g [] ys logs wall = Unit
+Connect s m g (i ∷ xs) ys logs wall =
+    let ps = R.batch m g (I.row i ys) in
+    S.Accurate (wall i) × N.accumulate s (wall i).word logs.0.0 ×
+    Connect (last logs.0.0 ps logs.0.1) m g xs ys logs.1 wall
+
+abbrev pub end_state : Float → (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Float
+end_state s m g [] ys logs = s
+end_state s m g (i ∷ xs) ys logs =
+    let ps = R.batch m g (I.row i ys) in
+    end_state (last logs.0.0 ps logs.0.1) m g xs ys logs.1
+
+abbrev pub rows : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Walls → E.Events
+rows m g [] ys logs wall = []
+rows m g (i ∷ xs) ys logs wall =
+    let ps = R.batch m g (I.row i ys) in
+    S.event (wall i) logs.0.0 ∷ (T.events ps logs.0.1 ++ rows m g xs ys logs.1 wall)
+
+-- The reference uses the search_gradient tuples that supply the
+-- gradient blocks. The update journal cannot substitute other words.
+abbrev pub words : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Walls → List Float
+words m g [] ys logs wall = []
+words m g (i ∷ xs) ys logs wall =
+    let ps = R.batch m g (I.row i ys) in
+    (wall i).word ∷ (J.words (J.items ps logs.0.1) ++ words m g xs ys logs.1 wall)
+
+pub linked_rows : (s : Float) (m : R.Model) (g : R.Grid) (xs ys : List ℕ)
+    (logs : R.Logs m g xs ys) (wall : Walls)
+    → R.Valid m g xs ys logs → Connect s m g xs ys logs wall
+    → S.Linked s (rows m g xs ys logs wall) (words m g xs ys logs wall) (end_state s m g xs ys logs)
+linked_rows s m g [] ys logs wall valid link = (tt, tt, refl, refl)
+linked_rows s m g (i ∷ xs) ys logs wall valid link =
+    let keys = I.row i ys in
+    let ps = R.batch m g keys in
+    let a = logs.0.0 in
+    let log = logs.0.1 in
+    let b = last a ps log in
+    let z = end_state b m g xs ys logs.1 in
+    let pair_words = J.words (J.items ps log) in
+    let pair_events = T.events ps log in
+    let raw = S.batch a ps log valid.0.1 in
+    let source = J.batch_origin m g keys log in
+    let pairs : S.Linked a pair_events pair_words b =
+        (raw.0, raw.1, raw.2 ∙ sym source.1, last_event a ps log) in
+    let tail = linked_rows b m g xs ys logs.1 wall valid.1 link.2 in
+    let es = rows m g xs ys logs.1 wall in
+    let ws = words m g xs ys logs.1 wall in
+    S.prepend s a z (wall i) (pair_events ++ es) (pair_words ++ ws) link.0 link.1
+        (S.splice a b z pair_events es pair_words ws pairs tail)

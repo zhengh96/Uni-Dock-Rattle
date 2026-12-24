@@ -1,0 +1,67 @@
+-- When can the represented-cosine switch stand in for the exact dot product?
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within
+from DockRoundoff.ExplicitAngle use AngleContract, threshold
+use DockRoundoff.Switch as Switch
+from DockRoundoff.VectorDirection use Component, dot_budget, exact, vector_direction
+from Physics use dot3, same
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, computes, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, mul_mono₂, neg-≤-abs, ≤-abs
+
+abbrev pub gain : ℚ
+gain = inv (𝟘 - threshold)
+
+gain_bound : abs gain ≤ nat 2
+unfolding computes
+gain_bound = tt
+
+ramp : (cosine weight : Float) (real_dot : ℚ)
+    → Within cosine real_dot dot_budget
+    → Within weight ((𝟘 - val cosine) * gain) Switch.budget
+    → Within weight ((𝟘 - real_dot) * gain) (1 // (2 ^ 41))
+ramp cosine weight real_dot err local =
+    let delta = val cosine - real_dot in
+    let carried : abs (delta * gain) ≤ (dot_budget * 𝟙) * nat 2 =
+        rw (abs-mul ℚ_algebra delta gain)
+          (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra delta) (abs_nonneg ℚ_algebra gain)
+              err.1 gain_bound) in
+    let e = val weight - (𝟘 - val cosine) * gain in
+    let bounds = carried & ≤-abs ℚ_algebra (delta * gain) & neg-≤-abs ℚ_algebra (delta * gain) &
+                 local.1 & ≤-abs ℚ_algebra e & neg-≤-abs ℚ_algebra e in
+    (local.0, abs-≤ ℚ_algebra _ _ (lin bounds (reify atom) unfold follows in tt)
+                                   (lin bounds (reify atom) unfold follows in tt))
+
+abbrev pub Stable : ℚ → Float → Float → Type 0
+Stable real_dot weight partial =
+      (real_dot + dot_budget ≤ threshold → Switch.Flat weight partial 𝟙) ×
+      (dot_budget ≤ real_dot → Switch.Flat weight partial 𝟘) ×
+      (threshold + dot_budget < real_dot → real_dot + dot_budget < 𝟘 →
+        Within weight ((𝟘 - real_dot) * gain) (1 // (2 ^ 41)) ×
+        Within partial (neg gain) Switch.budget)
+
+pub stable_branches : (cosine weight partial : Float) (real_dot : ℚ)
+    → Within cosine real_dot dot_budget
+    → Switch.Specification (val cosine) threshold 𝟘 weight partial
+    → Stable real_dot weight partial
+stable_branches cosine weight partial real_dot err spec =
+    let delta = val cosine - real_dot in
+    let bounds = err.1 & ≤-abs ℚ_algebra delta & neg-≤-abs ℚ_algebra delta in
+    ((λ low. spec.0 (lin (bounds & low) (reify atom) unfold follows in tt)),
+     (λ high. spec.1 (lin (bounds & high) (reify atom) unfold follows in tt)),
+     (λ lower upper.
+        let (w, p) = spec.2 (lin (bounds & lower) (reify atom) unfold follows in tt)
+                            (lin (bounds & upper) (reify atom) unfold follows in tt) in
+        (ramp cosine weight real_dot err w, p)))
+
+pub certified_direction : (a b c x y z cosine weight partial : Float)
+    → Component a → Component b → Component c → Component x → Component y → Component z
+    → abs (exact a b c x y z) ≤ 3 // 2
+    → same cosine (dot3 a b c x y z) → AngleContract cosine weight partial
+    → Stable (exact a b c x y z) weight partial
+certified_direction a b c x y z cosine weight partial A B C X Y Z small first switch =
+    let output = vector_direction a b c x y z cosine weight partial A B C X Y Z small first switch in
+    stable_branches cosine weight partial (exact a b c x y z) output.0 output.2

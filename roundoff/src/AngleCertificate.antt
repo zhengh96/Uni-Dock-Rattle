@@ -1,0 +1,287 @@
+-- Two exactly represented structures, indexed by the sign bit of A.z.
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from Physics use balanced, diff, dot3, minor, negative_ratio, product, quotient, radius, same, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin, lt, neg, ties_away, to_whole, with_sign
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use computes, ℚ, 𝟘, 𝟙, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌//◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use Bool, false, not, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Point : Type 0
+Point = Float × Float × Float
+
+abbrev Triple : Type 0
+Triple = ℚ × ℚ × ℚ
+
+abbrev ay : Float
+ay = fin false 4503599627370497 (negsuc 51)
+
+abbrev az : Bool → Float
+az s = fin s 1 (pos 0)
+
+abbrev dz : Bool → Float
+dz s = fin (not s) 9007199254740991 (negsuc 52)
+
+abbrev A : Bool → Point
+A s = (zero, ay, az s)
+
+abbrev B : Point
+B = (zero, zero, zero)
+
+abbrev C : Point
+C = (unit, zero, zero)
+
+abbrev D : Bool → Point
+D s = (unit, neg unit, dz s)
+
+abbrev delta : Point → Point → Triple
+delta p q = (val q.0 - val p.0, val q.1 - val p.1, val q.2 - val p.2)
+
+abbrev cross : Triple → Triple → Triple
+cross p q = (p.1 * q.2 - p.2 * q.1, p.2 * q.0 - p.0 * q.2, p.0 * q.1 - p.1 * q.0)
+
+abbrev dot : Triple → Triple → ℚ
+dot u v = u.0 * v.0 + u.1 * v.1 + u.2 * v.2
+
+-- The central axis has exact length one. The signed projection needs no rescaling.
+abbrev pub exact : Bool → ℚ × ℚ
+exact s =
+    let v = delta B C in
+    let a = cross (delta (A s) B) v in
+    let b = cross v (delta C (D s)) in
+    (dot a b, dot (cross a b) v)
+
+abbrev gap : ℚ
+gap = 4503599627370495 // 40564819207303340847894502572032
+
+pub exact_sides :
+    (dot (delta B C) (delta B C) ≡ 𝟙) ×
+    ((exact false).0 ≡ 𝟘 - (𝟙 + 𝟙) - 1 // 9007199254740992) ×
+    ((exact true).0 ≡ (exact false).0) ×
+    ((exact false).0 < 𝟘) × ((exact true).0 < 𝟘) ×
+    ((exact false).1 ≡ 𝟘 - gap) × ((exact true).1 ≡ gap) ×
+    ((exact false).1 < 𝟘) × (𝟘 < (exact true).1)
+unfolding val computes
+exact_sides =
+    (≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt,
+     (λ bad. bad), (λ bad. bad),
+     ≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt, (λ bad. bad), λ bad. bad)
+
+abbrev pub Frame : Type 0
+Frame = N.dihedral_frame_result
+
+abbrev pub Call : Bool → Frame → Type 0
+Call s f = N.dihedral_frame (A s).0 (A s).1 (A s).2 B.0 B.1 B.2 C.0 C.1 C.2
+    (D s).0 (D s).1 (D s).2 f
+
+abbrev pub sample : Bool → Frame
+sample s = ((zero, neg ay, neg (az s)), C, (zero, neg unit, dz s),
+            (fin s 0 (pos 0), neg (az s), ay), (zero, neg (dz s), neg unit),
+            (unit, fin false 4503599627370497 (negsuc 50), fin false 9007199254740991 (negsuc 51)), false)
+
+pub realized : (s : Bool) → Call s (sample s)
+realized false = (refl, refl, refl, refl, refl, refl, refl, refl, refl,
+    refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+realized true = (refl, refl, refl, refl, refl, refl, refl, refl, refl,
+    refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev host_cross : Point → Point → Point
+host_cross a b = (minor a.1 a.2 b.1 b.2, minor a.2 a.0 b.2 b.0, minor a.0 a.1 b.0 b.1)
+
+abbrev host_dot : Point → Point → Float
+host_dot a b = dot3 a.0 a.1 a.2 b.0 b.1 b.2
+
+abbrev pub projection : Frame → Float → Float × Float
+projection f l = (host_dot f.3 f.4, quotient (host_dot (host_cross f.3 f.4) f.1) l)
+
+abbrev two : Float
+two = fin false 1 (pos 1)
+
+pub rounded : (s : Bool) → projection (sample s) unit ≡ (neg two, zero)
+rounded false = refl
+rounded true = refl
+
+pub axis : radius unit ≡ unit
+axis = refl
+
+triple : (a b : Point) → a.0 ≡ b.0 → a.1 ≡ b.1 → a.2 ≡ b.2 → a ≡ b
+triple (i, j, k) (x, y, z) p q r = rw (p, q, r) refl
+
+frame_path : (f g : Frame) → f.0 ≡ g.0 → f.1 ≡ g.1 → f.2 ≡ g.2 → f.3 ≡ g.3
+    → f.4 ≡ g.4 → f.5 ≡ g.5 → f.6 ≡ g.6 → f ≡ g
+frame_path (a, b, c, d, e, f, g) (i, j, k, l, m, n, o) A B C D E F G =
+    rw (A, B, C, D, E, F, G) refl
+
+-- Every return satisfying the nineteen emitted postconditions is this frame,
+-- including zero signs and the nondegenerate branch.
+pub frame_identity : (s : Bool) (f : Frame) → Call s f → f ≡ sample s
+frame_identity s f P =
+    let g = sample s in
+    let H = realized s in
+    let u = triple f.0 g.0
+        (same_finite _ _ tt (P.0 ∙ sym H.0))
+        (same_finite _ _ tt (P.1 ∙ sym H.1))
+        (same_finite _ _ tt (P.2 ∙ sym H.2)) in
+    let v = triple f.1 g.1
+        (same_finite _ _ tt (P.3 ∙ sym H.3))
+        (same_finite _ _ tt (P.4 ∙ sym H.4))
+        (same_finite _ _ tt (P.5 ∙ sym H.5)) in
+    let w = triple f.2 g.2
+        (same_finite _ _ tt (P.6 ∙ sym H.6))
+        (same_finite _ _ tt (P.7 ∙ sym H.7))
+        (same_finite _ _ tt (P.8 ∙ sym H.8)) in
+    let a = triple f.3 g.3
+        (same_finite _ _ tt (P.9 ∙ rw (u, v) (sym H.9)))
+        (same_finite _ _ tt (P.10 ∙ rw (u, v) (sym H.10)))
+        (same_finite _ _ tt (P.11 ∙ rw (u, v) (sym H.11))) in
+    let b = triple f.4 g.4
+        (same_finite _ _ tt (P.12 ∙ rw (v, w) (sym H.12)))
+        (same_finite _ _ tt (P.13 ∙ rw (v, w) (sym H.13)))
+        (same_finite _ _ tt (P.14 ∙ rw (v, w) (sym H.14))) in
+    let q = triple f.5 g.5
+        (same_finite _ _ tt (P.15 ∙ rw v (sym H.15)))
+        (same_finite _ _ tt (P.16 ∙ rw a (sym H.16)))
+        (same_finite _ _ tt (P.17 ∙ rw b (sym H.17))) in
+    frame_path f g u v w a b q (P.18 ∙ rw q (sym H.18))
+
+abbrev pub Jacobian : Frame → N.dihedral_jacobian_result → Type 0
+Jacobian f j =
+    let a = f.3 in let b = f.4 in
+    N.dihedral_jacobian f.5.0 f.5.1 f.5.2 (host_dot f.0 f.1) (host_dot f.2 f.1)
+        a.0 a.1 a.2 b.0 b.1 b.2 j
+
+-- Only the length postcondition of the Jacobian affects atan2.
+pub from_length : (s : Bool) (f : Frame) (l : Float) → Call s f → same l (radius f.5.0)
+    → (f.6 ≡ false) × (l ≡ unit) × (projection f l ≡ (neg two, zero))
+from_length s f l P L =
+    let h = frame_identity s f P in
+    let e : l ≡ unit = same_finite l unit tt (L ∙ rw (h, axis) refl) in
+    (rw h refl, e, rw (h, e) (rounded s))
+
+pub native_projection : (s : Bool) (f : Frame) (j : N.dihedral_jacobian_result)
+    → Call s f → Jacobian f j
+    → (f.6 ≡ false) × (j.0 ≡ unit) × (projection f j.0 ≡ (neg two, zero))
+native_projection s f j P J = from_length s f j.0 P J.0
+
+-- Exhibit all twenty Jacobian fields, so the universal result also has
+-- closed instances. The remaining nineteen fields do not enter the angle.
+abbrev scale : Float → Point → Point
+scale k p = (product k p.0, product k p.1, product k p.2)
+
+abbrev subtract : Point → Point → Point
+subtract a b = (diff a.0 b.0, diff a.1 b.1, diff a.2 b.2)
+
+abbrev pub rows : Frame → N.dihedral_jacobian_result
+rows f =
+    let l = radius f.5.0 in
+    let h = negative_ratio l f.5.1 in let t = quotient l f.5.2 in
+    let p = quotient (host_dot f.0 f.1) f.5.0 in
+    let q = quotient (host_dot f.2 f.1) f.5.0 in
+    let a = scale h f.3 in let d = scale t f.4 in
+    let r = subtract (scale p a) (scale q d) in
+    let b : Point = (balanced a.0 r.0, balanced a.1 r.1, balanced a.2 r.2) in
+    (l, h, t, p, q, a, d, r, b, subtract r d)
+
+pub available : (s : Bool) → Jacobian (sample s) (rows (sample s))
+available s = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+    refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub collision : (s : Bool) →
+    let f = sample s in let j = rows f in
+    (f.6 ≡ false) × (j.0 ≡ unit) × (projection f j.0 ≡ (neg two, zero))
+collision s = native_projection s (sample s) (rows (sample s)) (realized s) (available s)
+
+-- The host atan2 is external. The case below starts at the represented
+-- positive PI word and fixes kind=1, zero tolerance and unit share.
+abbrev pub pi : Float
+pi = fin false 884279719003555 (negsuc 47)
+
+abbrev pub period : Float
+period = quotient (product two pi) (fin false 3 (pos 0))
+
+abbrev pub half : Float
+half = product (fin false 1 (negsuc 0)) period
+
+abbrev turns : Float → Float
+turns phi = to_whole ties_away binary64 (quotient phi period)
+
+abbrev pub residue : Float → Float
+residue phi = diff phi (product period (turns phi))
+
+abbrev distance : Float → Float
+distance phi = with_sign false (residue phi)
+
+abbrev ulp : Float
+ulp = fin false 1 (negsuc 51)
+
+-- In exact arithmetic on the stored PI seed the absolute residual of
+-- subtracting two periods is exactly half a period.
+pub ideal_cusp :
+    let p = val pi * (2 // 3) in
+    ((val pi - p * val two) ≡ (𝟘 - p * (1 // 2))) ×
+    (𝟘 < p * (1 // 2))
+unfolding val computes
+ideal_cusp = (≤_antisymm _ _ tt tt, λ bad. bad)
+
+pub folded :
+    (period ≡ fin false 4716158501352293 (negsuc 50)) ×
+    (quotient pi period ≡ fin false 3 (negsuc 0)) ×
+    (turns pi ≡ two) ×
+    (residue pi ≡ fin true 1179039625338073 (negsuc 49)) ×
+    (lt (residue pi) zero ≡ true) × (diff half (distance pi) ≡ ulp) ×
+    (val half - val (distance pi) ≡ 1 // 4503599627370496)
+unfolding val computes
+folded = (refl, refl, refl, refl, refl, refl, ≤_antisymm _ _ tt tt)
+
+abbrev pub Ramp : Float → N.strain_ramp_result → Type 0
+Ramp phi out = N.strain_ramp (distance phi) (lt (residue phi) zero) half zero unit false out
+
+abbrev energy : Float
+energy = fin false 8601241708833989 (negsuc 104)
+
+abbrev slope : Float
+slope = fin false 8601241708833989 (negsuc 52)
+
+abbrev pub result : N.strain_ramp_result
+result = (half, ulp, energy, slope, fin false 1 (negsuc 52))
+
+pub realized_ramp : Ramp pi result
+realized_ramp = (refl, refl, refl, refl, refl)
+
+-- Replacing the distance by the stored half-period lands on the flat rule.
+pub at_half : N.strain_ramp half true half zero unit false (half, zero, zero, zero, zero)
+at_half = (refl, refl, refl, refl, refl)
+
+abbrev pub Positive : N.strain_ramp_result → Type 0
+Positive out = (out ≡ result) × (𝟘 < val out.2) × (𝟘 < val out.3)
+
+positive_words : (𝟘 < val energy) × (𝟘 < val slope)
+unfolding val computes
+positive_words = ((λ h. h), λ h. h)
+
+pub nonzero : (out : N.strain_ramp_result) → Ramp pi out → Positive out
+nonzero (width, height, value, kappa, guard) P =
+    let out : N.strain_ramp_result = (width, height, value, kappa, guard) in
+    let H = realized_ramp in
+    let w : out.0 ≡ half = same_finite _ _ tt (P.0 ∙ sym H.0) in
+    let h : out.1 ≡ ulp = same_finite _ _ tt (P.1 ∙ rw w (sym H.1)) in
+    let g : out.4 ≡ result.4 = same_finite _ _ tt (P.4 ∙ rw h (sym H.4)) in
+    let e : out.2 ≡ energy = same_finite _ _ tt (P.2 ∙ rw (g, h, w) (sym H.2)) in
+    let k : out.3 ≡ slope = same_finite _ _ tt (P.3 ∙ rw (h, w) (sym H.3)) in
+    (rw (w, h, e, k, g) refl, rw e positive_words.0, rw k positive_words.1)
+
+-- The single library-value hypothesis is explicit. Supply atan2(y,x)
+-- in host order, with the sign of zero preserved.
+pub through_cut : (atan : Float → Float → Float) (s : Bool) (f : Frame)
+    (j : N.dihedral_jacobian_result) (out : N.strain_ramp_result)
+    → atan zero (neg two) ≡ pi
+    → Call s f → Jacobian f j
+    → let xy = projection f j.0 in Ramp (atan xy.1 xy.0) out
+    → Positive out
+through_cut atan s f j out at_cut F J P =
+    let h = (native_projection s f j F J).2 in
+    let angle = ap (λ pair. atan pair.1 pair.0) h ∙ at_cut in
+    nonzero out (subst (λ phi. Ramp phi out) angle P)

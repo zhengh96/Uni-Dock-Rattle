@@ -1,0 +1,132 @@
+-- Project a whole external pass from the per-hit Cartesian receipts.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJoint as J
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as L
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallArithmetic as M
+use DockRoundoff.CartesianWallJointExamples as H
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWriteback as V
+use DockRoundoff.GradientChain as G
+from DockRoundoff.Pruning use full
+from Physics use zero
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from RattleFloats.Ieee use eq
+from std.Bool use Bool, false≢true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- Commit the wall-initialized local gradient even for an empty batch.
+-- Keep any writes to other sites as the input to the next row.
+abbrev pub advance : X.Fields → ℕ → F.Returns → List V.Hit → X.Fields
+advance g i out hs axis =
+    W.apply_block axis (g axis) (W.ligand i (F.gradients out i) hs)
+
+abbrev pub Rows : (c : B.Setup) → F.Returns → K.Extra → D.Atoms → Bool →
+    A.Replies → X.Routes → X.Fields → (ids : List ℕ) → B.Journals c ids → Type 0
+Rows c out extra a enabled replies routes g [] logs = Unit
+Rows c out extra a enabled replies routes g (i ∷ ids) logs =
+    let ks = D.row c i in
+    let hs = K.hits extra (K.items (B.prepared c i) logs.0.1) in
+    X.Trace c.model extra logs.0.0 (F.gradients out i) g ks logs.0.1 ×
+    D.CallsFor c.model a ks logs.0.1 ×
+    A.Receipts c.model enabled replies extra ks logs.0.1 ×
+    X.Roles c.model a replies routes ks logs.0.1 ×
+    Rows c out extra a enabled replies routes (advance g i out hs) ids logs.1
+
+abbrev pub Decisions : (c : B.Setup) → K.Extra → D.Atoms → Bool →
+    A.Replies → X.Routes → (ids : List ℕ) → B.Journals c ids → Type 0
+Decisions c extra a enabled replies routes [] logs = Unit
+Decisions c extra a enabled replies routes (i ∷ ids) logs =
+    let ks = D.row c i in
+    A.Decisions c.model a enabled replies extra ks logs.0.1 ×
+    X.Selected c.model a enabled replies extra routes ks logs.0.1 ×
+    Decisions c extra a enabled replies routes ids logs.1
+
+pub rebuild : (c : B.Setup) (out : F.Returns) (extra : K.Extra) (a : D.Atoms)
+    (enabled : Bool) (replies : A.Replies) (routes : X.Routes)
+    (g : X.Fields) (ids : List ℕ) (logs : B.Journals c ids) →
+    Rows c out extra a enabled replies routes g ids logs →
+    B.Runs c ids logs × D.Calls c a ids logs ×
+    ((axis : G.Coordinate) → W.Valid axis (g axis) (O.blocks (B.actual_frames c ids logs) out extra)) ×
+    Decisions c extra a enabled replies routes ids logs
+rebuild c out extra a enabled replies routes g [] logs traces = (tt, tt, λ axis. tt, tt)
+rebuild c out extra a enabled replies routes g (i ∷ ids) logs traces =
+    let m = c.model in
+    let ks = D.row c i in
+    let s = logs.0.0 in
+    let log = logs.0.1 in
+    let hs = K.hits extra (K.items (B.prepared c i) log) in
+    let head = X.reconstruct m extra s (F.gradients out i) g ks log traces.0 in
+    let typed = D.external_batch m a ks s log head.0 traces.1 in
+    let gates = A.gate_batch m a enabled replies extra ks s log head.0 typed.0 traces.2 in
+    let selected = X.select_all m a enabled replies extra routes ks log gates traces.3 in
+    let tail = rebuild c out extra a enabled replies routes (advance g i out hs) ids logs.1 traces.4 in
+    ((head.0, tail.0), (traces.1, tail.1),
+     (λ axis. (head.1 axis, tail.2 axis)), (gates, selected, tail.3))
+
+-- The existential log here is an output of transport along grid equality.
+abbrev pub Layout : (c : B.Setup) → List ℕ → List B.Frame → F.Returns → K.Extra → Type 0
+Layout c ids fs out extra =
+    (rows : B.Logs c ids) × (fs ≡ B.frames c ids rows) ×
+    J.Layout c.model (B.grid c) ids (B.reference c) rows (F.gradients out) extra (O.blocks fs out extra)
+
+pub sweep : (c : B.Setup) (sites : List U.Input) (a : D.Atoms) (out : F.Returns) (extra : K.Extra)
+    (enabled : Bool) (replies : A.Replies) (routes : X.Routes)
+    (logs : B.Journals c (I.indices 0 (L.mask sites))) →
+    let ls = L.mask sites in
+    let ids = I.indices 0 ls in
+    let rs = U.flags c.pocket c.atoms in
+    let fs = B.actual_frames c ids logs in
+    L.Aligned c.model 0 sites → B.Scanned c → B.Reached c ids →
+    O.Calls c zero fs out →
+    Rows c out extra a enabled replies routes (λ axis. W.cleared) ids logs →
+    let es = O.events c fs out in
+    let ws = O.words fs out in
+    let z = O.terminal zero fs in
+    let bs = O.blocks fs out extra in
+    Decisions c extra a enabled replies routes ids logs ×
+    D.Checked c a ids logs ×
+    (D.observed fs ≡ D.expected a (R.reference c.model ls rs)) ×
+    L.Cover c.model sites (L.indices fs) ×
+    (B.entries fs ≡ R.reference c.model ls rs) ×
+    R.Exactly c.model ls rs (B.entries fs) ×
+    S.Linked zero es ws z ×
+    F.Gradients c.model ids c.pocket.low c.pocket.high out ×
+    J.Projection bs × Layout c ids fs out extra ×
+    (K.ids (O.items fs) ≡ R.reference c.model ls rs) ×
+    (K.searches (J.flatten bs) ≡ K.outputs (O.items fs)) ×
+    (K.energies (J.flatten bs) ≡ O.terms fs) ×
+    (E.Fits Q.𝟘 es →
+        (z ≡ full zero ws) ×
+        E.State z (E.magnitude Q.𝟘 es) (E.total 𝟘 es) (E.uncertainty Q.𝟘 𝟘 es))
+sweep c sites a out extra enabled replies routes logs aligned scanned reached walls traces =
+    let ids = I.indices 0 (L.mask sites) in
+    let built = rebuild c out extra a enabled replies routes (λ axis. W.cleared) ids logs traces in
+    let all = O.external c sites a out extra logs aligned scanned reached built.0 built.1 walls built.2 in
+    (built.3, all.0, all.1, all.2, all.3, all.4, all.5, all.6,
+     all.7, all.8, all.9, all.10, all.11, all.12)
+
+-- An empty write stream has a valid projection. An empty contact row
+-- need not have a zero final field, since it still commits its wall.
+pub nonzero_wall : (extra : K.Extra) →
+    let bs = O.blocks ((0, M.slope, ([], tt)) ∷ []) H.out extra in
+    J.Projection [] × J.Projection bs ×
+    (¬ ((axis : G.Coordinate) (j : ℕ) → W.run axis W.cleared bs j ≡ zero))
+nonzero_wall extra =
+    let example = H.empty_neighbours extra in
+    (W.all_axes [] (λ axis. tt), example.2,
+     λ bad. false≢true (ap (eq zero) (sym example.3 ∙ bad G.first 0)))

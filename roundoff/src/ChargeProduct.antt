@@ -1,0 +1,145 @@
+-- Inputs are the supplied site charges after hydrogen merging.
+-- The charged flag selects the extra scale, not the charge product itself.
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use charge_on, charge_raw, charge_scaled, same, zero
+from RattleFloats.Ieee use Float, binary64, fin, mul
+from RattleFloats.Proofs.ErrorFree use mul_good
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Rounding use abs-fl, fl_error_in_binade, fl_mono
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as absℝ, rat, 𝟙 as oneℝ, ◌*◌ as ◌*ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, mul_mono₂, neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float
+
+abbrev pub Domain : Float → Float → Float → Type 0
+Domain x y scale = Bounded x (nat 4) × Bounded y (nat 4) × Bounded scale (nat 1)
+
+abbrev pub Contract : Float → Float → Float → Bool → Result → Type 0
+Contract x y scale charged result =
+    same result.0 (charge_raw x y) × same result.1 (charge_scaled charged result.0 scale)
+
+abbrev pub ideal : Float → Float → Float → Bool → ℝ
+ideal x y scale charged = real x *ℝ real y *ℝ cond charged (real scale) oneℝ
+
+abbrev pub Guarantees : Float → Float → Float → Bool → Result → Type 0
+Guarantees x y scale charged p =
+    Bounded p.0 (nat 16) × Bounded p.1 (nat 16) ×
+    (p.0 ≡ charge_raw x y) × (p.1 ≡ charge_scaled charged p.0 scale) ×
+    (absℝ (real p.0 -ℝ real x *ℝ real y) ≤ℝ rat (bit 49)) ×
+    (absℝ (real p.1 -ℝ ideal x y scale charged) ≤ℝ rat (bit 48))
+
+pub product_edges :
+    let four = fin false 1 (pos 2) in
+    let minus_four = fin true 1 (pos 2) in
+    let minus_one = fin true 1 (pos 0) in
+    let plus = fin false 1 (pos 4) in
+    let minus = fin true 1 (pos 4) in
+    Contract four minus_four minus_one true (minus, plus) ×
+    Contract four minus_four minus_one false (minus, minus) ×
+    Contract four four zero false (plus, plus) ×
+    Contract four four zero true (plus, zero)
+product_edges = ((refl, refl), (refl, refl), (refl, refl), (refl, refl))
+
+-- Half the smallest positive binary64 value rounds to zero. It can
+-- occur in either multiplication, changing the subsequent branch.
+pub product_tiny :
+    let tiny = fin false 1 (negsuc 1073) in
+    let half = fin false 1 (negsuc 0) in
+    let one = fin false 1 (pos 0) in
+    let minus_zero = fin true 0 (pos 0) in
+    Contract tiny half one true (zero, zero) ×
+    Contract tiny one half true (tiny, zero) ×
+    Contract tiny one half false (tiny, tiny) ×
+    Contract tiny (fin true 1 (negsuc 0)) one true (minus_zero, minus_zero) ×
+    (val tiny * val half ≡ bit 1075) × (𝟘 < bit 1075) ×
+    (charge_on one (charge_raw tiny half) ≡ false)
+unfolding val computes
+product_tiny = ((refl, refl), (refl, refl), (refl, refl), (refl, refl),
+                ≤_antisymm _ _ tt tt, (λ bad. bad), refl)
+
+-- Monotonicity at the representable endpoint avoids enlarging
+-- the charge domain to 16 plus a rounding allowance.
+rounded : (u : ℚ) → abs u ≤ nat 16
+    → (abs (fl binary64 u) ≤ nat 16) × (abs (fl binary64 u - u) ≤ bit 49)
+rounded u small =
+    let fix : fl binary64 (nat 16) ≡ nat 16 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 4)) tt tt in
+    let order = fl_mono binary64 (abs u) (nat 16) small in
+    let near = fl_error_in_binade binary64 1026 u (lin small (reify atom) unfold follows in tt) in
+    (rw (abs-fl binary64 u) (subst (λ z. fl binary64 (abs u) ≤ z) fix order),
+     abs-≤ ℚ_algebra _ _ (lin near (reify atom) unfold follows in tt)
+                          (lin near (reify atom) unfold follows in tt))
+
+bounded_product : (x y a b : ℚ) → abs x ≤ a → abs y ≤ b → abs (x * y) ≤ a * b
+bounded_product x y a b X Y =
+    rw (abs-mul ℚ_algebra x y)
+      (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra x) (abs_nonneg ℚ_algebra y) X Y)
+
+evaluate : (x y p : Float) (a b : ℚ)
+    → Bounded x a → Bounded y b → a * b ≤ nat 16 → same p (mul binary64 x y)
+    → Bounded p (nat 16) × (p ≡ mul binary64 x y) × (abs (val p - val x * val y) ≤ bit 49)
+evaluate x y p a b X Y budget c =
+    let q = val x * val y in
+    let room = bounded_product (val x) (val y) a b X.1 Y.1 in
+    let small : abs q ≤ nat 16 = lin (room & budget) (reify atom) unfold follows in tt in
+    let (good, exact) = mul_good x y X.0 Y.0 (lin small (reify atom) unfold follows in tt) in
+    let e = same_finite p (mul binary64 x y) good.0 c in
+    let (bounded, local) = rounded q small in
+    ((rw e good, rw (e, exact) bounded), e, rw (e, exact) local)
+
+propagate : (u p t z : ℚ)
+    → abs (p - u) ≤ bit 49 → abs t ≤ nat 1 → abs (z - p * t) ≤ bit 49
+    → abs (z - u * t) ≤ bit 48
+propagate u p t z first scale second =
+    let e = p - u in
+    let δ = z - p * t in
+    let propagated = bounded_product e t (bit 49) (nat 1) first scale in
+    let bounds = propagated & ≤-abs ℚ_algebra (e * t) & neg-≤-abs ℚ_algebra (e * t) &
+                 second & ≤-abs ℚ_algebra δ & neg-≤-abs ℚ_algebra δ in
+    abs-≤ ℚ_algebra _ _ (lin bounds (reify atom) unfold follows in tt)
+                         (lin bounds (reify atom) unfold follows in tt)
+
+abbrev factor : Bool → Float → Float
+factor charged scale = cond charged scale (fin false 1 (pos 0))
+
+selected : (charged : Bool) (scale : Float) → Bounded scale (nat 1)
+    → Bounded (factor charged scale) (nat 1) ×
+      (real (factor charged scale) ≡ cond charged (real scale) oneℝ)
+unfolding tests val computes
+selected true scale S = (S, refl)
+selected false scale S = (((tt, tt), tt), refl)
+
+lift : (x y e : ℚ) → abs (x - y) ≤ e → absℝ (rat {R = ℝ} x -ℝ rat y) ≤ℝ rat e
+lift x y e h =
+    let path = rat-abs ℝ_algebra (x - y) ∙ ap absℝ (rat-sub x y) in
+    rw (← path) (rat_mono _ _ h)
+
+pub charge_product_error : (x y scale : Float) (charged : Bool) (result : Result)
+    → Domain x y scale → Contract x y scale charged result → Guarantees x y scale charged result
+unfolding computes
+charge_product_error x y scale charged result (X, Y, S) c =
+    let t = factor charged scale in
+    let (T, eq) = selected charged scale S in
+    let (P, p, raw) = evaluate x y result.0 (nat 4) (nat 4) X Y tt c.0 in
+    let (Z, z, scaled) = evaluate result.0 t result.1 (nat 16) (nat 1) P T tt c.1 in
+    let u = val x * val y in
+    let total = propagate u (val result.0) (val t) (val result.1) raw T.1 scaled in
+    (P, Z, p, z, rw (← rat-mul (val x) (val y)) (lift (val result.0) u (bit 49) raw),
+     rw (← eq, ← rat-mul (val x) (val y), ← rat-mul u (val t))
+       (lift (val result.1) (u * val t) (bit 48) total))

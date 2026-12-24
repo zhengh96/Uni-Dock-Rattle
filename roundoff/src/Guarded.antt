@@ -1,0 +1,246 @@
+-- Only visited terms need a floating-point error estimate. The remaining
+-- exact squared distances are nonnegative even when a prefix stops early.
+from Prim.Native.Nat use ◌<◌ as ◌<ₙ◌
+from DockRoundoff.Band use choose, resolve
+from DockRoundoff.Buffer use blank
+from DockRoundoff.Carry use Neg, pass
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Distance use Coordinate, Inside, Pairs, count, distance_error
+from DockRoundoff.Expansion use sq
+from DockRoundoff.Mask use Pair, collect, counter, distance, exact_rmsd, finite, total_distance
+from DockRoundoff.Optimization use Bounded, Energy
+from DockRoundoff.Reduction use sides
+from DockRoundoff.Sphere use nonnegative_add
+from Physics use accumulate, below, distance2, limit2, rmsd_hi, rmsd_lo, zero
+from RattleFloats.Code use add, done, lit, mul, sub
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use pos
+from reals.Rational.RatLaws use stable, ℚ_algebra
+from reals.Solver.Order use abs-≤, square_nonneg, ≤-abs
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use Bool, true, false, false≢true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 7; small = 1 // 1099511627776 }
+
+abbrev domain : List Atom
+domain = [ limit (nat 16384), limit (nat 16384), limit (nat 16384),
+           limit (nat 16384), limit (nat 16384), limit (nat 16384), limit (nat 1048576) ]
+
+abbrev args : List Expr
+args = [ var 0, var 1, var 2, var 3, var 4, var 5, var 6 ]
+
+abbrev program : List Step
+program = (sub 0 3 λ x. sub 1 4 λ y. sub 2 5 λ z.
+    mul x x λ a. mul y y λ b. add a b λ s. mul z z λ zz. add s zz λ d. add 6 d λ _. done) 7
+
+abbrev gap : Expr → Expr → Expr
+gap a b = (a ⊕ ⊖ b) ⊗ (a ⊕ ⊖ b)
+
+abbrev triple : Expr
+triple = gap (var 0) (var 3) ⊕ gap (var 1) (var 4) ⊕ gap (var 2) (var 5)
+
+abbrev claims : List Claim
+claims = [ record { computed = var 15; wanted = var 6 ⊕ triple; most = 1 // 65536; powers = [] } ]
+
+rmsd_step_checked : T (accepts settings domain args program claims)
+unfolding tests
+rmsd_step_checked = tt
+
+abbrev measure : Pair → Float
+measure p = distance2 p.0 p.1 p.2 p.3 p.4 p.5
+
+pub guarded_add : (s : Float) (p : Pair) → Energy s
+    → Coordinate p.0 → Coordinate p.1 → Coordinate p.2 → Coordinate p.3 → Coordinate p.4 → Coordinate p.5
+    → Within (accumulate s (measure p)) (val s + distance p) (1 // 65536)
+unfolding tests eval
+guarded_add s (a,b,c,u,v,w) S A B C U V W =
+    let xs = [ a, b, c, u, v, w, s ] in
+    let sized : (x : Float) → Coordinate x → RattleFloats.Tracked.Sized [] (limit (nat 16384)) (val x) =
+        λ x h. size _ (val x) (unfold computes in tt) h.1 in
+    let (good, holds) = accurate settings domain args program claims rmsd_step_checked []
+        [ val a, val b, val c, val u, val v, val w, val s ] xs tt refl
+        (sized a A, (sized b B, (sized c C, (sized u U, (sized v V, (sized w W,
+        (size _ (val s) (unfold computes in tt) S.1, tt))))))) tt
+        ((A.0, refl), ((B.0, refl), ((C.0, refl), ((U.0, refl), ((V.0, refl),
+        ((W.0, refl), ((S.0, refl), tt))))))) tt in
+    (good_at (run program xs) 15 good, holds.0)
+
+abbrev edge_options : Setting
+edge_options = record { ranges = []; rules = []; rounds = 0; given = 2; small = 1 // 1099511627776 }
+
+abbrev edge_domain : List Atom
+edge_domain = [ limit (nat 8), limit (nat 8192) ]
+
+abbrev edge_code : List Step
+edge_code = (mul 0 0 λ a. mul a 1 λ t. lit 0x3f00000000000000 λ c.
+             mul c 1 λ d. sub t d λ _. add t d λ _. done) 2
+
+abbrev exact_limit : Expr
+exact_limit = var 0 ⊗ var 0 ⊗ var 1
+
+abbrev padding : Expr
+padding = P.lit 1 32768 ⊗ var 1
+
+abbrev edge_claims : List Claim
+edge_claims = [
+    record { computed = var 6; wanted = exact_limit ⊕ ⊖ padding; most = 1 // 536870912; powers = [] },
+    record { computed = var 7; wanted = exact_limit ⊕ padding; most = 1 // 536870912; powers = [] },
+    record { computed = var 7; wanted = P.lit 0 1; most = nat 1048576; powers = [] } ]
+
+edges_checked : T (accepts edge_options edge_domain [ var 0, var 1 ] edge_code edge_claims)
+unfolding tests
+edges_checked = tt
+
+edge_errors : (r n : Float) → Bounded r (nat 8) → Bounded n (nat 8192)
+    → let target = sq (val r) * val n in
+      let lo = rmsd_lo (limit2 r n) n in let hi = rmsd_hi (limit2 r n) n in
+      Within lo (target - (1 // 32768) * val n) (1 // 536870912)
+        × Within hi (target + (1 // 32768) * val n) (1 // 536870912)
+        × Within hi 𝟘 (nat 1048576)
+unfolding tests eval
+edge_errors r n R N =
+    let xs = [ r, n ] in
+    let (good, holds) = accurate edge_options edge_domain [ var 0, var 1 ] edge_code edge_claims
+        edges_checked [] [ val r, val n ] xs tt refl
+        (size _ (val r) (unfold computes in tt) R.1, (size _ (val n) (unfold computes in tt) N.1, tt))
+        tt ((R.0, refl), ((N.0, refl), tt)) tt in
+    let L = good_at (run edge_code xs) 6 good in
+    let U = good_at (run edge_code xs) 7 good in
+    ((L, holds.0), (U, holds.1.0), (U, holds.1.1.0))
+
+pub guarded_edges : (r n : Float) → Bounded r (nat 8) → Bounded n (nat 8192) → 𝟙 ≤ val n
+    → let target = sq (val r) * val n in
+      let lo = rmsd_lo (limit2 r n) n in let hi = rmsd_hi (limit2 r n) n in
+      Good lo × Energy hi × (val lo + val n * (1 // 65536) ≤ target)
+        × (target + val n * (1 // 65536) ≤ val hi)
+guarded_edges r n R N positive =
+    let (X, Y, Z) = edge_errors r n R N in
+    let lo = rmsd_lo (limit2 r n) n in
+    let hi = rmsd_hi (limit2 r n) n in
+    let t = sq (val r) * val n in
+    let pad = (1 // 32768) * val n in
+    let a = sides lo (t - pad) (1 // 536870912) X in
+    let b = sides hi (t + pad) (1 // 536870912) Y in
+    let cap = sides hi 𝟘 (nat 1048576) Z in
+    (X.0, (Y.0, abs-≤ ℚ_algebra (val hi) (nat 1048576)
+        (lin cap (reify atom) unfold follows in tt) (lin cap (reify atom) unfold follows in tt)),
+        lin (positive & a) (reify atom) unfold follows in tt,
+        lin (positive & b) (reify atom) unfold follows in tt)
+
+abbrev Fits : Float → Float → ℚ → ℚ → Type 0
+Fits lo hi n t = Good lo × Energy hi × (val lo + n * (1 // 65536) ≤ t)
+    × (t + n * (1 // 65536) ≤ val hi)
+
+abbrev Window : ℚ → ℚ → Float → Pairs → Type 0
+Window n d s ps =
+    (d + count ps * (1 // 65536) ≤ val s + total_distance ps + n * (1 // 65536)) ×
+    (val s + total_distance ps + count ps * (1 // 65536) ≤ d + n * (1 // 65536))
+
+remaining : (ps : Pairs) → 𝟘 ≤ total_distance ps
+remaining [] = unfold computes in tt
+remaining (p ∷ ps) =
+    let a = square_nonneg ℚ_algebra (val p.0 - val p.3) in
+    let b = square_nonneg ℚ_algebra (val p.1 - val p.4) in
+    let c = square_nonneg ℚ_algebra (val p.2 - val p.5) in
+    lin (a & b & c & remaining ps) (reify atom) unfold follows in tt
+
+length_nonnegative : (ps : Pairs) → 𝟘 ≤ count ps
+length_nonnegative [] = unfold computes in tt
+length_nonnegative (p ∷ ps) =
+    lin (length_nonnegative ps) (reify atom) unfold follows in tt
+
+advance : (n d : ℚ) (s : Float) (p : Pair) (ps : Pairs) → Inside (p ∷ ps)
+    → Energy s → 𝟘 ≤ val s → Window n d s (p ∷ ps)
+    → let next = accumulate s (measure p) in Good next × (𝟘 ≤ val next) × Window n d next ps
+advance n d s p ps H S nonnegative W =
+    let ok = guarded_add s p S H.0 H.1 H.2 H.3 H.4 H.5 in
+    let h = sides _ _ _ ok in
+    let m = distance_error p.0 p.1 p.2 p.3 p.4 p.5 H.0 H.1 H.2 H.3 H.4 H.5 in
+    let sign = nonnegative_add s (measure p) S.0 m.0.0 ok.0 nonnegative m.1 in
+    (ok.0, sign, (lin (W.0 & h.1) (reify atom) unfold follows in tt,
+                  lin (W.1 & h.0) (reify atom) unfold follows in tt))
+
+abbrev pub walk : Float → Float → Float → Pairs → Type 0 → Type 0
+walk lo hi s [] exact = choose (below s lo) false exact
+walk lo hi s (p ∷ ps) exact =
+    let next = accumulate s (measure p) in
+    choose false (below hi next) (walk lo hi next ps exact)
+
+abbrev Equivalent : Type 0 → Type 0 → Type 0
+Equivalent b t = (b → t) × (t → b)
+
+gate : (b : Bool) (body near : Type 0)
+    → (b ≡ true → ¬ near) → (¬ (b ≡ true) → Equivalent body near)
+    → Equivalent (choose false b body) near
+gate true body near stop later = (λ z. absurd z, stop refl)
+gate false body near stop later = later false≢true
+
+pub filter_equivalent : (lo hi : Float) (n d t : ℚ) (s : Float) (ps : Pairs) (exact : Type 0)
+    → Fits lo hi n t → Inside ps → Energy s → 𝟘 ≤ val s → Window n d s ps
+    → Equivalent exact (d < t) → Equivalent (walk lo hi s ps exact) (d < t)
+filter_equivalent lo hi n d t s [] exact F H S pos_s W fallback =
+    let hit : below s lo ≡ true → d < t = λ b.
+        lin (val_strict s lo S.0.0 F.0.0 b & W.0 & F.2) (reify atom) unfold follows in tt in
+    resolve (below s lo) false exact (d < t) hit (λ h. absurd (false≢true h)) fallback.0 fallback.1
+filter_equivalent lo hi n d t s (p ∷ ps) exact F H S pos_s W fallback =
+    let next = accumulate s (measure p) in
+    let (ok, nonnegative, more) = advance n d s p ps H S pos_s W in
+    let large : below hi next ≡ true → ¬ (d < t) = λ b h.
+        lin (val_strict hi next F.1.0.0 ok.0 b & F.3 & more.1 & remaining ps & length_nonnegative ps & h)
+            (reify atom) unfold follows in tt in
+    let prior : ¬ (below hi next ≡ true) → Energy next = λ no.
+        let le = stable (val next) (val hi) λ gt.
+            no (true_of_T _ ((lt_iff hi next F.1.0.0 ok.0).1 gt)) in
+        let bounds = nonnegative & le & ≤-abs ℚ_algebra (val hi) & F.1.1 in
+        (ok, abs-≤ ℚ_algebra (val next) (nat 1048576)
+            (lin bounds (reify atom) unfold follows in tt) (lin bounds (reify atom) unfold follows in tt)) in
+    gate (below hi next) (walk lo hi next ps exact) (d < t) large
+        (λ no. filter_equivalent lo hi n d t next ps exact F H.6 (prior no) nonnegative more fallback)
+
+finite_input : (ps : Pairs) → Inside ps → finite ps
+finite_input [] H = tt
+finite_input (p ∷ ps) H = (H.0.0, H.1.0, H.2.0, H.3.0, H.4.0, H.5.0, finite_input ps H.6)
+
+initial : (ps : Pairs) (s : Float) → val s ≡ 𝟘 → Window (count ps) (total_distance ps) s ps
+initial ps s Z =
+    rw Z (lin (remaining ps) (reify atom) unfold follows in tt,
+          lin (remaining ps) (reify atom) unfold follows in tt)
+
+pub guarded_rmsd : (ps : Pairs) (r n : Float)
+    → Inside ps → Bounded r (nat 8) → Bounded n (nat 8192)
+    → val n ≡ count ps → 𝟙 ≤ val n → counter ps <ₙ 18446744073709551616
+    → let lo = rmsd_lo (limit2 r n) n in let hi = rmsd_hi (limit2 r n) n in
+      let exact = Neg (pass (pos 0) (collect ps r (blank 161))) in
+      let decision = walk lo hi zero ps exact in
+      Equivalent decision (total_distance ps < sq (val r) * count ps)
+unfolding tests val computes
+guarded_rmsd ps r n H A N c positive fits =
+    let lo = rmsd_lo (limit2 r n) n in
+    let hi = rmsd_hi (limit2 r n) n in
+    let exact = Neg (pass (pos 0) (collect ps r (blank 161))) in
+    let fallback = exact_rmsd ps r (finite_input ps H) A.0 fits in
+    let edges : Fits lo hi (count ps) (sq (val r) * count ps) =
+        rw (← c) (guarded_edges r n A N positive) in
+    filter_equivalent lo hi (count ps) (total_distance ps) (sq (val r) * count ps)
+        zero ps exact edges H ((tt, tt), tt) tt (initial ps zero refl) (fallback.2, fallback.3)
+
+-- The reference defines the empty-mask distance to be zero by convention.
+pub empty_radius : (r : Float) → Good r → Equivalent (below zero r ≡ true) (𝟘 < val r)
+unfolding tests val computes
+empty_radius r R =
+    (val_strict zero r tt R.0, λ h. true_of_T _ ((lt_iff zero r tt R.0).1 h))

@@ -1,0 +1,83 @@
+-- The free donor's optimally aligned unit bond on a cone.
+-- Differentiation on the unclipped branch in polar coordinates.
+from DockAnalysis.Geometry use
+    Curve, Regular, ScalarPath, Vector, Velocity, dot, norm, reciprocal, reciprocal_slope
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Partial use DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul,
+    DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Analysis.Sqrt use sqrt-mul-sqrt_of_nonneg, sqrt-pos
+from reals.Analysis.Trig use cos, cos_deriv, pythagoras, sin, sin_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify, ≤_of_<
+from reals.Field.Size use ½
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡
+from reals.Solver.Poly use alike, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.Logic use inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+reciprocal_square : (s r i : ℝ) → r * r ≡ s → r * i ≡ 𝟙 → i * i * s ≡ 𝟙
+reciprocal_square s r i a b =
+    ap (λ z. i * i * z) (sym a) ∙ regroup r i ∙ ap (λ z. z * z) b ∙ unit 𝟙
+  where
+    regroup : (r i : ℝ) → i * i * (r * r) ≡ r * i * (r * i)
+    regroup = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+    unit : (x : ℝ) → x * 𝟙 ≡ x
+    unit = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- The derivative of u / sqrt(u² + p²), before inserting polar velocities.
+projection : (u p a b i : ℝ) → i * i * (u * u + p * p + 𝟘 * 𝟘) ≡ 𝟙
+    → a * i + u * (neg (i * i) * (½ * i *
+          (a * u + b * p + 𝟘 * 𝟘 + (u * a + p * b + 𝟘 * 𝟘))))
+      ≡ i * i * i * (a * p * p + neg (u * p * b))
+projection = over (algebra ℝ) 5 _ λ ρ.
+    simp (reify, fold-rat ρ) λ inv.
+      to_≡ (lin (multiple (var 2 ⊗ var 4) (of_≡ inv)) unfold follows in tt)
+
+-- u=r cos θ−1 and p=r sin θ. Here a and b are r' and θ'.
+polar : (r c s a b : ℝ) → s * s + c * c ≡ 𝟙
+    → (a * c + r * (neg s * b) + 𝟘) * (r * s) * (r * s)
+        + neg ((r * c + neg 𝟙) * (r * s) * (a * s + r * (c * b)))
+      ≡ r * s * s * a + r * r * (c + neg r) * s * b
+polar = over (algebra ℝ) 5 _ λ ρ.
+    simp (reify, fold-rat ρ) λ circle.
+      to_≡ (lin (multiple (var 0 ⊗ var 0 ⊗ var 0 ⊗ var 2 ⊗ var 4) (of_≡ circle)) unfold follows in tt)
+
+mod _ {κ} {D : ℝ → Type κ} (r t : ScalarPath {D = D}) where
+  abbrev pub frame : Curve {D = D}
+  frame y k = (r y k * cos (t y k) + neg 𝟙, r y k * sin (t y k), 𝟘)
+
+  abbrev pub turn : (x : ℝ) → D x → ℝ → ℝ → ℝ
+  turn x h a b =
+      let v = r x h in
+      let s = sin (t x h) in
+      v * s * s * a + v * v * (cos (t x h) + neg v) * s * b
+
+  pub free_donor : (ok : Regular frame) (x : ℝ) (h : D x) (a b : ℝ)
+      → DerivAt r x h a → DerivAt t x h b
+      → DerivAt (λ y k. (frame y k).0 * reciprocal frame ok y k) x h
+          (let i = reciprocal frame ok x h in i * i * i * turn x h a b)
+  free_donor ok x h a b dr dt =
+      let c = cos (t x h) in
+      let s = sin (t x h) in
+      let dc = DerivAt-after (λ y (k : y ≡ y). cos y) t (λ y k. refl) x h _ _
+          (DerivAt-of_DerivEverywhere cos (λ y. neg (sin y)) cos_deriv (t x h) refl) dt in
+      let ds = DerivAt-after (λ y (k : y ≡ y). sin y) t (λ y k. refl) x h _ _
+          (DerivAt-of_DerivEverywhere sin cos sin_deriv (t x h) refl) dt in
+      let v : Vector = (a * c + r x h * (neg s * b) + 𝟘, a * s + r x h * (c * b), 𝟘) in
+      let dv : Velocity frame x h v = (
+          DerivAt-add (λ y k. r y k * cos (t y k)) (λ y k. neg 𝟙) x h _ _
+            (DerivAt-mul r (λ y k. cos (t y k)) x h _ _ dr dc)
+            (DerivAt-of_DerivEverywhere (λ _. neg 𝟙) (λ _. 𝟘) (λ l u. constant (neg 𝟙)) x h),
+          DerivAt-mul r (λ y k. sin (t y k)) x h _ _ dr ds,
+          DerivAt-of_DerivEverywhere (λ _. 𝟘) (λ _. 𝟘) (λ l u. constant 𝟘) x h) in
+      let i = reciprocal frame ok x h in
+      let p = frame x h in
+      let inv = reciprocal_square (dot p p) (norm p) i
+          (sqrt-mul-sqrt_of_nonneg _ (≤_of_< _ _ (ok x h))) (mul-inv _ (inr (sqrt-pos _ (ok x h)))) in
+      let rule = projection p.0 p.1 v.0 v.1 i inv ∙
+          ap (λ z. i * i * i * z) (polar (r x h) c s a b (pythagoras (t x h))) in
+      DerivAt-same _ x h _ _ rule (DerivAt-mul (λ y k. (frame y k).0) (reciprocal frame ok) x h _ _
+          dv.0 (reciprocal_slope frame ok x h v dv))

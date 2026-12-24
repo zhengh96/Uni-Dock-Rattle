@@ -1,0 +1,88 @@
+-- A single radial alignment row evaluated from two binary64 points.
+from DockAnalysis.Alignment use response, unordered
+from DockAnalysis.Displacement use offset
+from DockAnalysis.Geometry use Vector, norm
+from DockRoundoff.Alignment use energy_error
+from DockRoundoff.Distance use Coordinate, cartesian_radius, exact2
+from DockRoundoff.Exponential use Near, size
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Restraint use row_error
+from Physics use alignment_argument, alignment_energy, distance2, radius
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Analysis.Exp use exp
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.Size use ≤±-mul, ≤±_of_abs-≤
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ
+from std.Path use refl, ◌≡◌
+
+abbrev pub Point : Type 0
+Point = Float × Float × Float
+
+abbrev pub lift : Point → Vector
+lift p = (rat (val p.0), rat (val p.1), rat (val p.2))
+
+abbrev squared : Point → Point → ℚ
+squared p q = exact2 p.0 p.1 p.2 q.0 q.1 q.2
+
+lift_norm : (p q : Point) → norm (offset (lift p) (lift q)) ≡ sqrt (rat (squared p q))
+lift_norm p q =
+    let x = Q.◌-◌ (val p.0) (val q.0) in
+    let y = Q.◌-◌ (val p.1) (val q.1) in
+    let z = Q.◌-◌ (val p.2) (val q.2) in
+    let xy = Q.◌+◌ (Q.◌*◌ x x) (Q.◌*◌ y y) in
+    rw (rat-add xy (Q.◌*◌ z z), rat-add (Q.◌*◌ x x) (Q.◌*◌ y y), rat-mul x x,
+        rat-mul y y, rat-mul z z, rat-sub (val p.0) (val q.0),
+        rat-sub (val p.1) (val q.1), rat-sub (val p.2) (val q.2)) refl
+
+displaced : (z a x y : ℝ) → abs a ≤ rat (nat 4096)
+    → abs (x - y) ≤ rat (bit 38) → abs (z - a * response x) ≤ rat (bit 21)
+    → z - a * response y ≤± rat (bit 20)
+displaced z a x y bounded close err =
+    let change = unordered y x _ (≤±_of_abs-≤ _ _ close) in
+    let weighted = ≤±-mul _ _ _ _ (≤±_of_abs-≤ _ _ bounded) change in
+    let known = ≤±_of_abs-≤ _ _ err in
+    (lin (known & weighted) (reify atom) unfold follows in tt,
+     lin (known & weighted) (reify atom) unfold follows in tt)
+
+-- Stored point, target, signed amplitude and exponential result.
+abbrev pub Row : Type 0
+Row = Point × Point × Float × Float
+
+abbrev radial : Row → Float
+radial r = radius (distance2 r.0.0 r.0.1 r.0.2 r.1.0 r.1.1 r.1.2)
+
+abbrev pub energy : Row → Float
+energy r = alignment_energy r.2 r.3
+
+abbrev pub rational : Row → ℝ
+rational r = rat (val (energy r))
+
+abbrev pub strength : Row → ℝ
+strength r = rat (val r.2)
+
+abbrev Coordinates : Point → Type 0
+Coordinates p = Coordinate p.0 × Coordinate p.1 × Coordinate p.2
+
+abbrev pub Domain : Row → Type 0
+Domain r = Coordinates r.0 × Coordinates r.1 × Q.◌≤◌ (squared r.0 r.1) (nat 1044484)
+    × Bounded r.2 (nat 4096) × Bounded r.3 (nat 32) × Q.◌≤◌ Q.𝟘 (val r.3)
+    × Near (exp (rat (val (alignment_argument (radial r))))) r.3
+
+pub evaluated : (r : Row) → Domain r → Good (energy r)
+    × (rational r - strength r * response (norm (offset (lift r.0) (lift r.1))) ≤± rat (bit 20))
+evaluated r h =
+    let (p, q, small, a, t, pos, near) = h in
+    let (bounded, nonneg, gap) = cartesian_radius r.0.0 r.0.1 r.0.2 r.1.0 r.1.1 r.1.2
+        p.0 p.1 p.2 q.0 q.1 q.2 small in
+    let err = row_error (radial r) r.2 r.3 bounded nonneg a t pos near in
+    ((energy_error r.2 r.3 a t pos).0, rw (lift_norm r.0 r.1)
+        (displaced _ _ _ _ (size r.2 _ a) gap err))

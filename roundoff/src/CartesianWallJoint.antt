@@ -1,0 +1,58 @@
+-- Outer loop up to the optional centroid wall. An empty receptor row
+-- still issues one wall addition and commits one local gradient.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJoint as J
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianStitchRows as X
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+from DockRoundoff.Pruning use full
+from Physics use zero
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool
+from std.List use List
+from std.Path use ◌≡◌
+
+abbrev pub blocks : (m : R.Model) (g : R.Grid) (xs ys : List ℕ)
+    → R.Logs m g xs ys → F.Returns → K.Extra → List W.Block
+blocks m g xs ys logs out extra = J.blocks m g xs ys logs (F.gradients out) extra
+
+-- Ready supplies update contracts, their local input bounds and the
+-- attachment branch. No separate wall operand or gradient is an input.
+pub joint_rows : (m : R.Model) (g : R.Grid) (ls rs : List Bool)
+    (logs : R.Logs m g (I.indices 0 ls) (I.indices 0 rs))
+    (lo hi : O.Triple) (out : F.Returns) (extra : K.Extra)
+    → let xs = I.indices 0 ls in
+      let ys = I.indices 0 rs in
+      let bs = blocks m g xs ys logs out extra in
+      R.Valid m g xs ys logs → F.Calls zero m g xs ys logs lo hi out → J.Ready bs →
+      let wall = F.walls m lo hi out in
+      let events = X.rows m g xs ys logs wall in
+      let words = X.words m g xs ys logs wall in
+      let z = X.end_state zero m g xs ys logs in
+      let pairs = J.inventory m g xs ys logs in
+      let hs = J.flatten bs in
+      S.Linked zero events words z × F.Gradients m xs lo hi out ×
+      J.Layout m g xs ys logs (F.gradients out) extra bs × J.Projection bs ×
+      (K.ids pairs ≡ R.reference m ls rs) ×
+      (K.searches hs ≡ K.outputs pairs) × (K.energies hs ≡ J.terms m g xs ys logs) ×
+      (E.Fits Q.𝟘 events →
+        (z ≡ full zero words) ×
+        E.State z (E.magnitude Q.𝟘 events) (E.total 𝟘 events) (E.uncertainty Q.𝟘 𝟘 events))
+joint_rows m g ls rs logs lo hi out extra valid calls ready =
+    let xs = I.indices 0 ls in
+    let ys = I.indices 0 rs in
+    let wall = F.walls m lo hi out in
+    let evidence = F.connect zero m g xs ys logs lo hi out calls in
+    let linked = X.linked_rows zero m g xs ys logs wall valid evidence.0 in
+    let writes = J.joint m g ls rs logs (F.gradients out) extra valid ready in
+    (linked, evidence.1, writes.0, writes.7, writes.1, writes.4, writes.5,
+     S.result (X.rows m g xs ys logs wall) (X.words m g xs ys logs wall)
+              (X.end_state zero m g xs ys logs) linked)

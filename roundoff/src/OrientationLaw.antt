@@ -1,0 +1,162 @@
+-- The exact orientation of the same ordered four points as the angle path.
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V, area, cross, dot, minus, parallel, triple
+from DockRoundoff.DihedralDifferentialPolar use Cut
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, square, ℝ_algebra, ◌&◌
+from reals.Analysis.Atan use atan2, atan2_polar, norm, norm-mul-norm, off_axis
+from reals.Analysis.Pi use sin-π, π
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt-pos, sqrt_nonneg
+from reals.Analysis.Trig use sin, sin-neg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, ◌#◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use
+    mul-inv, mul-lt-mul, mul-one, mul-pos, mul_assoc, mul_comm, zero-mul, ≤_of_<
+from reals.Field.Strict use <_of_part_of_gap, inv-pos, lt_of_mul-lt-mul
+from reals.Solver.Order use ≤_of_squares
+from std.Logic use inl, inr, ◌↔◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub volume : V → V → V → V → ℝ
+volume A B C D = triple (minus A B) (minus D C) (minus C B)
+
+pub expansion : (A B C D : V) →
+    triple A D C + triple B C D + triple A B D + triple A C B ≡ volume A B C D
+expansion A B C D = ring (reify atom) unfold alike in tt
+
+pub rooted : (A B C D : V) →
+    volume A B C D ≡ triple (minus B A) (minus C B) (minus D C)
+rooted A B C D = ring (reify atom) unfold alike in tt
+
+pub projected : (A B C D : V) →
+    let u = minus B A in let v = minus C B in let w = minus D C in
+    triple (cross u v) (cross v w) v ≡ dot v v * volume A B C D
+projected A B C D =
+    let u = minus B A in let v = minus C B in let w = minus D C in
+    parallel u v w v ∙ ap (λ t. t * dot v v) (sym (rooted A B C D)) ∙ mul_comm _ _
+
+abbrev pub axis2 : V → V → ℝ
+axis2 B C = dot (minus C B) (minus C B)
+
+abbrev pub run : V → V → V → V → ℝ
+run A B C D =
+    let v = minus C B in dot (cross (minus B A) v) (cross v (minus D C))
+
+abbrev pub rise : (A B C D : V) → 𝟘 < axis2 B C → ℝ
+rise A B C D ok =
+    let v = minus C B in
+    triple (cross (minus B A) v) (cross v (minus D C)) v *
+        inv (sqrt (axis2 B C)) (inr (sqrt-pos _ ok))
+
+pub signed_rise : (A B C D : V) (ok : 𝟘 < axis2 B C) →
+    rise A B C D ok ≡ volume A B C D * sqrt (axis2 B C)
+signed_rise A B C D ok =
+    let q = axis2 B C in let t = volume A B C D in
+    let i = inv (sqrt q) (inr (sqrt-pos _ ok)) in
+    let scale : q * i ≡ sqrt q =
+        ap (λ z. z * i) (sym (sqrt-mul-sqrt_of_nonneg q (≤_of_< _ _ ok))) ∙
+        mul_assoc _ _ _ ∙ ap (λ z. sqrt q * z) (mul-inv _ (inr (sqrt-pos _ ok))) ∙ mul-one _ in
+    ap (λ z. z * i) (projected A B C D ∙ mul_comm q t) ∙ mul_assoc t q i ∙ ap (λ z. t * z) scale
+
+-- Separate the three equivalences. No decision procedure for real signs is needed.
+abbrev pub Same : ℝ → ℝ → Type 1
+Same x y = (x < 𝟘 ↔ y < 𝟘) × (𝟘 < x ↔ 𝟘 < y) × (x ≡ 𝟘 ↔ y ≡ 𝟘)
+
+scaled : (x s : ℝ) → 𝟘 < s → Same x (x * s)
+scaled x s pos =
+    ((λ h. subst (λ z. x * s < z) (zero-mul s) (mul-lt-mul x 𝟘 s pos h),
+      λ h. lt_of_mul-lt-mul x 𝟘 s pos (subst (λ z. x * s < z) (sym (zero-mul s)) h)),
+     (λ h. mul-pos x s h pos, λ h. lt_of_mul-lt-mul 𝟘 x s pos
+        (subst (λ z. z < x * s) (sym (zero-mul s)) h)),
+     (λ h. ap (λ z. z * s) h ∙ zero-mul s,
+      λ h. sym (mul-one x) ∙ ap (λ z. x * z) (sym (mul-inv s (inr pos))) ∙
+        sym (mul_assoc _ _ _) ∙ ap (λ z. z * inv s (inr pos)) h ∙ zero-mul _))
+
+rise_sign : (A B C D : V) (ok : 𝟘 < axis2 B C) → Same (volume A B C D) (rise A B C D ok)
+rise_sign A B C D ok =
+    subst (Same (volume A B C D)) (sym (signed_rise A B C D ok))
+        (scaled _ _ (sqrt-pos _ ok))
+
+pub away : (A B C D : V) (ok : 𝟘 < axis2 B C) →
+    volume A B C D # 𝟘 → Cut (run A B C D) (rise A B C D ok)
+away A B C D ok (inl h) = off_axis _ _ (inl ((rise_sign A B C D ok).0.0 h))
+away A B C D ok (inr h) = off_axis _ _ (inr ((rise_sign A B C D ok).1.0 h))
+
+-- Squaring the second polar coordinate recovers the squared normal cross product.
+pub radius2 : (A B C D : V) (ok : 𝟘 < axis2 B C) →
+    let v = minus C B in let a = cross (minus B A) v in let b = cross v (minus D C) in
+    let x = run A B C D in let y = rise A B C D ok in
+    x * x + y * y ≡ dot a a * dot b b
+radius2 A B C D ok =
+    let u = minus B A in let v = minus C B in let w = minus D C in
+    let a = cross u v in let b = cross v w in let z = cross a b in
+    let t = volume A B C D in let x = run A B C D in let l = sqrt (axis2 B C) in
+    let vertical : dot z z ≡ t * (dot v v * t) =
+        parallel u v w z ∙ ap (λ c. c * dot v z) (sym (rooted A B C D)) ∙
+        ap (λ m. t * m) (flip v z ∙ projected A B C D) in
+    let square_y = ap (λ y. y * y) (signed_rise A B C D ok) ∙ arrange t l ∙
+        ap (λ q. t * (q * t)) (sqrt-mul-sqrt_of_nonneg _ (≤_of_< _ _ ok)) in
+    ap (λ s. x * x + s) (square_y ∙ sym vertical) ∙ area a b
+  where
+    flip : (v z : V) → dot v z ≡ dot z v
+    flip v z = ring (reify atom) unfold alike in tt
+    arrange : (t l : ℝ) → t * l * (t * l) ≡ t * (l * l * t)
+    arrange t l = ring (reify atom) unfold alike in tt
+
+abbrev pub Planes : V → V → V → V → Type 0
+Planes A B C D =
+    let v = minus C B in let a = cross (minus B A) v in let b = cross v (minus D C) in
+    (𝟘 < dot a a) × (𝟘 < dot b b)
+
+pub radius_pos : (A B C D : V) (ok : 𝟘 < axis2 B C) → Planes A B C D →
+    𝟘 < norm (run A B C D) (rise A B C D ok)
+radius_pos A B C D ok h =
+    sqrt-pos _ (subst (λ s. 𝟘 < s) (sym (radius2 A B C D ok)) (mul-pos _ _ h.0 h.1))
+
+-- The normalized sine exists even on the branch cut.
+pub normalized : (A B C D : V) (ok : 𝟘 < axis2 B C) (planes : Planes A B C D) →
+    let r = norm (run A B C D) (rise A B C D ok) in
+    Same (volume A B C D) (rise A B C D ok * inv r (inr (radius_pos A B C D ok planes)))
+normalized A B C D ok planes =
+    let h = rise_sign A B C D ok in
+    let pos = radius_pos A B C D ok planes in
+    let k = scaled (rise A B C D ok) _ (inv-pos _ (inr pos) pos) in
+    ((λ e. k.0.0 (h.0.0 e), λ e. h.0.1 (k.0.1 e)),
+     (λ e. k.1.0 (h.1.0 e), λ e. h.1.1 (k.1.1 e)),
+     (λ e. k.2.0 (h.2.0 e), λ e. h.2.1 (k.2.1 e)))
+
+polar : (x y : ℝ) (cut : Cut x y) → Same (sin (atan2 y x cut)) y
+polar x y cut =
+    let r = norm x y in
+    let bound : x ≤ r = ≤_of_squares ℝ_algebra _ _ (sqrt_nonneg _)
+        (lin (of_≡ (norm-mul-norm x y) & square y) (reify atom) unfold follows in tt) in
+    let pos = <_of_part_of_gap 2 𝟘 (x + r) 𝟘 r cut (lin bound (reify atom) unfold follows in tt) in
+    let s = sin (atan2 y x cut) in
+    subst (Same s) (mul_comm s r ∙ (atan2_polar y x cut).1) (scaled s r pos)
+
+pub sine : (A B C D : V) (ok : 𝟘 < axis2 B C) (cut : Cut (run A B C D) (rise A B C D ok)) →
+    Same (volume A B C D) (sin (atan2 (rise A B C D ok) (run A B C D) cut))
+sine A B C D ok cut =
+    let h = rise_sign A B C D ok in
+    let k = polar _ _ cut in
+    ((λ e. k.0.1 (h.0.0 e), λ e. h.0.1 (k.0.0 e)),
+     (λ e. k.1.1 (h.1.0 e), λ e. h.1.1 (k.1.0 e)),
+     (λ e. k.2.1 (h.2.0 e), λ e. h.2.1 (k.2.0 e)))
+
+mod _ {κ} {K : ℝ → Type κ} where
+  pub sine_path : (A B C D : Curve {D = K}) (ok : Regular (ray C B))
+      (cut : Admissible (ray B A) (ray C B) (ray D C) ok) (t : ℝ) (z : K t) →
+      Same (volume (A t z) (B t z) (C t z) (D t z))
+           (sin (angle (ray B A) (ray C B) (ray D C) ok cut t z))
+  sine_path A B C D ok cut t z = sine (A t z) (B t z) (C t z) (D t z) (ok t z) (cut t z)
+
+-- The library atan2 excludes this ray. Either conventional endpoint has zero sine.
+pub on_cut : (A B C D : V) (ok : 𝟘 < axis2 B C) →
+    run A B C D < 𝟘 → rise A B C D ok ≡ 𝟘 →
+    let t = volume A B C D in (t ≡ 𝟘) × (sin π ≡ t) × (sin (neg π) ≡ t)
+on_cut A B C D ok _ flat =
+    let zero = (rise_sign A B C D ok).2.1 flat in
+    let reflected : neg (𝟘 {R = ℝ}) ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+    (zero, sin-π ∙ sym zero, sin-neg π ∙ ap neg sin-π ∙ reflected ∙ sym zero)

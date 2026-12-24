@@ -1,0 +1,96 @@
+-- Input bounds for the two optional stages, derived from the previous
+-- call. In particular the Gaussian limits alone do not bound the overlap.
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.Hydrophobic as H
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.Repulsion as R
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat_mono, rat_reflects, stable, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, min, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use min-eq_left, min-eq_right
+from reals.Field.Size use ≤_cases
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌+◌ as ◌+ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, cond, false, true
+
+advance : (x y : Float) (v : ℝ) (base term error limit : ℚ)
+    → Bounded x base → Good y → abs v ≤ rat term
+    → abs (real y - (real x + v)) ≤ rat error
+    → base +ᵣ term +ᵣ error ≤ᵣ limit
+    → Bounded y limit
+advance x y v base term error limit X Y small accurate budget =
+    let total : rat {R = ℝ} base + rat term + rat error ≤ rat limit =
+        rw (← rat-add base term, ← rat-add (base +ᵣ term) error) (rat_mono _ _ budget) in
+    let h = of_abs_le _ _ (size x base X) & of_abs_le _ _ small & of_abs_le _ _ accurate & total in
+    let bound = abs_le (real y) (rat limit)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    (Y, rat_reflects (Q.abs (val y)) limit (rw (rat-abs ℝ_algebra (val y)) bound))
+
+gap_bound : (d : ℝ) → abs d ≤ rat (nat 6) → abs (min d 𝟘) ≤ rat (nat 6)
+gap_bound d small =
+    ≤_cases d 𝟘 (stable _ _)
+      (λ low. rw (min-eq_left ℝ d 𝟘 low) small)
+      (λ high. rw (min-eq_right ℝ d 𝟘 high)
+        (abs_le _ _ (lin high (reify atom) unfold follows in tt)
+                    (lin high (reify atom) unfold follows in tt)))
+
+pub after_repulsion : (d w e s : Float) (r : R.Result)
+    → Bounded d (nat 6) → Bounded w (nat 1)
+    → Bounded e (nat 4) → Bounded s (nat 128)
+    → R.Exact d w e s r → R.Errors d w e s r.0 r.1 r.2
+    → Bounded r.1 (nat 64) × Bounded r.2 (nat 256)
+after_repulsion d w e s r D W E S exact local =
+    let z = min (real d) 𝟘 in
+    let Z = gap_bound (real d) (size d _ D) in
+    let first = product (real w) z 𝟙 (rat (nat 6)) (size w _ W) Z in
+    let second = product (real w * z) z (𝟙 * rat (nat 6)) (rat (nat 6)) first Z in
+    let twice = rat (nat 2) * real w in
+    let h = of_abs_le _ _ (size w _ W) in
+    let scale = abs_le twice (rat (nat 2))
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let radial = product twice z (rat (nat 2)) (rat (nat 6)) scale Z in
+    (advance e r.1 (R.penalty (real d) (real w)) (nat 4) (nat 36) (bit 41) (nat 64)
+       E exact.1 (lin second (reify atom) unfold follows in tt) local.1 (unfold computes in tt),
+     advance s r.2 (R.radial (real d) (real w)) (nat 128) (nat 12) (bit 39) (nat 256)
+       S exact.2 (lin radial (reify atom) unfold follows in tt) local.2 (unfold computes in tt))
+
+abbrev pub coefficient : Float → Float → Bool → ℝ
+coefficient h t aromatic = real h + cond aromatic (real t) 𝟘
+
+weight : (h t : Float) (aromatic : Bool)
+    → Bounded h (nat 1) → Bounded t (nat 1) → abs (coefficient h t aromatic) ≤ rat (nat 2)
+weight h t true H₀ T₀ =
+    let p = of_abs_le _ _ (size h _ H₀) & of_abs_le _ _ (size t _ T₀) in
+    abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt)
+weight h t false H₀ T₀ =
+    let p = of_abs_le _ _ (size h _ H₀) in
+    abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt)
+
+weighted : (x : ℝ) (v : ℚ) → abs x ≤ rat (nat 2) → Q.abs v ≤ᵣ nat 1
+    → abs (x * rat v) ≤ rat (nat 2)
+weighted x v X V =
+    let small : abs (rat {R = ℝ} v) ≤ 𝟙 = rw (← rat-abs ℝ_algebra v) (rat_mono _ _ V) in
+    lin (product x (rat v) (rat (nat 2)) 𝟙 X small) (reify atom) unfold follows in tt
+
+pub after_hydro : (d h t : Float) (aromatic : Bool) (e s : Float) (r : H.Result)
+    → Bounded d (nat 6) → Bounded h (nat 1) → Bounded t (nat 1)
+    → Bounded e (nat 64) → Bounded s (nat 256)
+    → H.Exact d h t aromatic e s r → H.Errors d h t aromatic e s r
+    → Bounded r.4 (nat 128) × Bounded r.5 (nat 512)
+after_hydro d h t aromatic e s r D H₀ T₀ E S exact local =
+    let w = coefficient h t aromatic in
+    let W = weight h t aromatic H₀ T₀ in
+    let (v, g) = H.switch d D in
+    let V = H.value (val d) in
+    let G = H.gradient (val d) in
+    (advance e r.4 (w * rat V) (nat 64) (nat 2) (bit 40) (nat 128)
+       E exact.4 (weighted w V W v.0) local.4 (unfold computes in tt),
+     advance s r.5 (w * rat G) (nat 256) (nat 2) (bit 40) (nat 512)
+       S exact.5 (weighted w G W g.0) local.5 (unfold computes in tt))

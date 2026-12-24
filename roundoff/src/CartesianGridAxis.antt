@@ -1,0 +1,65 @@
+-- The receptor tick x comes first in cell_separation(x, fine(y)).
+-- A query tick y and an indexed tick x must share the stored origin.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌, ◌≤◌ as ◌≤ₙ◌
+use Contact as C
+from DockRoundoff.Distance use Coordinate, quantization_error
+from Physics use shifted
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use nat-add, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs_nonneg, neg-≤-abs, ≤-abs
+from std.Logic use inl, inr, ◌⊎◌
+
+-- Closed enclosure of the conversion to a nonnegative integer tick.
+-- The caller must supply this relation for the actual cast in grid.rs.
+abbrev pub Tick : Float → Float → ℕ → Type 0
+Tick a o x = (nat x ≤ val (shifted a o)) × (val (shifted a o) ≤ nat x + 𝟙)
+
+abbrev pub angstrom : ℕ → ℚ
+angstrom d = nat d * (1 // 1000000)
+
+advance : (x d y : ℕ) → x +ₙ d +ₙ 2 ≤ₙ y → nat x + nat d + nat 2 ≤ nat y
+advance x d y h =
+    rw (← nat-add x d, ← nat-add (x +ₙ d) 2) (nat_mono _ _ h)
+
+-- Subtracting two ticks covers two independent 0.501-tick discrepancies.
+-- r is the receptor, l the ligand. Preserve the sign used by prepare.
+abbrev pub Accurate : Float → Float → ℕ → Type 0
+Accurate a o t =
+    let ideal = (val a - val o) * nat 1000000 in
+    (nat t ≤ ideal + 501 // 1000) × (ideal ≤ nat t + 501 // 1000)
+
+pub by_error : (r l o : Float) (x y d : ℕ)
+    → Accurate r o x → Accurate l o y → (d ≤ₙ C.gap x y -ₙ 2)
+    → (𝟘 ≤ angstrom d) × (angstrom d ≤ abs (val l - val r))
+by_error r l o x y d a b small =
+    let pos : 𝟘 ≤ angstrom d = lin (nat_mono 0 d omega) (reify atom) unfold follows in tt in
+    let cases : (d ≤ₙ 0) ⊎ ((x +ₙ d +ₙ 2 ≤ₙ y) ⊎ (y +ₙ d +ₙ 2 ≤ₙ x)) = omega in
+    (pos, elim cases [
+        inl h ↦ lin (nat_mono d 0 h & abs_nonneg ℚ_algebra (val l - val r))
+                    (reify atom) unfold follows in tt
+      | inr wide ↦ elim wide [
+          inl left ↦ lin (advance x d y left & a.1 & b.0 & ≤-abs ℚ_algebra (val l - val r))
+                         (reify atom) unfold follows in tt
+        | inr right ↦ lin (advance y d x right & a.0 & b.1 & neg-≤-abs ℚ_algebra (val l - val r))
+                          (reify atom) unfold follows in tt ] ])
+
+pub axis_lower : (r l o : Float) (x y d : ℕ)
+    → Coordinate r → Coordinate l → Coordinate o → Tick r o x → Tick l o y
+    → d ≤ₙ C.gap x y -ₙ 2
+    → (𝟘 ≤ angstrom d) × (angstrom d ≤ abs (val l - val r))
+axis_lower r l o x y d R L O X Y small =
+    let a = quantization_error r o (nat x) R O X.0 X.1 in
+    let b = quantization_error l o (nat y) L O Y.0 Y.1 in
+    by_error r l o x y d a b small
+
+abbrev pub bound : ℕ → ℕ → ℚ
+bound x y = angstrom (C.separation x (C.fine y))
+
+pub cell_bound : (r l o : Float) (x y : ℕ)
+    → Coordinate r → Coordinate l → Coordinate o → Tick r o x → Tick l o y
+    → (𝟘 ≤ bound x y) × (bound x y ≤ abs (val l - val r))
+cell_bound r l o x y R L O X Y =
+    axis_lower r l o x y (C.separation x (C.fine y)) R L O X Y (C.cell_lower x y)

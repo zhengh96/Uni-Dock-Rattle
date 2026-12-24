@@ -1,0 +1,184 @@
+-- Both signed end gains in the Jacobian of one stored torsion frame.
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.Envelope use Envelope
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Radius use sqrt_error
+from DockRoundoff.Root use rounded_root
+from Physics use quotient, radius, same, unit
+from RattleFloats.Ieee use Float, binary64, fin, neg as flip
+from RattleFloats.Proofs.ErrorFree use Good, Good-neg, div-fits, in_range
+from RattleFloats.Proofs.FloatOps use div_val, root_squares
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat-sub, rat_mono, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌, ◌✕◌ as ◌✕ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use root, val
+from RattleIntegers.Integer use negsuc
+from reals.Analysis.Sqrt use sqrt, sqrt_nonneg, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌//◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-neg, abs-≤, abs_nonneg, abs_of_nonneg, mul_cancel, ≤_of_squares
+from reals.Solver.Ring use rat-neg
+from std.Bool use false
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+-- For A=(0,-1,0), B=0, C=(1,0,0), D=(1,0,3/2), the right
+-- square is exactly 9/4 and the division is not exact.
+pub rounded_tail :
+    let s = fin false 9 (negsuc 1) in
+    Q.abs (val (quotient unit s) *ᵣ val s -ᵣ val unit) ≡ bit 54
+unfolding computes tests val
+rounded_tail = ≤_antisymm _ _ tt tt
+
+-- Multiply the rounding law by the actual positive denominator before
+-- using the size of the signed numerator. Retain the underflow allowance.
+pub division : (l s g : Float) → Bounded l (5 // 2) → Good s → bit 3 ≤ᵣ val s →
+    same g (quotient l s) →
+    Bounded g (nat 64) × (Q.abs (val g *ᵣ val s -ᵣ val l) ≤ᵣ bit 50)
+division l s g L G lo post =
+    let x = val l in let y = val s in let t = x *ᵣ inv y in
+    let pos : Q.𝟘 <ᵣ y = S.lin lo (reify S.atom) unfold S.follows in tt in
+    let nn : Q.𝟘 ≤ᵣ y = S.lin lo (reify S.atom) unfold S.follows in tt in
+    let apart : ¬ (y ≡ Q.𝟘) = λ eq. pos (rw eq (unfold computes in tt)) in
+    let exact : t *ᵣ y ≡ x =
+        S.lin (S.multiple x (mul-inv_of_pos y pos)) (reify S.atom) unfold S.follows in tt in
+    let scale = abs-mul ℚ_algebra t y ∙
+        ap (λ z. Q.abs t *ᵣ z) (abs_of_nonneg ℚ_algebra y nn) in
+    let size : Q.abs t *ᵣ y ≤ᵣ 5 // 2 = rw (← scale, exact) L.1 in
+    let bound : Q.abs t ≤ᵣ nat 20 =
+        S.lin (abs_nonneg ℚ_algebra t ✕ᵣ lo &ᵣ size) (reify S.atom) unfold S.follows in tt in
+    let op = div_val binary64 l s L.0.0 G.0 apart
+        (in_range t (S.lin bound (reify S.atom) unfold S.follows in tt)) in
+    let word = same_finite g (quotient l s) op.0 post in
+    let err = fl_error binary64 t in
+    let safe = bound &ᵣ sides t &ᵣ err in
+    let residual = err.0 ✕ᵣ nn &ᵣ err.1 ✕ᵣ nn &ᵣ size &ᵣ exact &ᵣ (Good_in_range s G).1 in
+    rw word (((op.0, div-fits binary64 l s),
+        rw op.1 (abs-≤ ℚ_algebra _ _ (S.lin safe (reify S.atom) unfold S.follows in tt)
+                                     (S.lin safe (reify S.atom) unfold S.follows in tt))),
+        rw op.1 (abs-≤ ℚ_algebra _ _ (S.lin residual (reify S.atom) unfold S.follows in tt)
+                                     (S.lin residual (reify S.atom) unfold S.follows in tt)))
+
+-- Charge the normal error to |g| S, not to separate worst cases for |g|
+-- and S. The division residual gives an upper bound on |g| s directly.
+replace_square : (g s l q : ℚ) → bit 3 ≤ᵣ s → Q.abs l ≤ᵣ 5 // 2 →
+    Q.abs (s -ᵣ q) ≤ᵣ bit 40 *ᵣ q → Q.abs (g *ᵣ s -ᵣ l) ≤ᵣ bit 50 →
+    Q.abs (g *ᵣ q -ᵣ l) ≤ᵣ nat 3 *ᵣ bit 40
+replace_square g s l q lo small rel residual =
+    let pos : Q.𝟘 ≤ᵣ s = S.lin lo (reify S.atom) unfold S.follows in tt in
+    let bound = small &ᵣ sides l &ᵣ residual &ᵣ sides (g *ᵣ s -ᵣ l) in
+    let scale = abs-mul ℚ_algebra g s ∙
+        ap (λ z. Q.abs g *ᵣ z) (abs_of_nonneg ℚ_algebra s pos) in
+    let size : Q.abs g *ᵣ s ≤ᵣ 11 // 4 =
+        rw (← scale) (abs-≤ ℚ_algebra _ _ (S.lin bound (reify S.atom) unfold S.follows in tt)
+                                            (S.lin bound (reify S.atom) unfold S.follows in tt)) in
+    let nn = abs_nonneg ℚ_algebra g in
+    let high : Q.abs g *ᵣ q ≤ᵣ 23 // 8 =
+        S.lin (size &ᵣ nn ✕ᵣ (sides (s -ᵣ q)).1 &ᵣ nn ✕ᵣ rel) (reify S.atom) unfold S.follows in tt in
+    let loss : Q.abs (g *ᵣ (s -ᵣ q)) ≤ᵣ (23 // 8) *ᵣ bit 40 =
+        rw (abs-mul ℚ_algebra g (s -ᵣ q)) (S.lin (high &ᵣ nn ✕ᵣ rel) (reify S.atom) unfold S.follows in tt) in
+    let facts = loss &ᵣ sides (g *ᵣ (s -ᵣ q)) &ᵣ residual &ᵣ sides (g *ᵣ s -ᵣ l) in
+    abs-≤ ℚ_algebra _ _ (S.lin facts (reify S.atom) unfold S.follows in tt)
+                         (S.lin facts (reify S.atom) unfold S.follows in tt)
+
+lift : (x y e : ℚ) → Q.abs (x -ᵣ y) ≤ᵣ e → abs (rat {R = ℝ} x - rat y) ≤ rat e
+lift x y e bound =
+    let path = rat-abs ℝ_algebra (x -ᵣ y) ∙ ap abs (rat-sub x y) in
+    rw (← path) (rat_mono _ _ bound)
+
+abbrev pub Gain : Float → ℝ → ℚ → Type 0
+Gain g t q = Bounded g (nat 64) × (abs (real g * rat q - t) ≤ rat (bit 38))
+
+side : (l s g : Float) (q : ℚ) (t : ℝ) →
+    Bounded l (5 // 2) → abs (real l - t) ≤ rat (bit 40) →
+    Good s → bit 2 ≤ᵣ q → Q.abs (val s -ᵣ q) ≤ᵣ bit 40 *ᵣ q →
+    same g (quotient l s) → Gain g t q
+side l s g q t L near G low rel post =
+    let lo : bit 3 ≤ᵣ val s =
+        S.lin (rel &ᵣ sides (val s -ᵣ q) &ᵣ low) (reify S.atom) unfold S.follows in tt in
+    let out = division l s g L G lo post in
+    let e = replace_square (val g) (val s) (val l) q lo L.1 rel out.1 in
+    let d : abs (real g * rat q - real l) ≤ rat (nat 3 *ᵣ bit 40) =
+        rw (← rat-mul (val g) q) (lift _ _ _ e) in
+    let limits = of_abs_le _ _ d & of_abs_le _ _ near in
+    (out.0, abs_le _ _ (lin limits (reify atom) unfold follows in tt)
+                       (lin limits (reify atom) unfold follows in tt))
+
+-- The sum of the two nonnegative roots is at least one. Cancelling
+-- that sum transfers the absolute squared-distance error to the length.
+shift : (a q : ℚ) → Envelope q a (bit 49) (bit 95) → Q.𝟙 ≤ᵣ q → q ≤ᵣ nat 4 →
+    abs (sqrt (rat {R = ℝ} a) - sqrt (rat q)) ≤ rat (bit 46)
+shift a q env low high =
+    let facts = env &ᵣ high in
+    let delta = abs-≤ ℚ_algebra (a -ᵣ q) (bit 46)
+        (S.lin facts (reify S.atom) unfold S.follows in tt)
+        (S.lin facts (reify S.atom) unfold S.follows in tt) in
+    let x = rat {R = ℝ} a in let y = rat {R = ℝ} q in
+    let u = sqrt x in let v = sqrt y in
+    let xx = of_≡ (sqrt-mul-sqrt_of_nonneg x (rat_nonneg _ env.1)) in
+    let yy = of_≡ (sqrt-mul-sqrt_of_nonneg y (rat_nonneg _ env.0)) in
+    let one : 𝟙 ≤ v = ≤_of_squares ℝ_algebra _ _ (sqrt_nonneg y)
+        (lin (yy & rat_mono _ _ low) (reify atom) unfold follows in tt) in
+    let base = one & sqrt_nonneg x in
+    let pos : ¬ (u + v ≤ 𝟘) = λ bad. lin (base & bad) (reify atom) unfold follows in tt in
+    let limits = base & xx & yy & of_abs_le _ _ (lift _ _ _ delta) in
+    abs_le _ _
+        (mul_cancel ℝ_algebra _ _ (u + v) pos (lin limits (reify atom) unfold follows in tt))
+        (mul_cancel ℝ_algebra _ _ (u + v) pos (lin limits (reify atom) unfold follows in tt))
+
+pub length : (v l : Float) (q : ℚ) → Good v → Envelope q (val v) (bit 49) (bit 95) →
+    Q.𝟙 ≤ᵣ q → q ≤ᵣ nat 4 → same l (radius v) →
+    Bounded l (5 // 2) × (abs (real l - sqrt (rat q)) ≤ rat (bit 40))
+length v l q V env low high post =
+    let a = val v in
+    let facts = env &ᵣ high in
+    let size : a ≤ᵣ nat 5 = S.lin facts (reify S.atom) unfold S.follows in tt in
+    let cap = ≤_of_squares ℚ_algebra (root a) (9 // 4) (unfold computes in tt)
+        (S.lin ((root_squares a env.1).0 &ᵣ size) (reify S.atom) unfold S.follows in tt) in
+    let approx = rounded_root v V env.1 (S.lin size (reify S.atom) unfold S.follows in tt) in
+    let word = same_finite l (radius v) approx.0.0.0 post in
+    let h = val (radius v) in
+    let bound : Q.abs h ≤ᵣ 5 // 2 = rw (abs_of_nonneg ℚ_algebra h approx.1)
+        (S.lin (cap &ᵣ approx.2.0) (reify S.atom) unfold S.follows in tt) in
+    let local = sqrt_error v V env.1 (S.lin size (reify S.atom) unfold S.follows in tt) in
+    let both = of_abs_le _ _ local.2 & of_abs_le _ _ (shift a q env low high) in
+    rw word ((approx.0.0, bound), abs_le _ _ (lin both (reify atom) unfold follows in tt)
+                                             (lin both (reify atom) unfold follows in tt))
+
+pub gains : (x : D.Points) (f : D.Frame) (uv wv : Float) (J : N.dihedral_jacobian_result) →
+    T.Domain x f → D.Native x f → A.Jacobian f uv wv J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    let L = sqrt (rat q.0) in
+    Gain J.1 (neg L) q.1 × Gain J.2 L q.2
+gains x f uv wv J h post jac lo hi left right =
+    let q = T.exact x f in let s = f.result.5 in
+    let m = T.measured x f h post in
+    let axis = length s.0 J.0 q.0 m.0.0 m.0.1 lo hi jac.0 in
+    let L = sqrt (rat {R = ℝ} q.0) in
+    let sign = Good-neg J.0 axis.0.0 in
+    let size : Bounded (flip J.0) (5 // 2) =
+        (sign.0, rw (sign.1, abs-neg ℚ_algebra (val J.0)) axis.0.1) in
+    let gap = of_abs_le _ _ axis.1 in
+    let near : abs (real (flip J.0) - neg L) ≤ rat (bit 40) =
+        rw (sign.1, rat-neg ℝ_algebra (val J.0))
+            (abs_le _ _ (lin gap (reify atom) unfold follows in tt)
+                        (lin gap (reify atom) unfold follows in tt)) in
+    (side (flip J.0) s.1 J.1 q.1 (neg L) size near m.1.0 left (m.1.2 left) jac.1,
+     side J.0 s.2 J.2 q.2 L axis.0 axis.1 m.2.0 right (m.2.2 right) jac.2)

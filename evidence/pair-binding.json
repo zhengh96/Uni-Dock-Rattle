@@ -1,0 +1,23 @@
+{
+  "sources": {
+    "physics/src/lib.rt": "e2c9e8d0fde2e2fa2258171178c4238ea0e6688d0d956e2a13f2d106368d9f0a",
+    "roundoff/src/PairNative.antt": "78ea10b195ddcf43927096e979235f90bbc389fdc8d661617f0fc106b8503105",
+    "roundoff/src/PairBinding.antt": "0e08e5e0f039cfa115c804aa238dc274f141656941b18cdb00b18ba9053eb408",
+    "roundoff/antt-project.json": "6f4718fc4ff45606bcffbf9e34fb77f9b8fbf45c3052f2452503cd401cdfdb73"
+  },
+  "verdict": "accepted",
+  "imports": 209,
+  "cases": {
+    "ReverseCall": "rejected",
+    "WrongWeight": "rejected",
+    "WrongGaussian": "rejected",
+    "WrongClause": "rejected",
+    "WrongWitness": "rejected",
+    "SharedWeight": "admitted",
+    "IndependentWeight": "rejected",
+    "ReversePremises": "rejected",
+    "WiderDomain": "rejected",
+    "DropEnergyError": "rejected",
+    "DropSlopeError": "rejected"
+  }
+}

@@ -1,0 +1,70 @@
+-- A signed radial table includes a printed ligand position for every row.
+from DockAnalysis.Alignment use amplitude, written
+from DockAnalysis.Displacement use Precision, projected, radius
+from DockAnalysis.Geometry use Vector
+from DockRoundoff.Anchor use Domain, Row, energy, evaluated, lift, strength
+from DockRoundoff.Cap use Within
+from DockRoundoff.Printed use Enclosed, Entries, gap, label_error, points, terms
+from DockRoundoff.Reduction use Terms, Valid, budget, sum, uncertainty
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌//◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤
+from std.List use List, Permᴰ, [], ◌∷◌
+use std.List.Permᴰ as D
+from std.Path use subst
+
+abbrev pub TableRows : Type 1
+TableRows = List (Row × Vector)
+
+abbrev pub entries : TableRows → Entries
+entries [] = []
+entries (x ∷ xs) =
+    let v = energy x.0 in
+    ((v, val v, Q.𝟘), (strength x.0, lift x.0.0, x.1, lift x.0.1), rat (bit 20)) ∷ entries xs
+
+abbrev pub Allowed : TableRows → Type 0
+Allowed [] = Unit
+Allowed (x ∷ xs) = Domain x.0 × Allowed xs
+
+identical : (v : Float) → Good v → Within v (val v) Q.𝟘
+identical v good =
+    (good, abs-≤ ℚ_algebra _ _
+        (S.lin tt (reify S.atom) unfold S.follows in tt)
+        (S.lin tt (reify S.atom) unfold S.follows in tt))
+
+pub certify : (rs : TableRows) → Allowed rs → Enclosed (entries rs) × Valid (terms (entries rs))
+certify [] _ = (tt, tt)
+certify (x ∷ xs) h =
+    let (good, close) = evaluated x.0 h.0 in
+    let (tail, valid) = certify xs h.1 in
+    ((close, tail), (identical _ good, valid))
+
+abbrev Accurate : (Float × ℚ × ℚ) → Type 0
+Accurate x = Within x.0 x.1 x.2
+
+transport : {xs ys : Terms} → Permᴰ xs ys → Valid xs → Valid ys
+transport D.nil _ = tt
+transport (D.cons e d) h = (subst Accurate e h.0, transport d h.1)
+transport (D.swap e f) h = (subst Accurate f h.1.0, (subst Accurate e h.0, h.1.1))
+transport (D.trans p q) h = transport q (transport p h)
+
+pub table_error : (h p label : ℝ) (rs : TableRows) (ys : Terms)
+    → Allowed rs → Precision h (points (entries rs))
+    → Permᴰ (terms (entries rs)) ys → Q.◌≤◌ (budget ys) (nat 1048576)
+    → label - rat (val (sum zero ys)) ≤± p
+    → label - written (projected (points (entries rs))) ≤±
+        p + rat (uncertainty Q.𝟘 ys) + gap (entries rs)
+        + (rat (3 // 4) * radius h) * amplitude (projected (points (entries rs)))
+table_error h p label rs ys allowed positions order limit printed =
+    let (close, refs) = certify rs allowed in
+    label_error h p label (entries rs) ys close positions ∣ order ∣₁ (transport order refs) limit printed

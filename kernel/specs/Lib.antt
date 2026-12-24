@@ -1,0 +1,301 @@
+-- One grid tick is 10^(-6) angstrom.
+-- The exact distance calculation uses a shared origin for both atoms.
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use leb, ltb
+from native.Nat use mul-le-mul, mul-le-mul_right
+from RattleIntegers.Integer use floor_div, ltb_ℤ, pos, ℤ, ◌+ℤ◌
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+
+-- Each coefficient is 2^26 times as significant as the preceding one.
+abbrev pub carry26 : ℤ → ℤ → ℤ
+carry26 c x = floor_div (c +ℤ x) 67108864
+
+abbrev pub sweep : ℤ → List ℤ → ℤ
+sweep c [] = c
+sweep c (x ∷ xs) = sweep (carry26 c x) xs
+
+abbrev pub negative : List ℤ → Bool
+negative xs = ltb_ℤ (sweep (pos 0) xs) (pos 0)
+
+abbrev pub gap : ℕ → ℕ → ℕ
+gap a b = (a - b) + (b - a)
+
+abbrev pub square : ℕ → ℕ
+square x = x * x
+
+abbrev pub radius : ℕ
+radius = 8000000
+
+abbrev pub d2 : ℕ → ℕ → ℕ → ℕ
+d2 dx dy dz = square dx + square dy + square dz
+
+abbrev pub contact : ℕ → ℕ → ℕ → Bool
+contact dx dy dz = ltb (d2 dx dy dz) (square radius)
+
+-- The product is monotone on non-negative inputs. This fact is independent of word size.
+pub square_mono : (a b : ℕ) → a ≤ b → square a ≤ square b
+square_mono a b h = mul-le-mul h h
+
+pub square_word : (a : ℕ) → a < 4294967296 → square a < 18446744073709551616
+square_word a h = omega (square_mono a 4294967295 omega)
+
+pub axis_strict : (a r : ℕ) → square a < square r → a < r
+axis_strict a r h =
+    let ways : (a < r) ⊎ (r ≤ a) = omega in
+    elim ways [ inl small ↦ small | inr large ↦ absurd (omega (square_mono r a large)) ]
+
+pub contact_box : (x y z : ℕ) → contact x y z ≡ true → (x < radius) × (y < radius) × (z < radius)
+contact_box x y z h = (axis_strict x radius grind_qf, axis_strict y radius grind_qf, axis_strict z radius grind_qf)
+
+pub strict_endpoint : contact radius 0 0 ≡ false
+strict_endpoint = refl
+
+pub last_interior : contact 7999999 0 0 ≡ true
+last_interior = refl
+
+-- A cell is one tick wider than the physical cutoff. An independently rounded coordinate
+-- on either side may differ by half a tick. The theorem uses cross multiplication so no
+-- division of rational coordinates is rounded in the statement.
+abbrev pub cell : ℕ → ℕ
+cell x = x / 8000001
+
+abbrev pub adjacent : ℕ → ℕ → Type 0
+adjacent x y = (cell x - 1 ≤ cell y) × (cell y ≤ cell x + 1)
+
+pub cells_cover : (x y : ℕ) → gap x y ≤ radius → adjacent x y
+cells_cover x y h = (omega, omega)
+
+abbrev pub rounded : ℕ → ℕ → ℕ → Type 0
+rounded scale real tick = (2 * real ≤ 2 * scale * tick + scale) × (2 * scale * tick ≤ 2 * real + scale)
+
+rounded_upper : (s a b x y : ℕ) → rounded s a x → rounded s b y
+    → gap a b < radius * s → y ≤ x + radius
+rounded_upper s a b x y hx hy near =
+    let cases : (y ≤ x + radius) ⊎ (x + 8000001 ≤ y) = omega in
+    elim cases [
+      inl close ↦ close
+    | inr far ↦ absurd (omega (hx.0, hy.1, mul-le-mul_right s far)) ]
+
+pub rounded_cells_cover : (s a b x y : ℕ) → 0 < s → rounded s a x → rounded s b y
+    → gap a b < radius * s → adjacent x y
+rounded_cells_cover s a b x y hs hx hy near =
+    cells_cover x y (omega (rounded_upper s a b x y hx hy near, rounded_upper s b a y x hy hx omega))
+
+abbrev pub Point : Type 0
+Point = ℕ × ℕ × ℕ
+
+abbrev pub rounded_point : ℕ → Point → Point → Type 0
+rounded_point s p a = rounded s p.0 a.0 × rounded s p.1 a.1 × rounded s p.2 a.2
+
+-- The narrow test on real coordinates must still be made using the original
+-- coordinates. This only certifies that the rounded broad phase cannot omit it.
+pub rational_grid : (s : ℕ) (p q a b : Point) → 0 < s
+    → rounded_point s p a → rounded_point s q b
+    → d2 (gap p.0 q.0) (gap p.1 q.1) (gap p.2 q.2) < square (radius * s)
+    → adjacent a.0 b.0 × adjacent a.1 b.1 × adjacent a.2 b.2
+rational_grid s p q a b hs hp hq h =
+    (rounded_cells_cover s p.0 q.0 a.0 b.0 hs hp.0 hq.0 (axis_strict _ _ omega),
+     rounded_cells_cover s p.1 q.1 a.1 b.1 hs hp.1 hq.1 (axis_strict _ _ omega),
+     rounded_cells_cover s p.2 q.2 a.2 b.2 hs hp.2 hq.2 (axis_strict _ _ omega))
+
+-- Includes the error in a preceding binary64 subtraction and scale, provided
+-- the entire shift/scale/round chain differs by less than one lattice tick.
+abbrev pub within_tick : ℕ → ℕ → ℕ → Type 0
+within_tick s a x = (a < s * x + s) × (s * x < a + s)
+
+guard_upper : (s a b x y : ℕ) → within_tick s a x → within_tick s b y
+    → gap a b < radius * s → y ≤ x + 8000001
+guard_upper s a b x y hx hy near =
+    let cases : (y ≤ x + 8000001) ⊎ (x + 8000002 ≤ y) = omega in
+    elim cases [
+      inl close ↦ close
+    | inr far ↦ absurd (omega (hx.0, hy.1, mul-le-mul_right s far)) ]
+
+pub guarded_cells : (s a b x y : ℕ) → 0 < s → within_tick s a x → within_tick s b y
+    → gap a b < radius * s → adjacent x y
+guarded_cells s a b x y hs hx hy near =
+    (omega (guard_upper s b a y x hy hx omega), omega (guard_upper s a b x y hx hy near))
+
+-- Subdivide the broad phase. Rasterize each receptor sphere against
+-- cells of the ligand lattice. x is a receptor tick and y is a query tick.
+abbrev pub fine : ℕ → ℕ
+fine y = y / 2000001
+
+abbrev pub clipped : ℕ → ℕ → ℕ
+clipped x n = min (fine x + 4 + 1) n - (fine x - 4)
+
+abbrev pub flatten : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+flatten i j k ny nz = (i * ny + j) * nz + k
+
+abbrev pub nearby : ℕ → ℕ → Type 0
+nearby x y = (fine x - 4 ≤ fine y) × (fine y ≤ fine x + 4)
+
+abbrev pub separation : ℕ → ℕ → ℕ
+separation x k = min 8000001 (gap x (k * 2000001 + 1000000) - 1000002)
+
+pub fine_range : (x y : ℕ) → gap x y ≤ 8000002 → nearby x y
+fine_range x y h = (omega, omega)
+
+fine_upper : (s a b x y : ℕ) → within_tick s a x → within_tick s b y
+    → gap a b < 8000001 * s → y ≤ x + 8000002
+fine_upper s a b x y hx hy near =
+    let cases : (y ≤ x + 8000002) ⊎ (x + 8000003 ≤ y) = omega in
+    elim cases [
+      inl close ↦ close
+    | inr far ↦ absurd (omega (hx.0, hy.1, mul-le-mul_right s far)) ]
+
+fine_axis : (s a b x y : ℕ) → within_tick s a x → within_tick s b y
+    → gap a b < 8000001 * s → nearby x y
+fine_axis s a b x y hx hy near =
+    fine_range x y (omega (fine_upper s a b x y hx hy near, fine_upper s b a y x hy hx omega))
+
+pub cell_lower : (x y : ℕ) → separation x (fine y) ≤ gap x y - 2
+cell_lower x y = omega
+
+axis_lower : (s a b x y : ℕ) → within_tick s a x → within_tick s b y
+    → separation x (fine y) * s ≤ gap a b
+axis_lower s a b x y hx hy =
+    let d = separation x (fine y) in
+    let small : d ≤ gap x y - 2 = cell_lower x y in
+    let cases : (d ≤ 0) ⊎ ((x + d + 2 ≤ y) ⊎ (y + d + 2 ≤ x)) = omega in
+    elim cases [
+      inl zero ↦ omega (mul-le-mul_right s zero)
+    | inr wide ↦ elim wide [
+        inl left ↦ omega (mul-le-mul_right s left, hx.0, hy.1)
+      | inr right ↦ omega (mul-le-mul_right s right, hx.1, hy.0) ] ]
+
+abbrev pub padded : ℕ → ℕ → ℕ → Bool
+padded x y z = ltb (d2 x y z) (square 8000001)
+
+abbrev pub accurate : ℕ → Point → Point → Type 0
+accurate s a x = within_tick s a.0 x.0 × within_tick s a.1 x.1 × within_tick s a.2 x.2
+
+pub raster_cover : (s : ℕ) (a b x y : Point) → 0 < s
+    → accurate s a x → accurate s b y
+    → d2 (gap a.0 b.0) (gap a.1 b.1) (gap a.2 b.2) < square (8000001 * s)
+    → padded (separation x.0 (fine y.0)) (separation x.1 (fine y.1)) (separation x.2 (fine y.2)) ≡ true
+raster_cover s a b x y hs hx hy h =
+    let i = separation x.0 (fine y.0) in
+    let j = separation x.1 (fine y.1) in
+    let k = separation x.2 (fine y.2) in
+    let u = square_mono _ _ (axis_lower s a.0 b.0 x.0 y.0 hx.0 hy.0) in
+    let v = square_mono _ _ (axis_lower s a.1 b.1 x.1 y.1 hx.1 hy.1) in
+    let w = square_mono _ _ (axis_lower s a.2 b.2 x.2 y.2 hx.2 hy.2) in
+    let cases : (d2 i j k < square 8000001) ⊎ (square 8000001 ≤ d2 i j k) = omega in
+    elim cases [
+      inl small ↦ grind_qf only (small)
+    | inr large ↦ absurd (omega (mul-le-mul_right (square s) large, u, v, w)) ]
+
+pub fine_cover : (s : ℕ) (a b x y : Point) → 0 < s
+    → accurate s a x → accurate s b y
+    → d2 (gap a.0 b.0) (gap a.1 b.1) (gap a.2 b.2) < square (8000001 * s)
+    → nearby x.0 y.0 × nearby x.1 y.1 × nearby x.2 y.2
+      × padded (separation x.0 (fine y.0)) (separation x.1 (fine y.1)) (separation x.2 (fine y.2)) ≡ true
+fine_cover s a b x y hs hx hy h =
+    (fine_axis s a.0 b.0 x.0 y.0 hx.0 hy.0 (axis_strict _ _ omega),
+     fine_axis s a.1 b.1 x.1 y.1 hx.1 hy.1 (axis_strict _ _ omega),
+     fine_axis s a.2 b.2 x.2 y.2 hx.2 hy.2 (axis_strict _ _ omega),
+     raster_cover s a b x y hs hx hy h)
+
+abbrev pub active : Point → Point → Bool
+active p q = contact (gap p.0 q.0) (gap p.1 q.1) (gap p.2 q.2)
+
+abbrev pub in_slab : ℕ → ℕ → Bool
+in_slab x y = leb (cell x - 1) (cell y) && leb (cell y) (cell x + 1)
+
+abbrev pub in_window : Point → Point → Bool
+in_window p q = in_slab p.0 q.0 && in_slab p.1 q.1 && in_slab p.2 q.2
+
+pub covers_pair : (p q : Point) → active p q ≡ true → in_window p q ≡ true
+covers_pair p q h =
+    let bounds = contact_box (gap p.0 q.0) (gap p.1 q.1) (gap p.2 q.2) h in
+    let x = cells_cover p.0 q.0 (omega bounds.0) in
+    let y = cells_cover p.1 q.1 (omega bounds.1) in
+    let z = cells_cover p.2 q.2 (omega bounds.2) in
+    grind_qf only (x.0, x.1, y.0, y.1, z.0, z.1)
+
+-- Stable filtering preserves the list, including multiplicities. No commutative
+-- summation assumption is needed, even if the accumulator is a floating-point fold.
+abbrev pub select : (Point → Bool) → List Point → List Point
+select f [] = []
+select f (q ∷ qs) = cond (f q) (q ∷ select f qs) (select f qs)
+
+filter_step : (p q : Point) (qs : List Point) (a b : Bool)
+    → active p q ≡ a → in_window p q ≡ b
+    → select (active p) (cond b (q ∷ qs) qs)
+      ≡ cond a (q ∷ select (active p) qs) (select (active p) qs)
+filter_step p q qs false false ea eb = refl
+filter_step p q qs false true ea eb = rw ea refl
+filter_step p q qs true false ea eb = absurd (grind_qf (covers_pair p q ea))
+filter_step p q qs true true ea eb = rw ea refl
+
+pub grid_preserves_contacts : (p : Point) (qs : List Point)
+    → select (active p) (select (in_window p) qs) ≡ select (active p) qs
+grid_preserves_contacts p [] = refl
+grid_preserves_contacts p (q ∷ qs) =
+    rw (filter_step p q (select (in_window p) qs) (active p q) (in_window p q) refl refl,
+        grid_preserves_contacts p qs) refl
+
+pub grid_preserves_fold : {A : Type 0} (summarize : List Point → A) (p : Point) (qs : List Point)
+    → summarize (select (active p) (select (in_window p) qs)) ≡ summarize (select (active p) qs)
+grid_preserves_fold summarize p qs = ap summarize (grid_preserves_contacts p qs)
+
+-- All three radial terms are exact rationals on this lattice. The denominators are
+-- 10^12 for repulsion, 10^6 for hydrophobicity and 700000 for hydrogen bonding.
+abbrev pub repulsion : ℕ → ℕ → ℕ
+repulsion r radii = square (radii - r)
+
+abbrev pub hydrophobic : ℕ → ℕ → ℕ
+hydrophobic r radii = min 1000000 (radii + 1500000 - r)
+
+abbrev pub hydrogen : ℕ → ℕ → ℕ
+hydrogen r radii = min 700000 (radii - r)
+
+pub repulsion_bound : (r radii : ℕ) → radii ≤ 4294967295 → repulsion r radii ≤ 18446744065119617025
+repulsion_bound r radii h = square_mono (radii - r) 4294967295 omega
+
+pub ramp_stable : (x y limit : ℕ) → gap (min limit x) (min limit y) ≤ gap x y
+ramp_stable x y limit = omega
+
+pub hydro_error : (x y radii : ℕ)
+    → gap (hydrophobic x radii) (hydrophobic y radii) ≤ gap x y
+hydro_error x y radii = omega
+
+pub hydrogen_error : (x y radii : ℕ)
+    → gap (hydrogen x radii) (hydrogen y radii) ≤ gap x y
+hydrogen_error x y radii = omega
+
+-- Exact secant of the positive cap C(u) = v*u/(v+u). Clear the positive denominators.
+-- C(u+h) - C(u) = v^2*h/((v+u+h)*(v+u)).
+pub cap_secant : (v u h : ℕ)
+    → v * (u + h) * (v + u) ≡ v * u * (v + u + h) + square v * h
+cap_secant v u h = omega
+
+-- For v>0 this gives the exact first-order residual, with no infinitesimal arithmetic:
+-- C(u)+h*(v/(v+u))^2 - C(u+h) = v^2*h^2/((v+u)^2*(v+u+h)).
+pub cap_remainder : (v u h : ℕ)
+    → (v * u * (v + u) + square v * h) * (v + u + h)
+      ≡ v * (u + h) * square (v + u) + square v * square h
+cap_remainder v u h = omega
+
+-- The seed may cover the entire machine word. The offset d may cross wraparound.
+abbrev pub chain_origin : ℕ → ℕ → ℕ
+chain_origin seed key = (seed + (key * 4294967295) % 18446744073709551616) % 18446744073709551616
+
+pub chain_coordinates : (s d i j : ℕ)
+    → s < 18446744073709551616 → d < 4294967295 → i < 4294967296 → j < 4294967296
+    → chain_origin s i ≡ chain_origin ((s + d) % 18446744073709551616) j → (d ≡ 0) × (i ≡ j)
+chain_coordinates s d i j hs hd hi hj same = (omega, omega)
+
+-- A fixed ligand contributes one common base, even if its word product
+-- wrapped. Only the indices within that ligand need fit in 32 bits.
+pub ligand_coordinates : (base s d i j : ℕ)
+    → base < 18446744073709551616 → s < 18446744073709551616
+    → d ≤ 4294967294 → i ≤ 4294967295 → j ≤ 4294967295
+    → chain_origin s ((base + i) % 18446744073709551616)
+      ≡ chain_origin ((s + d) % 18446744073709551616) ((base + j) % 18446744073709551616)
+    → (d ≡ 0) × (i ≡ j)
+ligand_coordinates base s d i j hb hs hd hi hj same = (omega, omega)

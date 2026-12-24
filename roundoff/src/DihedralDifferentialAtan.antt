@@ -1,0 +1,97 @@
+-- Local derivative of the pinned real atan, including t=0. A global
+-- quadratic remainder avoids a sign choice for the perturbed tangent.
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ℝ_algebra, ◌&◌, ◌✕◌
+from reals.Analysis.Atan use atan, atan_above, atan_below, cos-atan-pos, sin-atan
+from reals.Analysis.Partial use DerivAt, DerivAt-of_square
+from reals.Analysis.Pi use In-π/2, cos_nonneg, π/2
+from reals.Analysis.Trig use
+    cos, cos-add, cos-sub, cos_lipschitz, cos_size, pythagoras, sin, sin-add, sin-neg,
+    sin-sub, sin_lower, sin_upper, third-≤-sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, whole, ½, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use mul-pos, not-≤_of_<, ≤_of_<
+from reals.Field.Size use
+    In, whole_nonneg, ≤_cases, ≤±-abs, ≤±-mul, ≤±_cancel, ≤±_nonneg, ≤±_self, ≤±_stable
+use reals.Rational.Rat as Q
+from reals.Rational.RatFacts use zero-lt-one
+from reals.Solver.Order use abs-square
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+half : (a b : ℝ) → ½ * (a - b) + ½ * (a - b) ≡ a - b
+half a b = ring (reify atom) unfold alike in tt
+
+-- cos²((a-b)/2) - cos a cos b = (1-cos(a+b))/2.  Even if a
+-- and b have opposite signs, we can safely divide out cos a cos b.
+midpoint : (a b : ℝ) → 𝟘 ≤ cos (½ * (a - b)) → cos a * cos b ≤ cos (½ * (a - b))
+midpoint a b low =
+    let d = ½ * (a - b) in
+    let double = sym (ap cos (half a b)) ∙ cos-add d d in
+    lin (of_≡ double & of_≡ (cos-sub a b) & of_≡ (pythagoras d) & of_≡ (cos-add a b)
+        & (cos_size (a + b)).1 & low ✕ (cos_size d).1) (reify atom) unfold follows in tt
+
+atan_range : (x : ℝ) → In (neg π/2) π/2 (atan x)
+atan_range x = (≤_of_< _ _ (atan_above x), ≤_of_< _ _ (atan_below x))
+
+difference : (x y : ℝ) →
+    let a = atan y in let b = atan x in let d = ½ * (a - b) in
+    sin d * cos d + sin d * cos d ≡ (y - x) * (cos a * cos b)
+difference x y =
+    let a = atan y in let b = atan x in let d = ½ * (a - b) in
+    let add = sym (ap sin (half a b)) ∙ sin-add d d in
+    to_≡ (lin (of_≡ add & of_≡ (sin-sub a b) & multiple (cos b) (of_≡ (sin-atan y))
+        & multiple (cos a) (of_≡ (sin-atan x))) (reify atom) unfold follows in tt)
+
+moves : (x y : ℝ) → atan y - atan x ≤± whole 3 * abs (y - x)
+moves x y =
+    let a = atan y in let b = atan x in let d = ½ * (a - b) in
+    let range = atan_range x & atan_range y in
+    let within : In (neg π/2) π/2 d = lin range (reify atom) unfold follows in tt in
+    let small = within & In-π/2 in
+    let ab = cos a * cos b in
+    let pos = mul-pos _ _ (cos-atan-pos y) (cos-atan-pos x) in
+    let base = ≤_of_< _ _ pos in
+    let c0 = cos_nonneg d within in
+    let m = abs (y - x) in
+    let facts = ≤±-mul _ _ _ _ (≤±-abs (y - x)) (≤±_self _ base) & of_≡ (difference x y)
+        & ≤±_nonneg _ _ (≤±-abs (y - x)) ✕ midpoint a b c0 in
+    let cancel = not-≤_of_< _ _ pos in
+    ≤±_cancel ab (a - b) (whole 3 * m) cancel (
+      ≤_cases 𝟘 d (≤±_stable _ _)
+        (λ p.
+          let step = third-≤-sin d (lin (p & small) (reify atom) unfold follows in tt) in
+          lin (facts & step ✕ c0 & p ✕ midpoint a b c0 & p ✕ base)
+              (reify atom) unfold follows in tt)
+        (λ p.
+          let step = third-≤-sin (neg d) (lin (p & small) (reify atom) unfold follows in tt) in
+          lin (facts & step ✕ c0 & multiple (cos d) (of_≡ (sin-neg d)) & p ✕ midpoint a b c0 & p ✕ base)
+              (reify atom) unfold follows in tt))
+
+sin_error : (d : ℝ) → d ≤± whole 4 → d - sin d ≤± d * d
+sin_error d bound =
+    ≤_cases 𝟘 d (≤±_stable _ _)
+      (λ p. lin (sin_lower d p & sin_upper d p & square d ✕ bound.1 & square d)
+          (reify atom) unfold follows in tt)
+      (λ p.
+        let q : 𝟘 ≤ neg d = lin p (reify atom) unfold follows in tt in
+        lin (sin_lower (neg d) q & sin_upper (neg d) q & square d ✕ bound.0 & square d & of_≡ (sin-neg d))
+            (reify atom) unfold follows in tt)
+
+pub remainder : (x y : ℝ) →
+    atan y - atan x - (y - x) * (cos (atan x) * cos (atan x)) ≤± whole 12 * ((y - x) * (y - x))
+remainder x y =
+    let a = atan y in let b = atan x in let d = a - b in
+    let h = moves x y in
+    let bound : d ≤± whole 4 =
+        lin (atan_range x & atan_range y & In-π/2) (reify atom) unfold follows in tt in
+    let sq = (≤±-mul _ _ _ _ h h).1 in
+    let err = ≤±-mul _ _ _ _ (≤±-mul _ _ _ _ (≤±-abs (y - x)) (cos_lipschitz a b _ h)) (cos_size b) in
+    lin (of_≡ (sin-sub a b) & multiple (cos b) (of_≡ (sin-atan y))
+        & multiple (cos a) (of_≡ (sin-atan x)) & sin_error d bound
+        & sq & err & of_≡ (abs-square ℝ_algebra (y - x))) (reify atom) unfold follows in tt
+
+pub atan_derivative : (x : ℝ) →
+    DerivAt {1, 0} (λ y (_ : Unit). atan y) x tt (cos (atan x) * cos (atan x))
+atan_derivative x = DerivAt-of_square _ x tt _ (whole 12)
+    ∣ (Q.𝟙, zero-lt-one, λ y _ _. remainder x y) ∣₁ (whole_nonneg ℝ 12)

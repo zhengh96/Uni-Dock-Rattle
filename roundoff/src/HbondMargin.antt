@@ -1,0 +1,210 @@
+-- Select the radial partial at the true distance between stored centres.
+-- The binary64 lower knot is exact here. Both equalities go to a plateau.
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+use DockRoundoff.GeometryOutputs as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+use DockRoundoff.Hbond as H
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Surface use Atomic, surface_error
+from Physics use distance2
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, rat_reflects, ◌<◌
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as L
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, inv, leb, nat, neg, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌,
+    ◌-◌ as ◌-ᵣ◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use leb→≤, ≤→leb
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Zone : Type 0 where
+  full : Zone
+  ramp : Zone
+  off : Zone
+
+abbrev pub lo : ℝ
+lo = rat H.lower
+
+abbrev pub eps : ℝ
+eps = rat (bit 37)
+
+abbrev pub Region : ℝ → Zone → Type 0
+Region x full = x ≤ lo
+Region x ramp = (lo < x) × (x < 𝟘)
+Region x off = 𝟘 ≤ x
+
+-- Erosion and expansion of the three intervals by the closed gap budget.
+abbrev pub Margin : ℝ → Zone → Type 0
+Margin x full = x + eps ≤ lo
+Margin x ramp = (lo + eps < x) × (x + eps < 𝟘)
+Margin x off = eps ≤ x
+
+abbrev pub Possible : ℝ → Zone → Type 0
+Possible x full = x ≤ lo + eps
+Possible x ramp = (lo < x + eps) × (x < eps)
+Possible x off = 𝟘 ≤ x + eps
+
+abbrev pub rate : Zone → ℚ
+rate full = Q.𝟘
+rate ramp = neg (inv (Q.𝟘 -ᵣ H.lower))
+rate off = Q.𝟘
+
+abbrev pub value : ℝ → Zone → ℝ
+value x full = 𝟙
+value x ramp = x * rat (rate ramp)
+value x off = 𝟘
+
+-- The coefficient is characterized by exact increments throughout its
+-- own real interval. No two-sided derivative is asserted at a knot.
+pub radial_increment : (x y w t : ℝ) (z : Zone) → Region x z → Region y z →
+    w * value y z * t - w * value x z * t ≡ (y - x) * (w * rat (rate z) * t)
+radial_increment x y w t full a b = ring (reify atom) unfold alike in tt
+radial_increment x y w t ramp a b = ring (reify atom) unfold alike in tt
+radial_increment x y w t off a b = ring (reify atom) unfold alike in tt
+
+pub stable : (x y : ℝ) (z : Zone) → abs (y - x) ≤ eps → Margin x z →
+    Region x z × Region y z
+stable x y full err h =
+    let bounds = of_abs_le _ _ err & h in
+    lin bounds (reify atom) unfold follows in tt
+stable x y ramp err h =
+    let bounds = of_abs_le _ _ err & h in
+    lin bounds (reify atom) unfold follows in tt
+stable x y off err h =
+    let bounds = of_abs_le _ _ err & h in
+    lin bounds (reify atom) unfold follows in tt
+
+pub expanded : (x y : ℝ) (z : Zone) → abs (y - x) ≤ eps → Region y z → Possible x z
+expanded x y full err h = lin (of_abs_le _ _ err & h) (reify atom) unfold follows in tt
+expanded x y ramp err h = lin (of_abs_le _ _ err & h) (reify atom) unfold follows in tt
+expanded x y off err h = lin (of_abs_le _ _ err & h) (reify atom) unfold follows in tt
+
+abbrev pub selected : ℚ → Zone
+selected d = cond (leb d H.lower) full (cond (leb Q.𝟘 d) off ramp)
+
+strict : (x y : ℚ) → leb y x ≡ false → rat {R = ℝ} x < rat y
+strict x y h bad = false≢true (sym h ∙ true_of_T _ (≤→leb y x (rat_reflects y x bad)))
+
+classify : (d : ℚ) (l r : Bool) → leb d H.lower ≡ l → leb Q.𝟘 d ≡ r →
+    Region (rat d) (selected d) × (H.gradient d ≡ rate (selected d))
+classify d true r a b =
+    rw a (rat_mono d H.lower (leb→≤ _ _ (T_of_true _ a)), refl)
+classify d false true a b =
+    rw (a, b) (rat_mono Q.𝟘 d (leb→≤ _ _ (T_of_true _ b)), refl)
+classify d false false a b =
+    rw (a, b) ((strict H.lower d a, strict d Q.𝟘 b), refl)
+
+pub represented : (d : ℚ) →
+    Region (rat d) (selected d) × (H.gradient d ≡ rate (selected d))
+represented d = classify d _ _ refl refl
+
+-- The piecewise affine potential used in radial_increment extends the
+-- original rational reference, including its endpoint convention.
+value_cases : (d : ℚ) (l r : Bool) → leb d H.lower ≡ l → leb Q.𝟘 d ≡ r →
+    rat (H.value d) ≡ value (rat d) (selected d)
+value_cases d true r a b = rw a refl
+value_cases d false true a b = rw (a, b) refl
+value_cases d false false a b =
+    let e : (Q.𝟘 -ᵣ d) *ᵣ inv (Q.𝟘 -ᵣ H.lower) ≡ d *ᵣ rate ramp =
+        L.ring (reify L.atom) unfold L.alike in tt in
+    rw (a, b) (ap (rat {R = ℝ}) e ∙ rat-mul d (rate ramp))
+
+pub value_agrees : (d : ℚ) → rat (H.value d) ≡ value (rat d) (selected d)
+value_agrees d = value_cases d _ _ refl refl
+
+incompatible : (x : ℝ) → x ≤ lo → 𝟘 ≤ x → ⊥
+unfolding computes
+incompatible x a b =
+    rat_reflects Q.𝟘 H.lower (lin (a & b) (reify atom) unfold follows in tt)
+
+pub unique : (x : ℝ) (a b : Zone) → Region x a → Region x b → a ≡ b
+unique x full full f g = refl
+unique x full ramp f g = absurd (g.0 f)
+unique x full off f g = absurd (incompatible x f g)
+unique x ramp full f g = absurd (f.0 g)
+unique x ramp ramp f g = refl
+unique x ramp off f g = absurd (f.1 g)
+unique x off full f g = absurd (incompatible x g f)
+unique x off ramp f g = absurd (g.1 f)
+unique x off off f g = refl
+
+abbrev Estimate : Float → Float → Float → H.Result → ℚ → Type 0
+Estimate w t s out g =
+    (abs (real out.1 - rat g) ≤ rat (bit 42)) ×
+    (abs (real out.5 - (real s + real w * rat g * real t)) ≤ rat (bit 41))
+
+abbrev pub Radial : Float → Float → Float → H.Result → Zone → Type 0
+Radial w t s out z = Estimate w t s out (rate z)
+
+abbrev pub Agreement : ℝ → Float → Float → Float → Float → H.Result → Zone → Type 0
+Agreement x d w t s out z =
+    Region x z × Region (real d) z × (selected (val d) ≡ z) × Radial w t s out z
+
+-- The possible set is unconditional. Either margin certificate recovers
+-- the single radial partial of the true geometry, at fixed direction.
+abbrev pub Guarantees : ℝ → Float → Float → Float → Float → H.Result → Type 0
+Guarantees x d w t s out =
+    Region (real d) (selected (val d)) × Possible x (selected (val d)) ×
+    Radial w t s out (selected (val d)) ×
+    ((z : Zone) → Margin x z → Agreement x d w t s out z) ×
+    ((z : Zone) → Margin (real d) z → Agreement x d w t s out z)
+
+pub return_errors : (x : ℝ) (d w t e s : Float) (out : H.Result)
+    → abs (real d - x) ≤ eps → H.Errors d w t e s out
+    → Guarantees x d w t s out
+return_errors x d w t e s out near errors =
+    let here = represented (val d) in
+    let estimate = subst (Estimate w t s out) here.1 (errors.1, errors.5) in
+    let facts = of_abs_le _ _ near in
+    let flipped : abs (x - real d) ≤ eps = abs_le _ _
+        (lin facts (reify atom) unfold follows in tt)
+        (lin facts (reify atom) unfold follows in tt) in
+    let agree : (z : Zone) → Region x z → Region (real d) z → Agreement x d w t s out z =
+        λ z a b.
+            let eq = unique (real d) (selected (val d)) z here.0 b in
+            (a, b, eq, subst (Radial w t s out) eq estimate) in
+    (here.0, expanded x (real d) _ near here.0, estimate,
+     λ z m. let both = stable x (real d) z near m in agree z both.0 both.1,
+     λ z m. let both = stable (real d) x z flipped m in agree z both.1 both.0)
+
+abbrev pub gap : ℚ → Float → Float → ℝ
+gap q a b = sqrt (rat q) - rat (val a +ᵣ val b)
+
+-- All seven geometry results and six hydrogen-bond results belong to
+-- the same calls. No input bound on the computed gap is required.
+pub radial_from_geometry : (a b c u v w p q : Float)
+    (delta : N.displacement2_result) (surface : N.contact_surface_result)
+    (k direction e s : Float) (out : H.Result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w <ᵣ nat 64 → Atomic p → Atomic q
+    → Bounded k (nat 1) → Bounded direction (nat 1) → Bounded e (nat 128) → Bounded s (nat 512)
+    → N.displacement2 a b c u v w delta → N.contact_surface delta.3 p q surface
+    → H.Contract surface.2 k direction e s out
+    → let x = gap (exact2 a b c u v w) p q in
+      (abs (real surface.2 - x) ≤ eps) × H.Exact surface.2 k direction e s out ×
+      H.Errors surface.2 k direction e s out × Guarantees x surface.2 k direction s out
+radial_from_geometry a b c u v w p q delta surface k direction e s out
+    A B C U V W inside P Q₀ K T E S first second post =
+    let ds = Bridge.displacement_contract a b c u v w delta first in
+    let rs = Bridge.surface_contract delta.3 p q surface second in
+    let eq = (G.geometry_outputs a b c u v w p q delta surface
+        A.0 B.0 C.0 U.0 V.0 W.0 inside P Q₀ (ds, rs)).0 in
+    let geo = distance_envelope a b c u v w A B C U V W in
+    let small : val (distance2 a b c u v w) ≤ᵣ nat 65 =
+        L.lin (L.◌&◌ geo.1.2 inside) (reify L.atom) unfold L.follows in tt in
+    let est = surface_error (exact2 a b c u v w) (distance2 a b c u v w)
+        p q geo.0.0 small geo.1 P Q₀ in
+    let x = gap (exact2 a b c u v w) p q in
+    let near : Bounded surface.2 (nat 6) × (abs (real surface.2 - x) ≤ eps) =
+        rw (eq.6, eq.4, eq.3, eq.5) est in
+    let ret = H.hbond_return surface.2 k direction e s out near.0 K T E S post in
+    (near.1, ret.0, ret.1, return_errors x surface.2 k direction e s out near.1 ret.1)

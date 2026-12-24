@@ -1,0 +1,127 @@
+-- The internal pair list comes from ligand preparation. Both sites are
+-- ligand sites. There is no external grid, attachment or direction input.
+from Prim.Native.Nat use ℕ, suc
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWrites as F
+from DockRoundoff.Distance use exact2
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub record Inputs : Type 0 where
+  pub model : R.Model
+  pub intra : Float
+  pub flags : I.Key → Bool × Bool × Bool
+
+abbrev pub prepare : Inputs → I.Key → T.Prepared
+prepare t pair =
+    let m = t.model in
+    let p = m.ligand pair.0 in
+    let q = m.ligand pair.1 in
+    let flags = t.flags pair in
+    record { left_index = pair.0; right_index = pair.1;
+        lx = p.x; ly = p.y; lz = p.z; rx = q.x; ry = q.y; rz = q.z;
+        left_radius = p.radius; right_radius = q.radius;
+        a = m.gauss1; b = m.gauss2; w = m.repulsion; h = m.hydrophobic; k = m.hbond;
+        hydro = flags.0; aromatic = flags.1; bond = flags.2; mode = T.intra t.intra }
+
+pub ligand_sites : (t : Inputs) (i j : ℕ) →
+    let p = t.model.ligand i in
+    let q = t.model.ligand j in
+    let entry = prepare t (i, j) in
+    (entry.left_index ≡ i) × (entry.right_index ≡ j) ×
+    (entry.left_radius ≡ p.radius) × (entry.right_radius ≡ q.radius) ×
+    (entry.lx ≡ p.x) × (entry.ly ≡ p.y) × (entry.lz ≡ p.z) ×
+    (entry.rx ≡ q.x) × (entry.ry ≡ q.y) × (entry.rz ≡ q.z) ×
+    (T.square entry ≡ exact2 p.x p.y p.z q.x q.y q.z)
+ligand_sites t i j = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub batch : Inputs → List I.Key → List T.Prepared
+batch t [] = []
+batch t (k ∷ ks) = prepare t k ∷ batch t ks
+
+abbrev pub Pair : Type 0
+Pair = I.Key × N.internal_gradient_result
+
+abbrev insert : (t : Inputs) → I.Key → T.Outcome (T.intra t.intra) → List Pair → List Pair
+insert t k (inl idle) rest = rest
+insert t k (inr (surface, out)) rest = (k, out) ∷ rest
+
+abbrev pub pairs : (t : Inputs) (ks : List I.Key) → T.Journal (batch t ks) → List Pair
+pairs t [] log = []
+pairs t (k ∷ ks) log = insert t k log.0.1 (pairs t ks log.1)
+
+abbrev pub ids : List Pair → List I.Key
+ids [] = []
+ids (p ∷ ps) = p.0 ∷ ids ps
+
+abbrev pub energies : List Pair → List Float
+energies [] = []
+energies (p ∷ ps) = p.1.2.0 ∷ energies ps
+
+pub origin : (t : Inputs) (ks : List I.Key) (log : T.Journal (batch t ks))
+    → let ps = batch t ks in
+      let xs = pairs t ks log in
+      (ids xs ≡ R.keys (T.visited ps log)) × (energies xs ≡ T.issued ps log)
+origin t [] log = (refl, refl)
+origin t (k ∷ ks) ((delta, inl idle, z), tail) = origin t ks tail
+origin t ((i, j) ∷ ks) ((delta, inr (surface, out), z), tail) =
+    let rest = origin t ks tail in
+    (ap (λ keys. (i, j) ∷ keys) rest.0, ap (λ es. out.2.0 ∷ es) rest.1)
+
+abbrev pub blocks : List Pair → List W.Block
+blocks [] = []
+blocks (p ∷ ps) = W.inner_pair p.0.0 p.0.1 p.1 ∷ blocks ps
+
+-- Read the raw return slots independently of W.stream.
+abbrev pub writes : C.Coordinate → List Pair → List F.Write
+writes axis [] = []
+writes axis (p ∷ ps) =
+    let axis_out = p.1.3 in
+    let v = C.pick axis axis_out.1 axis_out.2 axis_out.3 in
+    (p.0.0, F.plus v) ∷ (p.0.1, F.minus v) ∷ writes axis ps
+
+pub issued : (axis : C.Coordinate) (xs : List Pair)
+    → (T.length (blocks xs) ≡ T.length (ids xs)) × (W.stream axis (blocks xs) ≡ writes axis xs)
+issued axis [] = (refl, refl)
+issued axis (p ∷ ps) =
+    let rest = issued axis ps in
+    let v = C.component axis p.1.3 in
+    (ap suc rest.0, ap (λ ws. (p.0.0, F.plus v) ∷ (p.0.1, F.minus v) ∷ ws) rest.1)
+
+-- Internal contacts call no gradient_update. The raw internal_gradient
+-- contract for each taken branch is already part of the energy journal.
+pub ready : (axis : C.Coordinate) (g : F.Field) (xs : List Pair) → W.Valid axis g (blocks xs)
+ready axis g [] = tt
+ready axis g (p ∷ ps) =
+    let b = W.inner_pair p.0.0 p.0.1 p.1 in
+    (tt, ready axis (W.apply_block axis g b) ps)
+
+pub internal : (t : Inputs) (ks : List I.Key) (log : T.Journal (batch t ks))
+    (s : Float) → T.Run s (batch t ks) log
+    → (axis : C.Coordinate) (g : F.Field) (j : ℕ) →
+      let ps = batch t ks in
+      let xs = pairs t ks log in
+      let active = R.keys (T.expected ps) in
+      (ids xs ≡ active) × (energies xs ≡ E.terms (T.events ps log)) ×
+      (T.length (blocks xs) ≡ T.length active) ×
+      (W.run axis g (blocks xs) j ≡ F.fold (g j) (F.history j (writes axis xs)))
+internal t ks log s valid axis g j =
+    let ps = batch t ks in
+    let xs = pairs t ks log in
+    let raw = origin t ks log in
+    let derived = T.derive s ps log valid in
+    let active = raw.0 ∙ ap R.keys derived.0 in
+    let projected = issued axis xs in
+    let chain = W.sequential axis g (blocks xs) (ready axis g xs) in
+    let trace = chain ∙ ap (F.execute g) projected.1 in
+    (active, raw.1 ∙ sym derived.1, projected.0 ∙ ap T.length active,
+     ap (λ (field : F.Field). field j) trace ∙ F.project j g (writes axis xs))

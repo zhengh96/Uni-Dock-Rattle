@@ -1,0 +1,137 @@
+-- Partial derivative of the signed dihedral at the *stored* gains, axial
+-- projections and plane normals. The shared correction cancels in exact
+-- arithmetic. Do not assume that the four binary64 rows sum to zero.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use balanced, diff, product, same, unit
+from RattleFloats.Code use add, done, lit, mul, sub
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-≤
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub nonzero :
+    let d = fin false 1 (negsuc 52) in
+    val unit + val (balanced unit d) + val (diff d unit) + val unit ≡ bit 53
+unfolding computes tests val
+nonzero = ≤_antisymm _ _ tt tt
+
+abbrev setting : Setting
+setting = record { ranges = []; rules = []; rounds = 0; given = 6; small = 1 // (2 ^ 100) }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 64), limit (nat 64), limit (nat 16), limit (nat 16),
+          limit (nat 16), limit (nat 16) ]
+
+abbrev args : List Expr
+args = [ var 0, var 1, var 2, var 3, var 4, var 5 ]
+
+-- A,D at 6,7. The correction at 10 is shared by B (13) and C (14).
+abbrev code : List Step
+code = (mul 0 4 λ a. mul 1 5 λ d.
+        mul 2 a λ u. mul 3 d λ v. sub u v λ k.
+        add a k λ s. lit 0xbff0000000000000 λ m. mul m s λ _.
+        sub k d λ _. done) 6
+
+abbrev left : Expr
+left = var 0 ⊗ var 4
+
+abbrev right : Expr
+right = var 1 ⊗ var 5
+
+abbrev correction : Expr
+correction = (var 2 ⊗ left) ⊕ ⊖ (var 3 ⊗ right)
+
+abbrev claims : List Claim
+claims = [
+    record { computed = var 6; wanted = left; most = 1 // (2 ^ 42); powers = [] },
+    record { computed = var 7; wanted = right; most = 1 // (2 ^ 42); powers = [] },
+    record { computed = var 10; wanted = correction; most = 1 // (2 ^ 35); powers = [] },
+    record { computed = var 13; wanted = ⊖ (left ⊕ correction); most = 1 // (2 ^ 34); powers = [] },
+    record { computed = var 14; wanted = correction ⊕ ⊖ right; most = 1 // (2 ^ 34); powers = [] }
+]
+
+certificate : T (accepts setting atoms args code claims)
+unfolding tests
+certificate = tt
+
+abbrev pub Near : Float → Float → Float → Float → Float → ℚ → ℚ → ℚ → Type 0
+Near a b c d k x y z =
+    Within a x (bit 42) × Within d y (bit 42) × Within k z (bit 35) ×
+    Within b (neg (x + z)) (bit 34) × Within c (z - y) (bit 34)
+
+pub drift : (a b c d k : Float) (x y z : ℚ) → Near a b c d k x y z →
+    abs (val a + val b + val c + val d) ≤ bit 32
+drift a b c d k x y z h =
+    let facts = h.0.1 & h.1.1 & h.3.1 & h.4.1 &
+        sides (val a - x) & sides (val d - y) &
+        sides (val b - neg (x + z)) & sides (val c - (z - y)) in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                        (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub Axis : Float → Float → Float → Float → Float → Float →
+    Float → Float → Float → Float → Float → Type 0
+Axis p q u v l r a b c d k =
+    let x = val p * val l in let y = val q * val r in
+    Near a b c d k x y (val u * x - val v * y) ×
+    (abs (val a + val b + val c + val d) ≤ bit 32)
+
+axis : (p q u v l r a b c d k : Float) →
+    Bounded p (nat 64) → Bounded q (nat 64) → Bounded u (nat 16) → Bounded v (nat 16) →
+    Bounded l (nat 16) → Bounded r (nat 16) →
+    same a (product p l) → same d (product q r) →
+    same k (diff (product u a) (product v d)) → same b (balanced a k) → same c (diff k d) →
+    Axis p q u v l r a b c d k
+unfolding tests eval
+axis p q u v l r a b c d k P Q U V L R A D K B C =
+    let xs = [ p, q, u, v, l, r ] in
+    let (good, holds) = accurate setting atoms args code claims certificate []
+        [ val p, val q, val u, val v, val l, val r ] xs tt refl
+        (size (nat 64) (val p) (unfold computes in tt) P.1, (size (nat 64) (val q) (unfold computes in tt) Q.1,
+          (size (nat 16) (val u) (unfold computes in tt) U.1, (size (nat 16) (val v) (unfold computes in tt) V.1,
+          (size (nat 16) (val l) (unfold computes in tt) L.1, (size (nat 16) (val r) (unfold computes in tt) R.1, tt)))))) tt
+        ((P.0, refl), ((Q.0, refl), ((U.0, refl), ((V.0, refl), ((L.0, refl), ((R.0, refl), tt)))))) tt in
+    let first = same_finite a _ (good_at (run code xs) 6 good).0 A in
+    let last = same_finite d _ (good_at (run code xs) 7 good).0 D in
+    let delta = same_finite k (diff (product u a) (product v d))
+        (rw (first, last) (good_at (run code xs) 10 good).0) K in
+    let mb = same_finite b (balanced a k) (rw (delta, first, last) (good_at (run code xs) 13 good).0) B in
+    let mc = same_finite c (diff k d) (rw (delta, last, first) (good_at (run code xs) 14 good).0) C in
+    let x = val p * val l in let y = val q * val r in let z = val u * x - val v * y in
+    let h : Near a b c d k x y z = rw (mb, mc, delta, first, last)
+        ((good_at (run code xs) 6 good, holds.0),
+         (good_at (run code xs) 7 good, holds.1.0),
+         (good_at (run code xs) 10 good, holds.1.1.0),
+         (good_at (run code xs) 13 good, holds.1.1.1.0),
+         (good_at (run code xs) 14 good, holds.1.1.1.1.0)) in
+    (h, drift a b c d k x y z h)
+
+pub four_sites : (v2 a2 b2 uv wv ax ay az bx by bz : Float) (s : N.dihedral_jacobian_result) →
+    N.dihedral_jacobian v2 a2 b2 uv wv ax ay az bx by bz s →
+    Bounded s.1 (nat 64) → Bounded s.2 (nat 64) → Bounded s.3 (nat 16) → Bounded s.4 (nat 16) →
+    Bounded ax (nat 16) → Bounded ay (nat 16) → Bounded az (nat 16) →
+    Bounded bx (nat 16) → Bounded by (nat 16) → Bounded bz (nat 16) →
+    Axis s.1 s.2 s.3 s.4 ax bx s.5.0 s.8.0 s.9.0 s.6.0 s.7.0 ×
+    Axis s.1 s.2 s.3 s.4 ay by s.5.1 s.8.1 s.9.1 s.6.1 s.7.1 ×
+    Axis s.1 s.2 s.3 s.4 az bz s.5.2 s.8.2 s.9.2 s.6.2 s.7.2
+four_sites v2 a2 b2 uv wv ax ay az bx by bz s post P Q U V A B C X Y Z =
+    (axis s.1 s.2 s.3 s.4 ax bx s.5.0 s.8.0 s.9.0 s.6.0 s.7.0 P Q U V A X post.5 post.8 post.11 post.14 post.17,
+     axis s.1 s.2 s.3 s.4 ay by s.5.1 s.8.1 s.9.1 s.6.1 s.7.1 P Q U V B Y post.6 post.9 post.12 post.15 post.18,
+     axis s.1 s.2 s.3 s.4 az bz s.5.2 s.8.2 s.9.2 s.6.2 s.7.2 P Q U V C Z post.7 post.10 post.13 post.16 post.19)

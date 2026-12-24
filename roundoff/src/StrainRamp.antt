@@ -1,0 +1,173 @@
+-- Transfer the five native ramp clauses to the actual energy branch.
+-- Distances, widths and shares here refer to represented values.
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.StrainOverflow as G
+from Physics use diff, product, quotient, same, strain_energy, strain_half, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin, inf, le
+from RattleIntegers.Integer use negsuc, pos
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use InRange, div_val, le_iff, mul_val, sub_val
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_error, fl_mono, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra, ≤_trans
+from reals.Solver.Order use abs-≤, abs_of_nonneg, mul_cancel, ≤-abs, neg-≤-abs
+from std.Bool use Bool, cond, false, true
+from std.Logic use ◌↔◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- half is the stored half-period and t the tolerance.
+abbrev pub Domain : Float → Float → Float → N.strain_ramp_result → Type 0
+Domain half t s r =
+    Good half × Good t × Good s × Good r.1 × (𝟘 ≤ val s) ×
+    (𝟘 ≤ val t) × (val t ≤ val half) × (val half ≤ 7 // 4) ×
+    (𝟘 < val r.1) × (val r.1 < val r.0)
+
+pub width : (half t w : Float) → Good half → Good t → 𝟘 ≤ val t →
+    val t ≤ val half → val half ≤ 7 // 4 → same w (diff half t) →
+    IsFinite w × (val w ≤ val half)
+width half t w H T low high limit post =
+    let x = val half - val t in
+    let room : InRange binary64 x =
+        (lin high (reify atom) unfold follows in tt, lin (low & limit) (reify atom) unfold follows in tt) in
+    let op = sub_val binary64 half t H.0 T.0 room in
+    let word = same_finite w _ op.0 post in
+    let mono = fl_mono binary64 x (val half) (lin low (reify atom) unfold follows in tt) in
+    let path = fl-val binary64 half H.1 H.0 in
+    (rw word op.0, rw (word, op.1) (lin (mono & path) (reify atom) unfold follows in tt))
+
+off : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+off true bad = absurd (bad refl)
+off false _ = refl
+
+abbrev pub Open : Float → N.strain_ramp_result → Type 0
+Open s r =
+    IsFinite r.0 × ((G.select s r.4 ≡ true) ↔ (product s r.1 ≡ inf false)) ×
+    same r.2 (cond (G.select s r.4)
+        (product s (quotient r.1 r.0)) (quotient (product s r.1) r.0))
+
+pub selected : (d : Float) (negative : Bool) (half t s : Float) (planar : Bool)
+    (r : N.strain_ramp_result) → Domain half t s r →
+    N.strain_ramp d negative half t s planar r → Open s r
+selected d negative half t s planar r dom post =
+    let (H, T, S, P, nonneg, low, high, limit, start, stop) = dom in
+    let (finite, upper) = width half t r.0 H T low high limit post.0 in
+    let small : val r.1 ≤ 7 // 4 =
+        lin (total _ _ stop & upper & limit) (reify atom) unfold follows in tt in
+    let criterion = G.guard s r.1 r.4 S P nonneg start small post.4 in
+    let first = off (le r.1 zero) λ yes.
+        let order = (le_iff r.1 zero P.0 tt).0 (T_of_true _ yes) in
+        start (unfold val in order) in
+    let second = off (le r.0 r.1) λ yes.
+        stop ((le_iff r.0 r.1 finite P.0).0 (T_of_true _ yes)) in
+    let energy : same r.2 (strain_energy r.1 r.0 s r.4) = post.2 in
+    let path : strain_energy r.1 r.0 s r.4 ≡ cond (G.select s r.4)
+            (product s (quotient r.1 r.0)) (quotient (product s r.1) r.0) =
+        rw (first, second) refl in
+    (finite, criterion, rw (← path) energy)
+
+-- Real quotient of the two represented ramp lengths. Tiny widths are
+-- allowed. A half-subnormal rounding cost is retained for each operation.
+abbrev pub ratio : Float → Float → ℚ
+ratio h w = val h / val w
+
+abbrev pub allowance : Float → ℚ
+allowance s = val s * (bit 53 + bit 1075) + (bit 53 * val s + bit 1075)
+
+pub fraction : (h w : Float) → IsFinite h → IsFinite w → 𝟘 < val h → val h < val w →
+    let x = quotient h w in
+    IsFinite x × (𝟘 ≤ val x) × (val x ≤ 𝟙) ×
+    (abs (val x - ratio h w) ≤ bit 53 + bit 1075)
+fraction h w H W above below =
+    let q = ratio h w in
+    let d = val w in
+    let positive : 𝟘 < d = lin (above & below) (reify atom) unfold follows in tt in
+    let apart : ¬ (d ≡ 𝟘) = λ eq. positive (rw eq (unfold computes in tt)) in
+    let exact : q * d ≡ val h =
+        lin (multiple (val h) (mul-inv_of_pos d positive)) (reify atom) unfold follows in tt in
+    let low : 𝟘 ≤ q = mul_cancel ℚ_algebra _ _ d positive
+        (lin (exact & above) (reify atom) unfold follows in tt) in
+    let high : q ≤ 𝟙 = mul_cancel ℚ_algebra _ _ d positive
+        (lin (exact & below) (reify atom) unfold follows in tt) in
+    let size = abs_of_nonneg ℚ_algebra q low in
+    let room = in_range q (lin (size & high) (reify atom) unfold follows in tt) in
+    let op = div_val binary64 h w H W apart room in
+    let fixed : fl binary64 𝟙 ≡ 𝟙 = unfold tests val in fl-val binary64 unit tt tt in
+    let err = fl_error binary64 q & size & high & op.1 in
+    (op.0, rw op.1 (fl_nonneg binary64 q low),
+     rw (op.1, ← fixed) (fl_mono binary64 q 𝟙 high),
+     abs-≤ ℚ_algebra _ _ (lin err (reify atom) unfold follows in tt)
+                          (lin err (reify atom) unfold follows in tt))
+
+pub bounded : (s h w e : Float) → Good s → IsFinite h → IsFinite w →
+    𝟘 ≤ val s → 𝟘 < val h → val h < val w → same e (product s (quotient h w)) →
+    IsFinite e × (abs (val e - val s * ratio h w) ≤ allowance s)
+bounded s h w e S H W nonneg above below post =
+    let x = quotient h w in
+    let (finite, low, high, drift) = fraction h w H W above below in
+    let p = val s * val x in
+    let lower : 𝟘 ≤ p = lin (nonneg ✕ low) (reify atom) unfold follows in tt in
+    let upper : p ≤ val s = lin (nonneg ✕ high) (reify atom) unfold follows in tt in
+    let room : InRange binary64 p =
+        (lin lower (reify atom) unfold follows in tt,
+         lin (upper & (Good_in_range s S).1) (reify atom) unfold follows in tt) in
+    let op = mul_val binary64 s x S.0 finite room in
+    let word = same_finite e _ op.0 post in
+    let exact = ap val word ∙ op.1 in
+    let err = fl_error binary64 p & abs_of_nonneg ℚ_algebra p lower & upper & exact in
+    let delta = val x - ratio h w in
+    let budget = err & nonneg ✕ drift & nonneg ✕ ≤-abs ℚ_algebra delta &
+        nonneg ✕ neg-≤-abs ℚ_algebra delta in
+    (rw word op.0, abs-≤ ℚ_algebra _ _ (lin budget (reify atom) unfold follows in tt)
+                                         (lin budget (reify atom) unfold follows in tt))
+
+pub safe : (d : Float) (negative : Bool) (half t s : Float) (planar : Bool)
+    (r : N.strain_ramp_result) → Domain half t s r →
+    N.strain_ramp d negative half t s planar r → product s r.1 ≡ inf false →
+    IsFinite r.2 × (abs (val r.2 - val s * ratio r.1 r.0) ≤ allowance s)
+safe d negative half t s planar r dom post overflow =
+    let (finite, iff, energy) = selected d negative half t s planar r dom post in
+    let eq = iff.1 overflow in
+    let chosen : same r.2 (product s (quotient r.1 r.0)) =
+        let path : cond (G.select s r.4)
+                (product s (quotient r.1 r.0)) (quotient (product s r.1) r.0) ≡
+                product s (quotient r.1 r.0) = rw eq refl in
+        rw (← path) energy in
+    bounded s r.1 r.0 r.2 dom.2 dom.3.0 finite dom.4 dom.8 dom.9 chosen
+
+abbrev midpoint_height : Float
+midpoint_height = fin false 6004799503160661 (negsuc 51)
+
+-- A binary64 midpoint for kind 0, zero tolerance and stored pi/2.
+-- This inhabits the full antecedent, including the derivative clause.
+pub midpoint :
+    let h = midpoint_height in
+    let half = fin false 884279719003555 (negsuc 48) in
+    let s = fin false 3 (pos 1022) in
+    let r : N.strain_ramp_result =
+        (half, h, product s (quotient h half), quotient s half, strain_half s h) in
+    Domain half zero s r × N.strain_ramp h false half zero s true r ×
+    (product s h ≡ inf false) × (G.select s r.4 ≡ true) ×
+    IsFinite r.2 × (abs (val r.2 - val s * ratio h half) ≤ allowance s)
+unfolding val computes tests
+midpoint =
+    let h = midpoint_height in
+    let half = fin false 884279719003555 (negsuc 48) in
+    let s = fin false 3 (pos 1022) in
+    let r : N.strain_ramp_result =
+        (half, h, product s (quotient h half), quotient s half, strain_half s h) in
+    let dom : Domain half zero s r =
+        ((tt, tt), (tt, tt), (tt, tt), (tt, tt), tt, tt, tt, tt, λ bad. bad, λ bad. bad) in
+    let post : N.strain_ramp h false half zero s true r =
+        (refl, refl, refl, refl, refl) in
+    let (finite, err) = safe h false half zero s true r dom post refl in
+    (dom, post, refl, refl, finite, err)

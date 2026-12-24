@@ -1,0 +1,70 @@
+-- Rows hold the contact energies and final polar credit for each heavy
+-- atom in evaluation order. The outer fold only adds completed rows.
+from DockRoundoff.Cap use Within
+from DockRoundoff.Reduction use Terms, Valid, budget, initial_budget, sum, sum_error, target, uncertainty
+from Physics use accumulate, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌+◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev pub Rows : Type 0
+Rows = List Terms
+
+abbrev pub Certified : Rows → Type 0
+Certified [] = Unit
+Certified (row ∷ rows) = Valid row × (budget row ≤ nat 1048576) × Certified rows
+
+abbrev pub totals : Rows → Terms
+totals [] = []
+totals (terms ∷ rest) =
+    (sum zero terms, target 𝟘 terms, uncertainty 𝟘 terms) ∷ totals rest
+
+abbrev pub stream : Float → Rows → Float
+stream acc [] = acc
+stream acc (row ∷ rows) = stream (accumulate acc (sum zero row)) rows
+
+pub rows_valid : (rows : Rows) → Certified rows → Valid (totals rows)
+unfolding tests val computes
+rows_valid [] c = tt
+rows_valid (row ∷ rows) c =
+    let ok = sum_error zero 𝟘 𝟘 row ((tt, tt), tt) c.0 (initial_budget (budget row) c.1) in
+    (ok.0, rows_valid rows c.2)
+
+pub same_inter : (acc : Float) (rows : Rows) → stream acc rows ≡ sum acc (totals rows)
+same_inter acc [] = refl
+same_inter acc (row ∷ rows) = same_inter (accumulate acc (sum zero row)) rows
+
+pub nested_bound : (rows : Rows) → Certified rows → budget (totals rows) ≤ nat 1048576
+    → Within (stream zero rows) (target 𝟘 (totals rows)) (uncertainty 𝟘 (totals rows))
+unfolding tests val computes
+nested_bound rows c b =
+    let terms = totals rows in
+    let ok = sum_error zero 𝟘 𝟘 terms ((tt, tt), tt) (rows_valid rows c)
+        (initial_budget (budget terms) b) in
+    subst (λ x. Within x (target 𝟘 terms) (uncertainty 𝟘 terms))
+        (sym (same_inter zero rows)) ok.0
+
+abbrev pub score : Float → Float → Float → Float
+score intra inter wall = accumulate (accumulate intra inter) wall
+
+pub score_agrees : (intra wall : Float) (rows : Rows)
+    → score intra (stream zero rows) wall ≡
+      accumulate (accumulate intra (sum zero (totals rows))) wall
+score_agrees intra wall rows = ap (λ y. score intra y wall) (same_inter zero rows)
+
+abbrev pub remainder : Rows → Float → ℚ → ℚ → Terms
+remainder rows wall w e =
+    [ (stream zero rows, target 𝟘 (totals rows), uncertainty 𝟘 (totals rows)), (wall, w, e) ]
+
+pub pose_bound : (rows : Rows) (intra wall : Float) (a intra_error w e : ℚ)
+    → Certified rows → budget (totals rows) ≤ nat 1048576
+    → Within intra a intra_error → Within wall w e
+    → abs a + intra_error + budget (remainder rows wall w e) ≤ nat 1048576
+    → let tail = remainder rows wall w e in
+      Within (score intra (stream zero rows) wall) (target a tail) (uncertainty intra_error tail)
+pose_bound rows intra wall a intra_error w e valid b i h room =
+    (sum_error intra a intra_error (remainder rows wall w e) i
+        (nested_bound rows valid b, (h, tt)) room).0

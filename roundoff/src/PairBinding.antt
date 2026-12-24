@@ -1,0 +1,66 @@
+-- The public endpoint uses only the domain and the eleven pair_base clauses.
+-- Keep the real formulas explicit so changing an intermediate error lemma
+-- or its input convention does not silently change the promised result.
+from DockRoundoff.PairNative use Native, Result
+use DockRoundoff.PairResult as G
+use DockRoundoff.Repulsion as R
+from DockRoundoff.RepulsionPair use pair_with_repulsion
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use IsFinite, val
+from reals.Analysis.Exp use exp
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, min, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+
+abbrev pub Domain : Float → Float → Float → Float → Type 0
+Domain d a b w =
+    (Good d × Q.abs (val d) ≤ᵣ nat 6) × (Good a × Q.abs (val a) ≤ᵣ nat 1) ×
+    (Good b × Q.abs (val b) ≤ᵣ nat 1) × (Good w × Q.abs (val w) ≤ᵣ nat 1)
+
+pub contracts : (d a b w : Float) (result : Result)
+    → Native d a b w result
+    → G.Contract d a b result.0 × R.Contract d w result.0.6 result.0.7 result.1
+contracts d a b w result h =
+    ((h.0, h.1, h.2, h.3, h.4, h.5, h.6, h.7), (h.8, h.9, h.10))
+
+abbrev pub Guarantees : Float → Float → Float → Float → Result → Type 1
+Guarantees d a b w result =
+    let (g, r) = result in
+    let x = val d in
+    let y = val d -ᵣ (3 // 1) in
+    let p : ℝ = real a * exp (rat (Q.neg (4 // 1) *ᵣ x *ᵣ x)) in
+    let q : ℝ = real b * exp (rat (Q.neg (1 // 4) *ᵣ y *ᵣ y)) in
+    let u = p + q in
+    let v = rat (Q.neg (8 // 1) *ᵣ x) * p - rat ((1 // 2) *ᵣ y) * q in
+    let z = min (real d) 𝟘 in
+    let penalty = real w * z * z in
+    let radial = rat (nat 2) * real w * z in
+    (IsFinite g.0 × IsFinite g.1 × IsFinite g.2 × IsFinite g.3 ×
+     IsFinite g.4 × IsFinite g.5 × IsFinite g.6 × IsFinite g.7) ×
+    (IsFinite r.0 × IsFinite r.1 × IsFinite r.2) ×
+    (abs (real g.6 - u) ≤ rat (bit 39)) ×
+    (abs (real g.7 - v) ≤ rat (bit 35)) ×
+    (abs (real r.0 - penalty) ≤ rat (bit 42)) ×
+    (abs (real r.1 - (real g.6 + penalty)) ≤ rat (bit 41)) ×
+    (abs (real r.2 - (real g.7 + radial)) ≤ rat (bit 39)) ×
+    (abs (real r.1 - (u + penalty)) ≤ rat (bit 39) + rat (bit 41)) ×
+    (abs (real r.2 - (v + radial)) ≤ rat (bit 35) + rat (bit 39)) ×
+    DerivAt {1, 0} (λ t (_ : Unit). real w * min t 𝟘 * min t 𝟘) (real d) tt radial
+
+pub pair_base_error : (d a b w : Float) (result : Result)
+    → Domain d a b w → Native d a b w result
+    → Guarantees d a b w result
+pair_base_error d a b w result domain h =
+    let (D, A, B, W) = domain in
+    let (g, r) = result in
+    let (gaussian, overlap) = contracts d a b w result h in
+    let (finite, _, errors) = G.returned_error d a b g D A B gaussian in
+    let (_, _, exact, local, deriv, combined) =
+        pair_with_repulsion d a b w g r D A B W gaussian overlap in
+    (finite, (exact.0.0, exact.1.0, exact.2.0),
+     errors.0, errors.1, local.0, local.1, local.2, combined.0, combined.1, deriv)

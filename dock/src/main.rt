@@ -1,0 +1,16 @@
+#![dialect(Rust)]
+
+use std::io::{self, BufWriter, Read};
+
+fn main() -> u8 {
+    let mut data = String::new();
+    if io::stdin().read_to_string(&mut data).is_err() { return 1; }
+    let mut out = BufWriter::new(io::stdout().lock());
+    match physics::pipeline::run(&data, &mut out) {
+        Ok(()) => 0,
+        Err(reason) => {
+            eprintln!("{}", reason);
+            2
+        }
+    }
+}

@@ -1,0 +1,333 @@
+-- Compare the pocket roster to every nonzero receptor, in input order.
+from Prim.Native.Nat use ℕ, suc
+use DockRoundoff.CartesianGridBatch as B
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridRead as T
+from DockRoundoff.CartesianGridSafe use Origin
+use DockRoundoff.CartesianGridSource as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianPocketMask as P
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+from DockRoundoff.Distance use Coordinate, exact2
+use DockRoundoff.GradientNative as N
+from Physics use accumulate, diff, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin, le
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, add_good, sub_good
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use total, ℚ_algebra, ≤_antisymm, ≤_dec, ≤→leb
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A common reference point may move by drift. Reach is the extent of
+-- the represented pose about the moved point, not a mean-square radius.
+pub record Support : Type 0 where
+  pub target : ℚ
+  pub actual : ℚ
+  pub drift : ℚ
+  pub reach : ℚ
+  pub gap : ℚ
+
+abbrev pub Window : Float → Float → Support → Float → Type 0
+Window l h s x =
+    Coordinate l × Coordinate h × (val l < val h) × Good x × (𝟘 ≤ s.gap) ×
+    (val l - s.gap + s.reach + s.drift ≤ s.target) ×
+    (s.target + s.reach + s.drift ≤ val h + s.gap) ×
+    (abs (s.actual - s.target) ≤ s.drift) × (abs (val x - s.actual) ≤ s.reach)
+
+-- The exterior bands are open at both ends. Their outer endpoints can
+-- be precisely eight angstrom from a position at the permitted limit.
+abbrev pub Clear : Float → Float → ℚ → Float → Type 0
+Clear l h g y =
+    ((val y ≤ val l - nat 8 - g) ⊎ (val l - nat 8 ≤ val y)) ×
+    ((val y ≤ val h + nat 8) ⊎ (val h + nat 8 + g ≤ val y))
+
+pub automatic : (l h y : Float) → Clear l h 𝟘 y
+automatic l h y =
+    (elim (≤_dec (val y) (val l - nat 8)) [
+       inl a ↦ inl (lin a (reify atom) unfold follows in tt)
+     | inr b ↦ inr (total _ _ b) ],
+     elim (≤_dec (val y) (val h + nat 8)) [
+       inl a ↦ inl a
+     | inr b ↦ inr (lin (total _ _ b) (reify atom) unfold follows in tt) ])
+
+sides : (x : ℚ) → (x ≤ abs x) × (𝟘 - x ≤ abs x)
+sides x = (≤-abs ℚ_algebra x, lin (neg-≤-abs ℚ_algebra x) (reify atom) unfold follows in tt)
+
+pub extent : (l h : Float) (s : Support) (x : Float) → Window l h s x →
+    (val l - s.gap ≤ val x) × (val x ≤ val h + s.gap)
+extent l h s x w =
+    let bounds = w.5 & w.6 & w.7 & w.8 & sides (s.actual - s.target) & sides (val x - s.actual) in
+    (lin bounds (reify atom) unfold follows in tt, lin bounds (reify atom) unfold follows in tt)
+
+-- No assumption that l - 8 or h + 8 is representable. Rounding may move
+-- a plane inward, but cannot jump over a represented coordinate.
+pub rounded : (l h y : Float) → Coordinate l → Coordinate h → Good y →
+    (val l - nat 8 ≤ val y) → (val y ≤ val h + nat 8) →
+    Good (diff l P.eight) × Good (accumulate h P.eight) × P.Closed l h y
+rounded l h y L H Y left right =
+    let eight : val P.eight ≡ nat 8 = unfold val computes in refl in
+    let good : Good P.eight = unfold tests in (tt, tt) in
+    let a = val l - val P.eight in
+    let b = val h + val P.eight in
+    let lc = L.1 & sides (val l) & eight in
+    let hc = H.1 & sides (val h) & eight in
+    let lo = sub_good l P.eight L.0 good (abs-≤ ℚ_algebra a _
+              (lin lc (reify atom) unfold follows in tt)
+              (lin lc (reify atom) unfold follows in tt)) in
+    let hi = add_good h P.eight H.0 good (abs-≤ ℚ_algebra b _
+              (lin hc (reify atom) unfold follows in tt)
+              (lin hc (reify atom) unfold follows in tt)) in
+    let lower = fl_mono binary64 a (val y) (rw eight left) in
+    let upper = fl_mono binary64 (val y) b (rw eight right) in
+    (lo.0, hi.0,
+     (lin (lo.1 & lower & Held-val y Y) (reify atom) unfold follows in tt,
+      lin (hi.1 & upper & Held-val y Y) (reify atom) unfold follows in tt))
+
+abbrev in_plane : Float → Float → Float → Bool
+in_plane l h y = le (diff l P.eight) y && le y (accumulate h P.eight)
+
+pub axis : (l h : Float) (s : Support) (x y : Float) → Window l h s x → Good y →
+    Clear l h s.gap y → (val x - val y) * (val x - val y) < nat 64 → in_plane l h y ≡ true
+axis l h s x y w Y clear close =
+    let d = val x - val y in
+    let e = extent l h s x w in
+    let left : val l - nat 8 ≤ val y = elim clear.0 [
+         inl a ↦ absurd (close (lin (a & e.0 & square (d - nat 8)) (reify atom) unfold follows in tt))
+       | inr ok ↦ ok ] in
+    let right : val y ≤ val h + nat 8 = elim clear.1 [
+         inl ok ↦ ok
+       | inr a ↦ absurd (close (lin (a & e.1 & square (d + nat 8)) (reify atom) unfold follows in tt)) ] in
+    let bounds = rounded l h y w.0 w.1 Y left right in
+    (P.pocket_closed l h y (in_plane l h y) refl bounds.0.0 bounds.1.0 Y.0).1 bounds.2
+
+abbrev pub Pose : Type 0
+Pose = Support × Support × Support
+
+abbrev pub Fits : T.Pocket → Pose → Origin → Type 0
+Fits p s x =
+    Window p.low.0 p.high.0 s.0 x.0 × Window p.low.1 p.high.1 s.1 x.1 ×
+    Window p.low.2 p.high.2 s.2 x.2
+
+abbrev pub Site : T.Pocket → Pose → Origin → Type 0
+Site p s y =
+    Good y.0 × Good y.1 × Good y.2 ×
+    Clear p.low.0 p.high.0 s.0.gap y.0 × Clear p.low.1 p.high.1 s.1.gap y.1 ×
+    Clear p.low.2 p.high.2 s.2.gap y.2
+
+pub retained : (p : T.Pocket) (s : Pose) (x y : Origin) → Fits p s x → Site p s y →
+    exact2 x.0 x.1 x.2 y.0 y.1 y.2 < nat 64 → P.inside p y ≡ true
+retained p s x y fits valid contact =
+    let facts = contact & square (val x.0 - val y.0) &
+                square (val x.1 - val y.1) & square (val x.2 - val y.2) in
+    let a = axis p.low.0 p.high.0 s.0 x.0 y.0 fits.0 valid.0 valid.3
+            (lin facts (reify atom) unfold follows in tt) in
+    let b = axis p.low.1 p.high.1 s.1 x.1 y.1 fits.1 valid.1 valid.4
+            (lin facts (reify atom) unfold follows in tt) in
+    let c = axis p.low.2 p.high.2 s.2 x.2 y.2 fits.2 valid.2 valid.5
+            (lin facts (reify atom) unfold follows in tt) in
+    rw (a, b, c) refl
+
+-- The full reference has no pocket, answers, grid or roster argument.
+abbrev pub heavy : List U.Input → List Bool
+heavy [] = []
+heavy (a ∷ xs) = not (eqb a.0 0) ∷ heavy xs
+
+abbrev pub Screen : T.Pocket → Pose → List U.Input → Type 0
+Screen p s [] = Unit
+Screen p s (a ∷ xs) = (not (eqb a.0 0) ≡ true → Site p s a.1) × Screen p s xs
+
+abbrev select : R.Model → ℕ → ℕ → List Bool → List I.Key
+select m i j bs = I.selected (R.narrow m) (I.row i (I.indices j bs))
+
+abbrev pub full : R.Model → ℕ → List U.Input → List I.Key
+full m i xs = select m i 0 (heavy xs)
+
+omit : (b : Bool) (k : I.Key) (ks : List I.Key) → ¬ (b ≡ true) → ks ≡ I.put b k ks
+omit false k ks miss = refl
+omit true k ks miss = absurd (miss refl)
+
+prefix : (m : R.Model) (i j : ℕ) (active pass : Bool) (u v : List Bool) →
+    select m i (suc j) u ≡ select m i (suc j) v →
+    (active ≡ true → R.narrow m (i, j) ≡ true → pass ≡ true) →
+    select m i j ((active && pass) ∷ u) ≡ select m i j (active ∷ v)
+prefix m i j false pass u v tail ok = tail
+prefix m i j true true u v tail ok = ap (I.put (R.narrow m (i, j)) (i, j)) tail
+prefix m i j true false u v tail ok =
+    tail ∙ omit (R.narrow m (i, j)) (i, j) (select m i (suc j) v)
+        (λ hit. false≢true (ok refl hit))
+
+pub uncropped : (m : R.Model) (p : T.Pocket) (s : Pose) (xs : List U.Input) (i j : ℕ)
+    → Fits p s (T.xyz (m.ligand i)) → U.Aligned m j xs → Screen p s xs →
+    select m i j (U.flags p xs) ≡ select m i j (heavy xs)
+uncropped m p s [] i j fit aligned checked = refl
+uncropped m p s (a ∷ xs) i j fit aligned checked =
+    let x = T.xyz (m.ligand i) in
+    let v = T.xyz (m.receptor j) in
+    let q = R.separation m (i, j) in
+    let near : R.narrow m (i, j) ≡ true → q < nat 64 =
+        λ hit far. false≢true (sym (ap not (true_of_T _ (≤→leb _ _ far))) ∙ hit) in
+    let rest = uncropped m p s xs i (suc j) fit aligned.1 checked.1 in
+    prefix m i j (not (eqb a.0 0)) (P.inside p a.1) (U.flags p xs) (heavy xs) rest
+      (λ live hit.
+          let good : Site p s v = subst (Site p s) (sym aligned.0) (checked.0 live) in
+          sym (ap (P.inside p) aligned.0) ∙ retained p s x v fit good (near hit))
+
+-- The row may come from a successful grid or a fallback. Run is for
+-- the actual row and can start at an arbitrary incoming energy.
+pub observed : (m : R.Model) (p : T.Pocket) (s : Pose) (xs : List U.Input)
+    (a : ℕ → P.Answers) (r : S.Calls) (i : ℕ) →
+    Fits p s (T.xyz (m.ligand i)) → Screen p s xs
+    → U.Aligned m 0 xs → P.Calls m p 0 (U.kinds xs) a →
+    let ids = M.heavy (P.returned 0 (U.kinds xs) a) in
+    let n = U.count xs in
+    S.Checked m p n r ids i →
+    let row = H.result (S.actual p n r) ids i in
+    I.Distinct row.0 × U.Safe p xs row.0 ×
+    B.Observed (R.batch m R.scan (I.row i row.0)) (full m i xs)
+observed m p s xs a r i fit checked aligned calls readings =
+    let row = U.contact_row m p xs a r i aligned calls readings in
+    let all = uncropped m p s xs i 0 fit aligned checked in
+    (row.2, row.3, λ start log run. row.4 start log run ∙ all)
+
+-- Exact contacts at both rounded, inward-facing ties. An open plane
+-- would lose either site. A rounded separation of 8 is not decisive.
+abbrev minus : Float
+minus = fin true 1 (negsuc 50)
+
+abbrev plus : Float
+plus = fin false 1 (negsuc 50)
+
+abbrev eight : Float
+eight = P.eight
+
+abbrev bottom : Float
+bottom = fin true 1 (pos 3)
+
+pub inward :
+    (diff minus eight ≡ bottom) × (accumulate plus eight ≡ eight) ×
+    N.pocket_axis minus plus eight true × N.pocket_axis minus plus bottom true ×
+    (exact2 plus zero zero eight zero zero < nat 64) ×
+    (exact2 minus zero zero bottom zero zero < nat 64)
+unfolding val computes tests
+inward = (refl, refl, refl, refl, λ h. h, λ h. h)
+
+abbrev low : Float
+low = fin true 1 (pos 0)
+
+abbrev high : Float
+high = unit
+
+abbrev lost : Float
+lost = fin false 19 (negsuc 0)
+
+abbrev two : Float
+two = fin false 1 (pos 1)
+
+abbrev nine : Float
+nine = fin false 9 (pos 0)
+
+abbrev ten : Float
+ten = fin false 5 (pos 1)
+
+-- Even a center margin of one is insufficient for extent two.
+pub escape :
+    (val two + val (fin true 1 (pos 1)) ≡ 𝟘) ×
+    (exact2 two zero zero lost zero zero < nat 64) ×
+    N.pocket_axis low high lost false × (¬ Clear low high (nat 1) lost)
+unfolding val computes tests
+escape = (≤_antisymm _ _ tt tt, λ h. h, refl, λ miss. elim miss.1 [ inl x ↦ x | inr x ↦ x ])
+
+abbrev box : T.Pocket
+box = record { low = (low, low, low); high = (high, high, high) }
+
+abbrev wide : Support
+wide = record { target = 𝟘; actual = 1 // 4; drift = 1 // 4; reach = 7 // 4; gap = nat 1 }
+
+abbrev tight : Support
+tight = record { target = 𝟘; actual = 𝟘; drift = 𝟘; reach = 𝟘; gap = 𝟘 }
+
+abbrev shape : Pose
+shape = (wide, tight, tight)
+
+abbrev atom_at : Float → R.Site
+atom_at x = record { x = x; y = zero; z = zero; radius = unit; charge = zero; charged = false }
+
+abbrev example : R.Model
+example = record { ligand = λ _. atom_at two;
+    receptor = λ j. atom_at (cond (eqb j 2) ten nine);
+    gauss1 = zero; gauss2 = zero; repulsion = zero; hydrophobic = zero;
+    hbond = zero; elec = zero; scale = unit;
+    flags = λ _. (false, false, false); direction = λ _. unit }
+
+abbrev inputs : List U.Input
+inputs = [ (2, (nine, zero, zero)), (0, (nine, zero, zero)),
+           (5, (ten, zero, zero)), (4, (nine, zero, zero)) ]
+
+abbrev answers : ℕ → P.Answers
+answers j = (not (eqb j 2), true, true)
+
+pub feasible : Fits box shape (T.xyz (example.ligand 0)) × Screen box shape inputs ×
+    U.Aligned example 0 inputs × P.Calls example box 0 (U.kinds inputs) answers
+unfolding val computes tests
+feasible =
+    let l : Coordinate low = ((tt, tt), tt) in
+    let h : Coordinate high = ((tt, tt), tt) in
+    let x : Window low high wide two = (l, h, λ u. u, (tt, tt), tt, tt, tt, tt, tt) in
+    let z : Window low high tight zero = (l, h, λ u. u, (tt, tt), tt, tt, tt, tt, tt) in
+    let c = automatic low high zero in
+    let same : Site box shape (nine, zero, zero) =
+        ((tt, tt), (tt, tt), (tt, tt), (inr tt, inl tt), c, c) in
+    let tie : Site box shape (ten, zero, zero) =
+        ((tt, tt), (tt, tt), (tt, tt), (inr tt, inr tt), c, c) in
+    let pass : P.Axes box (nine, zero, zero) (true, true, true) =
+        (refl, λ _. (refl, λ _. refl)) in
+    let cut : P.Axes box (ten, zero, zero) (false, true, true) =
+        (refl, λ bad. absurd (false≢true bad)) in
+    ((x, z, z), ((λ _. same), ((λ _. same), ((λ _. tie), ((λ _. same), tt)))),
+     (refl, (refl, (refl, (refl, tt)))),
+     ((λ _. pass), ((λ _. pass), ((λ _. cut), ((λ _. pass), tt)))))
+
+-- The query is outside the pocket. The omitted ten is exactly 8 away.
+-- Two different indices at nine survive the mask and retain their order.
+pub nonempty :
+    let js = M.heavy (P.returned 0 (U.kinds inputs) answers) in
+    (js ≡ [ 0, 3 ]) × (I.indices 0 (heavy inputs) ≡ [ 0, 2, 3 ]) ×
+    (I.selected (R.narrow example) (I.row 0 js) ≡ full example 0 inputs) ×
+    (full example 0 inputs ≡ [ (0, 0), (0, 3) ])
+unfolding val computes tests
+nonempty =
+    let path = U.exact_roster example box inputs answers feasible.2 feasible.3 in
+    let ordered = uncropped example box shape inputs 0 0 feasible.0 feasible.2 feasible.1 in
+    (refl, refl, ap (λ js. I.selected (R.narrow example) (I.row 0 js)) path ∙ ordered, refl)
+
+-- A failed projection in the old proof is inconclusive. Refute the
+-- altered proposition itself on a singleton nonzero receptor at 9.5.
+abbrev missed : R.Model
+missed = record { ligand = λ _. atom_at two; receptor = λ _. atom_at lost;
+    gauss1 = zero; gauss2 = zero; repulsion = zero; hydrophobic = zero;
+    hbond = zero; elec = zero; scale = unit;
+    flags = λ _. (false, false, false); direction = λ _. unit }
+
+present : List I.Key → Bool
+present [] = false
+present (k ∷ ks) = true
+
+pub empty_screen_refuted : ¬ ((m : R.Model) (p : T.Pocket) (s : Pose) (xs : List U.Input)
+    (i j : ℕ) → Fits p s (T.xyz (m.ligand i)) → U.Aligned m j xs → Screen p s [] →
+    select m i j (U.flags p xs) ≡ select m i j (heavy xs))
+unfolding val computes tests present
+empty_screen_refuted bad =
+    let xs : List U.Input = [ (2, (lost, zero, zero)) ] in
+    false≢true (ap present (bad missed box shape xs 0 0 feasible.0 (refl, tt) tt))

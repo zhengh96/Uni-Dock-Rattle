@@ -1,0 +1,137 @@
+-- Descent decisions and one entry of the inverse-Hessian update.
+from DockRoundoff.Cap use Within, limit, size
+from Physics use accept, entry, threshold
+from RattleFloats.Code use add, done, lit, mul, sub
+from RattleFloats.Ieee use Float, le, lt
+from RattleFloats.Proofs.Bounds use val_mono, val_strict
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use total, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use and-eq-true_iff, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub Energy : Float → Type 0
+Energy e = Good e × abs (val e) ≤ nat 1048576
+
+abbrev pub Prediction : Float → Type 0
+Prediction p = Good p × abs (val p) ≤ nat 1073741824
+
+abbrev slope_settings : Setting
+slope_settings = record { ranges = []; rules = []; rounds = 0; given = 2; small = 1 // 1099511627776 }
+
+abbrev slope_bounds : List Atom
+slope_bounds = [ limit (nat 1048576), limit (nat 1073741824) ]
+
+abbrev slope_steps : List Step
+slope_steps = (lit 0x3f1a36e2eb1c432d λ c. mul c 1 λ w. add 0 w λ _. done) 2
+
+abbrev slope_goals : List Claim
+slope_goals = [ record { computed = var 4; wanted = var 0 ⊕ P.lit 1 10000 ⊗ var 1;
+                         most = 1 // 2147483648; powers = [] } ]
+
+threshold_checked : T (accepts slope_settings slope_bounds [ var 0, var 1 ] slope_steps slope_goals)
+unfolding tests
+threshold_checked = tt
+
+pub threshold_error : (e p : Float) → Energy e → Prediction p
+    → Within (threshold e p) (val e + (1 // 10000) * val p) (1 // 2147483648)
+unfolding tests eval
+threshold_error e p E P =
+    let xs = [ e, p ] in
+    let (good, holds) = accurate slope_settings slope_bounds [ var 0, var 1 ] slope_steps slope_goals
+        threshold_checked [] [ val e, val p ] xs tt refl
+        (size _ (val e) (unfold computes in tt) E.1, (size _ (val p) (unfold computes in tt) P.1, tt))
+        tt ((E.0, refl), ((P.0, refl), tt)) tt in
+    (good_at (run slope_steps xs) 4 good, holds.0)
+
+pub strict : (e n p : Float) → Good e → Good n → accept e n p ≡ true → val n < val e
+strict e n p E N accepted =
+    val_strict n e N.0 E.0 ((and-eq-true_iff (lt n e) (le n (threshold e p))).0 accepted).0
+
+pub sufficient : (e n p : Float) → Energy e → Good n → Prediction p → accept e n p ≡ true
+    → val n ≤ val (threshold e p) ×
+      abs (val (threshold e p) - (val e + (1 // 10000) * val p)) ≤ (1 // 2147483648) * 𝟙
+sufficient e n p E N P accepted =
+    let (finite, bound) = threshold_error e p E P in
+    (val_mono n (threshold e p) N.0 finite.0
+      ((and-eq-true_iff (lt n e) (le n (threshold e p))).0 accepted).1, bound)
+
+-- Only accepted steps enter this trace. Rejected probes do not replace e.
+abbrev pub Trace : Type 0
+Trace = List (Float × Float)
+
+abbrev pub Valid : Float → Trace → Type 0
+Valid e [] = Good e
+Valid e (a ∷ rest) = Good e × (accept e a.0 a.1 ≡ true) × Valid a.0 rest
+
+abbrev pub last : Float → Trace → Float
+last e [] = e
+last e (a ∷ rest) = last a.0 rest
+
+first : (e : Float) (t : Trace) → Valid e t → Good e
+first e [] h = h
+first e (a ∷ rest) h = h.0
+
+pub descending : (e : Float) (t : Trace) → Valid e t → val (last e t) ≤ val e
+descending e [] h = ≤_refl ℚ_algebra (val e)
+descending e (a ∷ rest) h =
+    ≤_trans _ (val a.0) (val e) (descending a.0 rest h.2)
+      (total (val e) (val a.0) (strict e a.0 a.1 h.0 (first a.0 rest h.2) h.1))
+
+abbrev block : Setting
+block = record { ranges = []; rules = []; rounds = 0; given = 7; small = 1 // 1099511627776 }
+
+abbrev hessian_bounds : List Atom
+hessian_bounds = [ limit (nat 4096), limit (nat 4096), limit (nat 4096), limit (nat 16),
+                   limit (nat 16), limit (nat 4096), limit (nat 4096) ]
+
+abbrev arguments : List Expr
+arguments = [ var 0, var 1, var 2, var 3, var 4, var 5, var 6 ]
+
+abbrev update : List Step
+update = (mul 1 3 λ c. mul c 4 λ d. add 0 d λ x. mul 3 6 λ v. mul 4 5 λ w. add v w λ y.
+          mul 2 y λ z. sub x z λ _. done) 7
+
+abbrev wanted : Expr
+wanted = var 0 ⊕ var 1 ⊗ var 3 ⊗ var 4 ⊕ ⊖ (var 2 ⊗ (var 3 ⊗ var 6 ⊕ var 4 ⊗ var 5))
+
+abbrev claims : List Claim
+claims = [ record { computed = var 14; wanted = wanted; most = 1 // 524288; powers = [] } ]
+
+update_checked : T (accepts block hessian_bounds arguments update claims)
+unfolding tests
+update_checked = tt
+
+abbrev pub Bounded : Float → ℚ → Type 0
+Bounded h m = Good h × abs (val h) ≤ m
+
+pub entry_error : (h f r s t a b : Float)
+    → Bounded h (nat 4096) → Bounded f (nat 4096) → Bounded r (nat 4096)
+    → Bounded s (nat 16) → Bounded t (nat 16) → Bounded a (nat 4096) → Bounded b (nat 4096)
+    → Within (entry h f r s t a b)
+        (val h + val f * val s * val t - val r * (val s * val b + val t * val a)) (1 // 524288)
+unfolding tests eval
+entry_error h f r s t a b H F R S T A B =
+    let xs = [ h, f, r, s, t, a, b ] in
+    let (good, holds) = accurate block hessian_bounds arguments update claims update_checked []
+      [ val h, val f, val r, val s, val t, val a, val b ] xs tt refl
+      (size _ (val h) (unfold computes in tt) H.1,
+       (size _ (val f) (unfold computes in tt) F.1,
+       (size _ (val r) (unfold computes in tt) R.1,
+       (size _ (val s) (unfold computes in tt) S.1,
+       (size _ (val t) (unfold computes in tt) T.1,
+       (size _ (val a) (unfold computes in tt) A.1,
+       (size _ (val b) (unfold computes in tt) B.1, tt))))))) tt
+      ((H.0, refl), ((F.0, refl), ((R.0, refl), ((S.0, refl), ((T.0, refl),
+      ((A.0, refl), ((B.0, refl), tt))))))) tt in
+    (good_at (run update xs) 14 good, holds.0)

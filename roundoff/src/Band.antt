@@ -1,0 +1,56 @@
+-- A band in squared Å, wide enough for both signs of binary64 error.
+from DockRoundoff.Envelope use Envelope
+from Physics use definite, excluded, lower, upper
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use val_strict
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use computes, nat, ℚ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub Decisions : ℚ → ℚ → Type 0
+Decisions q s = (s < nat 64 - bit 40 → q < nat 64)
+    × (nat 64 + bit 40 ≤ s → nat 64 ≤ q)
+    × (q < nat 64 → s ≤ nat 65)
+
+pub separate : (q s : ℚ) → Envelope q s (bit 49) (bit 95) → Decisions q s
+separate q s h =
+    (λ p. lin (h & p) (reify atom) unfold follows in tt,
+     λ p. lin (h & p) (reify atom) unfold follows in tt,
+     λ p. lin (h & p) (reify atom) unfold follows in tt)
+
+lower_exact : val lower ≡ nat 64 - bit 40
+unfolding val computes
+lower_exact = ≤_antisymm _ _ tt tt
+
+upper_exact : val upper ≡ nat 64 + bit 40
+unfolding val computes
+upper_exact = ≤_antisymm _ _ tt tt
+
+abbrev pub choose : Bool → Bool → Type 0 → Type 0
+choose true _ fallback = Unit
+choose false true fallback = ⊥
+choose false false fallback = fallback
+
+pub resolve : (inner outer : Bool) (fallback near : Type 0)
+    → (inner ≡ true → near) → (outer ≡ true → ¬ near)
+    → (fallback → near) → (near → fallback)
+    → (choose inner outer fallback → near) × (near → choose inner outer fallback)
+resolve true _ f n a b x y = (λ _. a refl, λ _. tt)
+resolve false true f n a b x y = (λ z. absurd z, b refl)
+resolve false false f n a b x y = (x, y)
+
+pub filter_sound : (s : Float) (q : ℚ) (fallback : Type 0)
+    → IsFinite s → Decisions q (val s) → (fallback → q < nat 64) → (q < nat 64 → fallback)
+    → let hit = choose (definite s) (excluded s) fallback in
+      (hit → q < nat 64) × (q < nat 64 → hit)
+filter_sound s q fallback finite d forward back =
+    let inside : definite s ≡ true → q < nat 64 = λ h.
+        d.0 (rw (← lower_exact) (val_strict s lower finite tt h)) in
+    let outside : excluded s ≡ true → ¬ (q < nat 64) = λ h small.
+        let gt = val_strict upper s tt finite h in
+        small (d.1 (rw (← upper_exact) (lin gt (reify atom) unfold follows in tt))) in
+    resolve (definite s) (excluded s) fallback _ inside outside forward back

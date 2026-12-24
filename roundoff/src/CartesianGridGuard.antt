@@ -1,0 +1,159 @@
+-- A successful tick limits a local offset even when neither endpoint
+-- lies in the absolute box used by the Cartesian distance proof.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianGridCast as K
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Sphere use rounding
+from Physics use diff, permitted, scaled, shifted, zero
+from RattleFloats.Ieee use Float, binary64, fin, inf, le, mul, nan
+from RattleFloats.Proofs.Bounds use finite_between, val_mono
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.FloatOps use add_made, mul_made, sub_made
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_of_result
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_of_nonneg
+from std.Bool use and-eq-true_iff, false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev million : Float
+million = fin false 15625 (pos 6)
+
+abbrev half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev maximum : Float
+maximum = fin false 4294967295 (pos 0)
+
+abbrev Range : ℚ → Type 0
+Range u = (𝟘 ≤ u) × (u ≤ nat 4294967295)
+
+pub guarded : (u : Float) → permitted u ≡ true → IsFinite u × Range (val u)
+guarded u pass =
+    let h = (and-eq-true_iff (le zero u) (le u maximum)).0 pass in
+    let ok = finite_between zero maximum u tt tt h.0 h.1 in
+    (ok, (unfold val in val_mono zero u tt ok h.0, unfold val in val_mono u maximum ok tt h.1))
+
+finite_offset : (d : Float) → IsFinite (mul binary64 d million) → IsFinite d
+finite_offset (fin _ _ _) h = tt
+finite_offset (inf s) never = absurd never
+finite_offset (nan _ _ _) never = absurd never
+
+-- Use the rounding bound in terms of the result, including gradual
+-- underflow. The guard bounds the product before the addition of 1/2.
+pub backwards : (d u : ℚ) → Range u → u ≡ fl binary64 (d * nat 1000000)
+    → (abs d ≤ nat 4295) × (u ≤ d * nat 1000000 + bit 21)
+      × (d * nat 1000000 ≤ u + bit 21)
+backwards d u range eq =
+    let p = d * nat 1000000 in
+    let bound = abs_of_nonneg ℚ_algebra u range.0 in
+    let err = fl_error_of_result binary64 p & eq & ap abs eq & bound & range in
+    let lo : u ≤ p + bit 21 = lin err (reify atom) unfold follows in tt in
+    let hi : p ≤ u + bit 21 = lin err (reify atom) unfold follows in tt in
+    (abs-≤ ℚ_algebra d (nat 4295)
+        (lin (range & lo & hi) (reify atom) unfold follows in tt)
+        (lin (range & lo & hi) (reify atom) unfold follows in tt), lo, hi)
+
+abbrev Shift : ℚ → ℚ → Type 0
+Shift u z =
+    (𝟘 ≤ z) × (z < nat 4294967296) ×
+    (z ≤ u + 1 // 2 + bit 21) × (u + 1 // 2 ≤ z + bit 21)
+
+pub shift : (a o : Float) → IsFinite (scaled a o) → Range (val (scaled a o))
+    → IsFinite (shifted a o) × Shift (val (scaled a o)) (val (shifted a o))
+shift a o finite range =
+    let u = scaled a o in
+    let h = val u + 1 // 2 in
+    let sign : 𝟘 ≤ h = lin range (reify atom) unfold follows in tt in
+    let size = abs_of_nonneg ℚ_algebra h sign in
+    let room = in_range h (lin (range & size) (reify atom) unfold follows in tt) in
+    let add = rounding (shifted a o) h (unfold val in add_made binary64 u half finite tt) (inl room) in
+    let facts = fl_error binary64 h & range & size & add.1 in
+    (add.0, (lin facts (reify atom) unfold follows in tt,
+             lin facts (reify atom) unfold follows in tt,
+             lin facts (reify atom) unfold follows in tt,
+             lin facts (reify atom) unfold follows in tt))
+
+abbrev pub ideal : Float → Float → ℚ
+ideal a o = (val a - val o) * nat 1000000
+
+-- Two unequal endpoints may be arbitrarily far from zero. Only the
+-- rounded difference, scaled result and shifted result need local bounds.
+pub conversion : (a o : Float) → IsFinite a → IsFinite o → permitted (scaled a o) ≡ true →
+    let z = shifted a o in
+    IsFinite (diff a o) × IsFinite (scaled a o) × IsFinite z ×
+    (𝟘 ≤ val z) × (val z < nat 4294967296) ×
+    (val z ≤ ideal a o + 1 // 2 + bit 19) × (ideal a o + 1 // 2 ≤ val z + bit 19)
+conversion a o A O pass =
+    let d = diff a o in
+    let u = scaled a o in
+    let raw = val a - val o in
+    let U = guarded u pass in
+    let D = finite_offset d U.0 in
+    let delta = (rounding d raw (sub_made binary64 a o A O) (inr D)).1 in
+    let factor = (rounding u (val d * nat 1000000)
+        (unfold val in mul_made binary64 d million D tt) (inr U.0)).1 in
+    let cap = backwards (val d) (val u) U.1 factor in
+    let err = fl_error_of_result binary64 raw & delta & ap abs delta & cap.0 in
+    let low : val d ≤ raw + bit 40 = lin err (reify atom) unfold follows in tt in
+    let high : raw ≤ val d + bit 40 = lin err (reify atom) unfold follows in tt in
+    let z = shift a o U.0 U.1 in
+    let facts = low & high & cap.1 & cap.2 & z.1.2 & z.1.3 in
+    (D, U.0, z.0, z.1.0, z.1.1,
+     lin facts (reify atom) unfold follows in tt, lin facts (reify atom) unfold follows in tt)
+
+-- The same two inequalities as Distance.quantization_error. The new
+-- hypotheses are finiteness and the scale check, not a bound on a or o.
+pub quantization_error : (a o : Float) (t : ℚ) → IsFinite a → IsFinite o →
+    permitted (scaled a o) ≡ true → t ≤ val (shifted a o) → val (shifted a o) ≤ t + 𝟙 →
+    (t ≤ ideal a o + 501 // 1000) × (ideal a o ≤ t + 501 // 1000)
+quantization_error a o t A O pass lo hi =
+    let h = conversion a o A O pass in
+    (lin (h.5 & lo) (reify atom) unfold follows in tt,
+     lin (h.6 & hi) (reify atom) unfold follows in tt)
+
+abbrev pub Accurate : Float → Float → ℕ → Type 0
+Accurate a o x = (nat x ≤ ideal a o + 501 // 1000) × (ideal a o ≤ nat x + 501 // 1000)
+
+-- The guard is on the returned scale. Infer its finiteness before using
+-- symmetry of same to recover the exact scaled word, even at negative zero.
+pub from_source : (a o : Float) (s : N.shifted_tick_result) (i : N.grid_index_result) →
+    IsFinite a → IsFinite o → N.shifted_tick a o s → N.grid_index s.0 s.1 i → i.0 ≡ true →
+    (s.0 ≡ scaled a o) × (s.1 ≡ shifted a o) × (i.1 ≡ K.cast (shifted a o)) ×
+    V.Truncated (shifted a o) i.1 × Accurate a o i.1
+from_source a o s i A O scale index pass =
+    let gate = sym index.0 ∙ pass in
+    let U = sym (same_finite (scaled a o) s.0 (guarded s.0 gate).0 (sym scale.0)) in
+    let ok = sym (ap permitted U) ∙ gate in
+    let h = conversion a o A O ok in
+    let Z = same_finite s.1 (shifted a o) h.2 scale.1 in
+    let X = index.1 ∙ ap K.cast Z in
+    let trunc = subst (V.Truncated (shifted a o)) (sym X)
+        (K.truncates (shifted a o) h.2 h.3 h.4) in
+    (U, Z, X, trunc, quantization_error a o (nat i.1) A O ok trunc.0
+        (lin trunc.1 (reify atom) unfold follows in tt))
+
+-- 5e-7 as stored in binary64. The product rounds to exactly 1/2,
+-- although the ideal tick is below 1/2. An error budget of 1/2 fails.
+pub rounded_half :
+    let a = fin false 4722366482869645 (negsuc 72) in
+    (permitted (scaled a zero) ≡ true) × (K.cast (shifted a zero) ≡ 1) ×
+    (ideal a zero + 1 // 2 < nat (K.cast (shifted a zero)))
+unfolding val computes
+rounded_half = (refl, refl, λ bad. bad)
+
+-- Translate both endpoints by 2^60 Å. Their 256 Å difference survives.
+pub translated :
+    let a = fin false 4503599627370497 (pos 8) in
+    let o = fin false 1 (pos 60) in
+    (nat 16384 < val o) × (permitted (scaled a o) ≡ true) ×
+    (K.cast (shifted a o) ≡ 256000000)
+unfolding val computes
+translated = ((λ bad. bad), refl, refl)

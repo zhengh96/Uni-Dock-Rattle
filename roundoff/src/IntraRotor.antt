@@ -1,0 +1,292 @@
+-- Project each torsion to (atoms[1], atoms[2], mobile). The specification
+-- quantifies over original positions, not over a computed state table.
+from Prim.Native.Nat use ℕ, ◌<◌
+use DockRoundoff.CartesianIndices as I
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, cond, false, false≢true, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌≢◌, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Rotor : Type 0
+Rotor = ℕ × ℕ × List ℕ
+
+abbrev pub Away : Rotor → ℕ → Type 0
+Away r i = (i ≢ r.0) × (i ≢ r.1)
+
+abbrev pub Splits : Rotor → ℕ → ℕ → Type 0
+Splits r i j = Away r i × Away r j ×
+    ((I.Has i r.2 × (¬ I.Has j r.2)) ⊎ ((¬ I.Has i r.2) × I.Has j r.2))
+
+abbrev pub Exists : List Rotor → ℕ → ℕ → Type 0
+Exists rs i j = (r : Rotor) × I.Has r rs × Splits r i j
+
+-- A fresh zero array for every rotor. In this pass the only write is 1.
+abbrev Flags : Type 0
+Flags = ℕ → Bool
+
+abbrev empty : Flags
+empty i = false
+
+abbrev put : Flags → ℕ → Flags
+put s k i = cond (eqb i k) true (s i)
+
+abbrev fill : List ℕ → Flags → Flags
+fill [] s = s
+fill (k ∷ ks) s = fill ks (put s k)
+
+hit : (s : Flags) (k i : ℕ) → (put s k i ≡ true) ↔ ((i ≡ k) ⊎ (s i ≡ true))
+hit s k i = go (eqb i k) refl
+  where
+    go : (b : Bool) → eqb i k ≡ b →
+        (cond b true (s i) ≡ true) ↔ ((i ≡ k) ⊎ (s i ≡ true))
+    go true h = (λ _. inl ((eqb-eq-true_iff i k).0 h), λ _. refl)
+    go false h =
+        (inr, ⊎_elim (λ bad. absurd ((eqb-eq-false_iff i k).0 h bad)) (λ good. good))
+
+contents : (ks : List ℕ) (s : Flags) (i : ℕ) →
+    (fill ks s i ≡ true) ↔ (I.Has i ks ⊎ (s i ≡ true))
+contents [] s i = (inr, ⊎_elim (λ bad. absurd bad) (λ good. good))
+contents (k ∷ ks) s i =
+    let later = contents ks (put s k) i in
+    let now = hit s k i in
+    (λ h. ⊎_elim (λ mem. inl (inr mem))
+        (λ set. ⊎_elim (λ eq. inl (inl eq)) inr (now.0 set)) (later.0 h),
+     λ h. later.1 (⊎_elim (⊎_elim (λ eq. inr (now.1 (inl eq))) inl)
+        (λ old. inr (now.1 (inr old))) h))
+
+pub written : (ks : List ℕ) (i : ℕ) → (fill ks empty i ≡ true) ↔ I.Has i ks
+written ks i =
+    let h = contents ks empty i in
+    (λ received. ⊎_elim (λ x. x) (λ bad. absurd (false≢true bad)) (h.0 received),
+     λ mem. h.1 (inl mem))
+
+-- None is the host's -1, some false is 0 and some true is 1.
+abbrev pub State : Type 0
+State = ℕ → Option Bool
+
+abbrev axis : State → ℕ → State
+axis s k i = cond (eqb i k) none (s i)
+
+abbrev pub state : Rotor → State
+state r = axis (axis (λ i. some (fill r.2 empty i)) r.0) r.1
+
+abbrev pub Mark : Rotor → ℕ → Option Bool → Type 0
+Mark r i none = ¬ Away r i
+Mark r i (some true) = Away r i × I.Has i r.2
+Mark r i (some false) = Away r i × (¬ I.Has i r.2)
+
+readable : (r : Rotor) (i : ℕ) → Away r i → Mark r i (some (fill r.2 empty i))
+readable r i away = go (fill r.2 empty i) refl
+  where
+    go : (b : Bool) → fill r.2 empty i ≡ b → Mark r i (some b)
+    go true h = (away, (written r.2 i).0 h)
+    go false h = (away, λ mem. false≢true (sym h ∙ (written r.2 i).1 mem))
+
+pub marked : (r : Rotor) (i : ℕ) → Mark r i (state r i)
+marked r i = go (eqb i r.0) (eqb i r.1) refl refl
+  where
+    go : (a b : Bool) → eqb i r.0 ≡ a → eqb i r.1 ≡ b →
+        Mark r i (cond b none (cond a none (some (fill r.2 empty i))))
+    go a true h k = λ away. away.1 ((eqb-eq-true_iff i r.1).0 k)
+    go true false h k = λ away. away.0 ((eqb-eq-true_iff i r.0).0 h)
+    go false false h k = readable r i
+        ((eqb-eq-false_iff i r.0).0 h, (eqb-eq-false_iff i r.1).0 k)
+
+abbrev pub different : Option Bool → Option Bool → Bool
+different none b = false
+different (some a) none = false
+different (some false) (some b) = b
+different (some true) (some false) = true
+different (some true) (some true) = false
+
+pub single : (r : Rotor) (i j : ℕ) (a b : Option Bool) → Mark r i a → Mark r j b →
+    (different a b ≡ true) ↔ Splits r i j
+single r i j none b x y = (λ h. absurd (false≢true h), λ h. absurd (x h.0))
+single r i j (some a) none x y = (λ h. absurd (false≢true h), λ h. absurd (y h.1))
+single r i j (some false) (some false) x y =
+    (λ h. absurd (false≢true h), λ h. absurd (⊎_elim (λ p. x.1 p.0) (λ p. y.1 p.1) h.2))
+single r i j (some true) (some true) x y =
+    (λ h. absurd (false≢true h), λ h. absurd (⊎_elim (λ p. p.1 y.1) (λ p. p.0 x.1) h.2))
+single r i j (some true) (some false) x y =
+    (λ _. (x.0, y.0, inl (x.1, y.1)), λ _. refl)
+single r i j (some false) (some true) x y =
+    (λ _. (x.0, y.0, inr (x.1, y.1)), λ _. refl)
+
+abbrev pub rotations : List Rotor → List State
+rotations [] = []
+rotations (r ∷ rs) = state r ∷ rotations rs
+
+abbrev any : List State → ℕ → ℕ → Bool
+any [] i j = false
+any (s ∷ ss) i j = different (s i) (s j) || any ss i j
+
+abbrev pub separated : List Rotor → ℕ → ℕ → Bool
+separated rs i j = any (rotations rs) i j
+
+either : (a b : Bool) → ((a || b) ≡ true) ↔ ((a ≡ true) ⊎ (b ≡ true))
+either true b = (λ _. inl refl, λ _. refl)
+either false b = (inr, ⊎_elim (λ h. absurd (false≢true h)) (λ h. h))
+
+pub correct : (rs : List Rotor) (i j : ℕ) → (separated rs i j ≡ true) ↔ Exists rs i j
+correct [] i j = (λ h. absurd (false≢true h), λ h. absurd h.1)
+correct (r ∷ rs) i j =
+    let row = single r i j (state r i) (state r j) (marked r i) (marked r j) in
+    let tail = correct rs i j in
+    let cases = either (different (state r i) (state r j)) (separated rs i j) in
+    (λ h. ⊎_elim (λ yes₀. (r, inl refl, row.0 yes₀))
+        (λ later. let w = tail.0 later in (w.0, inr w.1, w.2)) (cases.0 h),
+     λ w. cases.1 (⊎_elim (λ eq. inl (row.1 (subst (λ t. Splits t i j) eq w.2)))
+        (λ later. inr (tail.1 (w.0, later, w.2))) w.1))
+
+-- The raw array guard checks each mobile index before the write. A
+-- repeated axis is invalid here even though its final label would be -1.
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below n [] = Unit
+Below n (k ∷ ks) = (k < n) × Below n ks
+
+abbrev checked : ℕ → List ℕ → Flags → Type 0
+checked n [] s = Unit
+checked n (k ∷ ks) s = (k < n) × (s k ≡ false) × checked n ks (put s k)
+
+still_zero : (s : Flags) (k i : ℕ) → (put s k i ≡ false) ↔ ((i ≢ k) × (s i ≡ false))
+still_zero s k i = go (eqb i k) refl
+  where
+    go : (b : Bool) → eqb i k ≡ b →
+        (cond b true (s i) ≡ false) ↔ ((i ≢ k) × (s i ≡ false))
+    go true h =
+        (λ bad. absurd (true≢false bad), λ p. absurd (p.0 ((eqb-eq-true_iff i k).0 h)))
+    go false h = (λ old. ((eqb-eq-false_iff i k).0 h, old), λ p. p.1)
+
+safe : (n : ℕ) (ks : List ℕ) (s : Flags) →
+    checked n ks s ↔ (Below n ks × I.Distinct ks × ((i : ℕ) → I.Has i ks → s i ≡ false))
+safe n [] s = (λ _. (tt, tt, λ i h. absurd h), λ _. tt)
+safe n (k ∷ ks) s =
+    let rest = safe n ks (put s k) in
+    (λ p.
+        let tail = rest.0 p.2 in
+        let fresh = λ (i : ℕ) (h : I.Has i ks). (still_zero s k i).0 (tail.2 i h) in
+        ((p.0, tail.0), (λ h. (fresh k h).0 refl, tail.1),
+         λ i. ⊎_elim (λ eq. ap s eq ∙ p.1) (λ h. (fresh i h).1)),
+     λ p. (p.0.0, p.2 k (inl refl), rest.1
+        (p.0.1, p.1.1, λ i h. (still_zero s k i).1
+            (λ eq. p.1.0 (subst (λ j. I.Has j ks) eq h), p.2 i (inr h)))))
+
+abbrev pub Valid : ℕ → Rotor → Type 0
+Valid n r = (r.0 < n) × (r.1 < n) × Below n r.2 × I.Distinct r.2
+
+abbrev pub Ready : ℕ → Rotor → Type 0
+Ready n r = checked n r.2 empty × (r.0 < n) × (r.1 < n)
+
+pub guard : (n : ℕ) (r : Rotor) → Ready n r ↔ Valid n r
+guard n r =
+    let h = safe n r.2 empty in
+    (λ p. let v = h.0 p.0 in (p.1, p.2, v.0, v.1),
+     λ v. (h.1 (v.2, v.3, λ i mem. refl), v.0, v.1))
+
+-- The preparation guard visits all torsions and checks all four original
+-- indices. The two outer indices play no role after this pass.
+abbrev pub Raw : Type 0
+Raw = (ℕ × ℕ × ℕ × ℕ) × List ℕ
+
+abbrev pub rotor : Raw → Rotor
+rotor t = (t.0.1, t.0.2, t.1)
+
+abbrev pub project : List Raw → List Rotor
+project [] = []
+project (t ∷ ts) = rotor t ∷ project ts
+
+abbrev pub Legal : ℕ → List Raw → Type 0
+Legal n [] = Unit
+Legal n (t ∷ ts) = (t.0.0 < n) × (t.0.3 < n) × Valid n (rotor t) × Legal n ts
+
+abbrev fresh : ℕ → List ℕ → Flags → Bool
+fresh n [] s = true
+fresh n (k ∷ ks) s = ltb k n && (not (s k) && fresh n ks (put s k))
+
+abbrev row : ℕ → Raw → Bool
+row n t = fresh n t.1 empty &&
+    (ltb t.0.0 n && (ltb t.0.1 n && (ltb t.0.2 n && ltb t.0.3 n)))
+
+abbrev pub valid : ℕ → List Raw → Bool
+valid n [] = true
+valid n (t ∷ ts) = row n t && valid n ts
+
+both : {a b : Bool} {X Y : Type 0} →
+    ((a ≡ true) ↔ X) → ((b ≡ true) ↔ Y) → ((a && b) ≡ true) ↔ (X × Y)
+both {a = a} {b = b} left_ok right_ok =
+    let split = and-eq-true_iff a b in
+    (λ h. (left_ok.0 (split.0 h).0, right_ok.0 (split.0 h).1),
+     λ p. split.1 (left_ok.1 p.0, right_ok.1 p.1))
+
+clear : (b : Bool) → (not b ≡ true) ↔ (b ≡ false)
+clear false = (λ _. refl, λ _. refl)
+clear true = (λ h. absurd (false≢true h), λ h. absurd (true≢false h))
+
+mobile : (n : ℕ) (ks : List ℕ) (s : Flags) → (fresh n ks s ≡ true) ↔ checked n ks s
+mobile n [] s = (λ _. tt, λ _. refl)
+mobile n (k ∷ ks) s =
+    let checks = both (ltb-eq-true_iff k n) (both (clear (s k)) (mobile n ks (put s k))) in
+    (λ h. let p = checks.0 h in (p.0, p.1.0, p.1.1),
+     λ p. checks.1 (p.0, (p.1, p.2)))
+
+pub prepare : (n : ℕ) (ts : List Raw) → (valid n ts ≡ true) ↔ Legal n ts
+prepare n [] = (λ _. tt, λ _. refl)
+prepare n (t ∷ ts) =
+    let bounds = both (ltb-eq-true_iff t.0.0 n) (both (ltb-eq-true_iff t.0.1 n)
+        (both (ltb-eq-true_iff t.0.2 n) (ltb-eq-true_iff t.0.3 n))) in
+    let steps = both (both (mobile n t.1 empty) bounds) (prepare n ts) in
+    let middle = guard n (rotor t) in
+    (λ h. let p = steps.0 h in let q = p.0.1 in
+        (q.0, q.1.1.1, middle.0 (p.0.0, q.1.0, q.1.1.0), p.1),
+     λ h. let p = middle.1 h.2 in steps.1 ((p.0, (h.0, (p.1, (p.2, h.1)))), h.3))
+
+-- None means that preparation aborted before any pair could be queried.
+-- The surrounding loops supply i < j < n at every actual table read.
+abbrev pub query : ℕ → List Raw → ℕ → ℕ → Option Bool
+query n ts i j = cond (valid n ts) (some (separated (project ts) i j)) none
+
+pub host : (n : ℕ) (ts : List Raw) (i j : ℕ) →
+    (query n ts i j ≡ some true) ↔ (Legal n ts × Exists (project ts) i j)
+host n ts i j = go (valid n ts) refl
+  where
+    go : (b : Bool) → valid n ts ≡ b →
+        (cond b (some (separated (project ts) i j)) none ≡ some true) ↔
+        (Legal n ts × Exists (project ts) i j)
+    go false bad =
+        (λ p. absurd (none-ne-some true p),
+         λ h. absurd (false≢true (sym bad ∙ (prepare n ts).1 h.0)))
+    go true ok =
+        let corr = correct (project ts) i j in
+        (λ p. ((prepare n ts).0 ok, corr.0 (some-injective _ _ p)),
+         λ h. ap some (corr.1 h.1))
+
+abbrev left : Rotor
+left = (0, 1, [ 0, 3 ])
+
+abbrev right : Rotor
+right = (1, 2, [ 0 ])
+
+pub axes :
+    (state left 0 ≡ none) × (state left 1 ≡ none) ×
+    (separated [ left ] 0 4 ≡ false) × (separated [ left ] 1 3 ≡ false) ×
+    (separated [ left ] 2 3 ≡ true) × (separated [ left ] 3 4 ≡ true)
+axes = (refl, refl, refl, refl, refl, refl)
+
+pub multiple :
+    Ready 5 left × Ready 5 right × (separated [] 0 4 ≡ false) ×
+    Exists [ left, right ] 0 4 × (separated [ left, right ] 3 4 ≡ true) ×
+    (separated [ left, left ] 2 3 ≡ true) × (separated [ left, right ] 3 3 ≡ false)
+multiple = (((omega, refl, (omega, refl, tt)), omega, omega),
+            ((omega, refl, tt), omega, omega), refl,
+            (correct [ left, right ] 0 4).0 refl, refl, refl, refl)
+
+pub duplicate : ¬ Ready 5 (1, 2, [ 2, 2 ])
+duplicate h = true≢false h.0.2.1
+
+pub late_failure :
+    let a : Raw = ((0, 1, 2, 3), [ 2, 3 ]) in
+    let b : Raw = ((0, 1, 2, 5), []) in
+    (query 5 [ a ] 0 3 ≡ some true) × (query 5 [ a, b ] 0 3 ≡ none)
+late_failure = (refl, refl)

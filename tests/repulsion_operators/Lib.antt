@@ -1,0 +1,140 @@
+pub mod GaussianGoals
+
+use Rattle.core.specs.Numbers.Elementary as Elementary
+from Rattle.core.specs.Numbers.F64.Operators use IsProduct, IsSum
+use Rattle.gaussian.specs as Gauss
+from Rattle.physics.crate.proofs.Operators use default_tactic
+from Rattle.physics.specs use accumulate, overlap, rep_energy, rep_slope, repulsion, same, zero
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary64, fin, is_sign_negative, nan
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use le, lt
+from RattleOwnership.Values use plain
+from RattleSep.Proofs.Ieee.Class use fits, is_zero
+from RattleTyping.Scalars {0} use Compared, floats
+from std.Bool use false, false≢true, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌≡◌
+from GaussianGoals use Number
+
+-- All kernels share the same implicit rounding on the operands of a sum.
+pub accumulator : (s term result : Number)
+    → IsSum binary64 s.value term.value result.value
+    → same result.value (accumulate s.value term.value)
+accumulator = grind default_tactic
+
+-- Branch facts keep the actual comparison and the actual value of the arm.
+abbrev Choice : Float → Float → Type 0
+Choice d gap =
+    (Compared le (floats (plain binary64)) true d zero × (gap ≡ d)) ⊎
+    (Compared le (floats (plain binary64)) false d zero × (gap ≡ zero))
+
+pub gap_branch : (d gap : Float) → Choice d gap → gap ≡ overlap d
+gap_branch = first_of (grind_qf, grind default_tactic)
+
+pub record Trace (d w e s : Number) : Type 0 where
+    pub gap : Number
+    pub branch : Choice d.value gap.value
+    pub t : Number
+    pub p : Number
+    pub en : Number
+    pub u : Number
+    pub v : Number
+    pub rate : Number
+    pub scale : IsProduct binary64 w.value gap.value t.value
+    pub square : IsProduct binary64 t.value gap.value p.value
+    pub energy : IsSum binary64 e.value p.value en.value
+    pub twice : IsProduct binary64 (fin false 1 (pos 1)) w.value u.value
+    pub linear : IsProduct binary64 u.value gap.value v.value
+    pub radial : IsSum binary64 s.value v.value rate.value
+
+pub Repulsion : (d w e s : Number) (r : Trace d w e s)
+    → same r.p.value (repulsion d.value w.value) ×
+      same r.en.value (rep_energy d.value w.value e.value) ×
+      same r.rate.value (rep_slope d.value w.value s.value)
+Repulsion d w e s r =
+    (first_of (grind_qf, grind default_tactic),
+     first_of (grind_qf, grind default_tactic),
+     first_of (grind_qf, grind default_tactic))
+
+-- Both traces share the same distance. Carry the Gaussian outputs themselves,
+-- including any rounding and choice of NaN, through the next call.
+pub Pair : (g : GaussianGoals.Trace) (w : Number) (r : Trace g.d w g.e g.s)
+    → (Gauss.same g.p.value (Gauss.first_exponent g.d.value) ×
+       Gauss.same g.q.value (Gauss.second_exponent g.d.value) ×
+       Elementary.Near64 (Elementary.exp g.p.value) g.x.value ×
+       Elementary.Near64 (Elementary.exp g.q.value) g.y.value ×
+       Gauss.same g.g1.value (Gauss.weighted g.a.value g.x.value) ×
+       Gauss.same g.g2.value (Gauss.weighted g.b.value g.y.value) ×
+       Gauss.same g.e.value (Gauss.gauss_sum g.a.value g.b.value g.x.value g.y.value) ×
+       Gauss.same g.s.value (Gauss.gauss_rate g.d.value g.a.value g.b.value g.x.value g.y.value)) ×
+      (same r.p.value (repulsion g.d.value w.value) ×
+       same r.en.value (rep_energy g.d.value w.value g.e.value) ×
+       same r.rate.value (rep_slope g.d.value w.value g.s.value))
+Pair g w r = (GaussianGoals.Gaussian g, Repulsion g.d w g.e g.s r)
+
+-- Changing <= to < flips the returned slope's zero sign for these inputs.
+pub signed_zero :
+    let d = fin true 0 (pos 0) in
+    let w = fin false 1 (pos 0) in
+    Compared le (floats (plain binary64)) true d zero ×
+    Compared lt (floats (plain binary64)) false d zero ×
+    (overlap d ≡ d) × (rep_slope d w d ≡ d) × (rep_slope zero w d ≡ zero) ×
+    (¬ same (rep_slope zero w d) (rep_slope d w d))
+signed_zero = (refl, refl, refl, refl, refl, λ h. false≢true (ap is_sign_negative h))
+
+-- The else arm is also taken when the inputs are unordered.
+pub unordered :
+    let d = nan true true 7 in
+    Compared le (floats (plain binary64)) false d zero ×
+    Compared lt (floats (plain binary64)) false zero d × (overlap d ≡ zero)
+unordered = (refl, refl, refl)
+
+-- Inhabit both arms with all six operator contracts and binary64 witnesses.
+abbrev z : Number
+unfolding fits
+z = record { value = zero; range = (tt, refl) }
+
+abbrev one : Number
+unfolding fits
+one = record { value = fin false 1 (pos 0); range = (tt, refl) }
+
+abbrev minus_one : Number
+unfolding fits
+minus_one = record { value = fin true 1 (pos 0); range = (tt, refl) }
+
+abbrev two : Number
+unfolding fits
+two = record { value = fin false 1 (pos 1); range = (tt, refl) }
+
+abbrev minus_two : Number
+unfolding fits
+minus_two = record { value = fin true 1 (pos 1); range = (tt, refl) }
+
+abbrev qnan : Number
+unfolding fits
+qnan = record { value = nan true true 7; range = (tt, refl) }
+
+abbrev negative : Trace minus_one one minus_one one
+unfolding minus_one one z two minus_two
+negative = record {
+    gap = minus_one; branch = inl (refl, refl);
+    t = minus_one; p = one; en = z; u = two; v = minus_two; rate = minus_one;
+    scale = refl; square = refl; energy = refl; twice = refl; linear = refl; radial = refl
+}
+
+nan_else : Trace qnan one one z
+unfolding qnan one z two
+nan_else = record {
+    gap = z; branch = inr (refl, refl);
+    t = z; p = z; en = one; u = two; v = z; rate = z;
+    scale = refl; square = refl; energy = refl; twice = refl; linear = refl; radial = refl
+}
+
+-- For d=-1, w=1, e=-1, s=1, swapping the last two inputs gives energy 2
+-- instead of zero. The slope would be zero if its factor of two were lost.
+wrong_inputs :
+    (¬ same (rep_energy minus_one.value one.value one.value) negative.en.value) ×
+    (¬ same (add binary64 one.value (mul binary64 one.value minus_one.value)) negative.rate.value)
+unfolding is_zero negative one minus_one z two minus_two
+wrong_inputs = (λ h. false≢true (ap is_zero h), λ h. false≢true (ap is_sign_negative h))

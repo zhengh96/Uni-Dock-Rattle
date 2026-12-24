@@ -1,0 +1,223 @@
+-- One realized SplitMix64 output, before dropping its eleven low bits.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌ as ◌*ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌, ◌≤◌ as ◌≤ₙ◌
+use DockRoundoff.McFlow as M
+from Physics use unit
+from RattleFloats.Ieee use Float, binary64, div, down, fin, le, mul, of_int, ratio_ceil, up
+from RattleFloats.Proofs.Bounds use true_of_T, val_mono, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.ErrorFree use Good, mul_good
+from RattleFloats.Proofs.Fractions use //_le_iff, //_same, add-//, nat-mul-//
+from RattleFloats.Proofs.Exact use Multiple
+from RattleFloats.Proofs.Held use Held, Held-of_Multiple, Multiple-nat
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat_mono
+from RattleFloats.Proofs.Whole use of_int_exact
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+use RattleFloats.Solve.Real as R
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, step, val
+from RattleIntegers.Integer use negsuc, pos
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Nat use div-lt_iff_lt-mul, suc-mul
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    rat, abs as magnitude, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.Rat use abs, nat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, stable, total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub grid : ℕ
+grid = 9007199254740992
+
+abbrev pub index : ℕ → ℕ
+index w = w /ₙ 2048
+
+abbrev scale : Float
+scale = div binary64 unit (fin false 1 (pos 53))
+
+abbrev pub sample : ℕ → Float
+sample w = mul binary64 (of_int binary64 (pos (index w))) scale
+
+unit_step : step binary64 1021 ≡ 1 // grid
+unit_step = //_same _ _ _ _ omega omega omega
+
+pub exact : (w : ℕ) → w <ₙ 18446744073709551616 →
+    (index w <ₙ grid) × Good (sample w) × (val (sample w) ≡ index w // grid)
+exact w W =
+    let k = index w in
+    let bound : k <ₙ grid = (div-lt_iff_lt-mul omega).1 (omega W) in
+    let a = of_int binary64 (pos k) in
+    let whole = of_int_exact (pos k) (omega bound) in
+    let u : val scale ≡ 1 // grid = unfold val in refl in
+    let q = val a * val scale in
+    let same : q ≡ nat k * (1 // grid) = rw (whole.1, u) refl in
+    let frac : q ≡ k // grid = same ∙ nat-mul-// k 1 grid ∙ ap (λ n. n // grid) omega in
+    let size : abs q ≤ 𝟙 = rw (frac, abs_of_nonneg ℚ_algebra _ (//_nonneg k grid))
+        ((//_le_iff k grid 1 1 omega omega).1 (omega bound)) in
+    let m : Multiple binary64 1021 q =
+        rw (same, ← unit_step) (Multiple-nat binary64 1021 k) in
+    let held : Held binary64 q = Held-of_Multiple binary64 1021 q m
+        (rw unit_step (lin size (reify atom) unfold follows in tt)) in
+    let op = mul_good a scale whole.0 (unfold tests in (tt, tt))
+        (lin size (reify atom) unfold follows in tt) in
+    (bound, op.0, op.1 ∙ held ∙ frac)
+
+-- The first excluded index. At a grid point the upper endpoint is
+-- excluded even though the ceiling is exactly the scaled threshold.
+abbrev pub width : Float → ℕ
+width (fin false m e) = ratio_ceil ((m *ₙ up e) *ₙ grid) (down e)
+width _ = 0
+
+ceil_le : (a b k : ℕ) → 0 <ₙ b →
+    (ratio_ceil (a *ₙ grid) b ≤ₙ k) ↔ (a // b ≤ k // grid)
+ceil_le a b k B =
+    let cmp = //_le_iff a b k grid B omega in
+    let term = N.◌-◌ (N.◌+◌ (a *ₙ grid) b) 1 in
+    let cut = div-lt_iff_lt-mul {x = term} {y = suc k} B in
+    (λ h. cmp.1 (omega (B, suc-mul k b, cut.0 (omega h))),
+     λ h. let small = cut.1 (omega (suc-mul k b, cmp.0 h)) in omega small)
+
+pub least : (p : Float) (k : ℕ) → IsFinite p →
+    (width p ≤ₙ k) ↔ (val p ≤ k // grid)
+unfolding val
+least (fin false m e) k ok = ceil_le (m *ₙ up e) (down e) k (down_pos e)
+least (fin true m e) k ok =
+    (λ _. lin (//_nonneg (m *ₙ up e) (down e) & //_nonneg k grid)
+         (reify atom) unfold follows in tt,
+     λ _. omega)
+least _ k ok = absurd ok
+
+abbrev pub Probability : Float → Type 0
+Probability p = Good p × (𝟘 ≤ val p) × (val p ≤ 𝟙)
+
+abbrev pub Rate : Float → ℕ → Type 0
+Rate p n = (n ≤ₙ grid) × (val p ≤ n // grid) × (n // grid < val p + 1 // grid)
+
+previous : (p : Float) (n : ℕ) → Probability p → width p ≡ n →
+    n // grid < val p + 1 // grid
+previous p zero P eq = lin P.1 (reify atom) unfold follows in tt
+previous p (suc n) P eq =
+    let excluded : n // grid < val p = λ bad.
+        omega (eq, (least p n P.0.0).1 bad) in
+    let expand : suc n // grid ≡ n // grid + 1 // grid =
+        ap (λ x. x // grid) omega ∙ add-// n 1 grid in
+    rw expand (lin excluded (reify atom) unfold follows in tt)
+
+pub rate : (p : Float) → Probability p → Rate p (width p)
+rate p P =
+    let one : grid // grid ≡ 𝟙 = //_same _ _ _ _ omega omega omega in
+    ((least p grid P.0.0).1 (rw one P.2),
+     (least p (width p) P.0.0).0 omega,
+     previous p (width p) P refl)
+
+-- An external threshold estimate can include subtraction, temperature
+-- conversion, division and the exponential. No accuracy of exp is assumed
+-- in the grid theorem itself.
+pub transfer : (p : Float) (t eps : ℝ) → Probability p →
+    magnitude (rat (val p) -ᵣ t) ≤ᵣ eps →
+    magnitude (rat (width p // grid) -ᵣ t) ≤ᵣ eps +ᵣ rat (1 // grid)
+transfer p t eps P error =
+    let h = rate p P in
+    let low = rat_mono _ _ h.1 in
+    let high : rat {R = ℝ} (width p // grid) ≤ᵣ rat (val p) +ᵣ rat (1 // grid) =
+        rw (← rat-add (val p) (1 // grid)) (rat_mono _ _ (total _ _ h.2)) in
+    let side = of_abs_le _ _ error in
+    abs_le _ _ (R.lin (R.◌&◌ side low) (reify R.atom) unfold R.follows in tt)
+        (R.lin (R.◌&◌ side high) (reify R.atom) unfold R.follows in tt)
+
+-- The short-circuit test guarantees that the unconditional part of
+-- mc_step's acceptance is false for the receipt under consideration.
+off : (a : Bool) → ¬ (a ≡ true) → a ≡ false
+off false _ = refl
+off true h = absurd (h refl)
+
+pub rising : (e b n u p : Float) (d : Bool) (r : Bool × Bool) (w : ℕ) →
+    Good e → Good n → Probability p → w <ₙ 18446744073709551616 → u ≡ sample w →
+    M.Guard e n (M.taken u p) d → M.Contract e b n d r →
+    (r.0 ≡ d) × ((r.0 ≡ true) ↔ (index w <ₙ width p))
+rising e b n u p d r w E V P W same g c =
+    let rise = val_strict e n E.0 V.0 g.0 in
+    let skip = off (le n e) (λ h. rise (val_mono n e V.0 E.0 h)) in
+    let draw : r.0 ≡ d = c.0 ∙ ap (λ x. x || d) skip in
+    let s = exact w W in
+    let U = subst Good (sym same) s.1 in
+    let value = ap val same ∙ s.2 in
+    let hit = M.toss e n u p d U P.0 g in
+    let cut = least p (index w) P.0.0 in
+    let yes : r.0 ≡ true → index w <ₙ width p = λ h.
+        let below : index w // grid < val p = rw (← value) (hit.0 (sym draw ∙ h)) in
+        let bad : ¬ (width p ≤ₙ index w) = λ late. below (cut.0 late) in omega bad in
+    let back : index w <ₙ width p → r.0 ≡ true = λ h.
+        draw ∙ hit.1 (rw value (λ miss. omega (h, cut.1 miss))) in
+    (draw, (yes, back))
+
+-- One entry per trial, including those for which no sample was consumed.
+-- A failed draw has a word and a width, even if the latter is zero.
+pub data Token : Type 0 where
+  idle : Token
+  draw : ℕ → ℕ → Token
+
+abbrev pub Fits : M.Sample → Token → Type 0
+Fits M.skipped idle = Unit
+Fits (M.taken u p) (draw w k) =
+    (w <ₙ 18446744073709551616) × (u ≡ sample w) × Probability p × (width p ≡ k)
+Fits _ _ = false ≡ true
+
+abbrev pub Verdict : M.Sample → Token → Bool → Bool × Bool → Type 0
+Verdict M.skipped idle d r = (d ≡ false) × (r.0 ≡ true)
+Verdict (M.taken u p) (draw w k) d r =
+    Rate p k × (r.0 ≡ d) × ((r.0 ≡ true) ↔ (index w <ₙ k))
+Verdict _ _ d r = false ≡ true
+
+decision : (e b n : Float) (s : M.Sample) (t : Token) (d : Bool) (r : Bool × Bool) →
+    Good e → Good n → Fits s t → M.Guard e n s d → M.Contract e b n d r →
+    Verdict s t d r
+decision e b n M.skipped idle d r E V F g c =
+    let low = stable (val n) (val e) (λ h.
+        false≢true (sym g.0 ∙ true_of_T _ ((lt_iff e n E.0 V.0).1 h))) in
+    let result = M.no_draw e b n M.skipped d r E V g c low in
+    (result.1, result.2)
+decision e b n (M.taken u p) (draw w k) d r E V F g c =
+    let answer = rising e b n u p d r w E V F.2 F.0 F.1 g c in
+    rw (← F.3) (rate p F.2, answer.0, answer.1)
+decision e b n M.skipped (draw w k) d r E V F g c = F
+decision e b n (M.taken u p) idle d r E V F g c = F
+
+abbrev pub Aligned : List M.Receipt → List Token → Type 0
+Aligned [] [] = Unit
+Aligned (r ∷ rs) (t ∷ ts) = Fits r.sample t × Aligned rs ts
+Aligned _ _ = false ≡ true
+
+abbrev pub Decisions : List M.Receipt → List Token → Type 0
+Decisions [] [] = Unit
+Decisions (r ∷ rs) (t ∷ ts) = Verdict r.sample t r.draw r.result × Decisions rs ts
+Decisions _ _ = false ≡ true
+
+next : (a : Bool) (x y : Float) → Good x → Good y → Good (cond a x y)
+next true x y X Y = X
+next false x y X Y = Y
+
+pub trajectory : (e b : Float) (rs : List M.Receipt) (ts : List Token) →
+    Good e → M.Run e b rs → Aligned rs ts → Decisions rs ts
+trajectory e b [] [] E h f = tt
+trajectory e b [] (t ∷ ts) E h f = f
+trajectory e b (r ∷ rs) [] E h f = f
+trajectory e b (r ∷ rs) (t ∷ ts) E h f =
+    (decision e b r.trial r.sample t r.draw r.result E h.0 f.0 h.1 h.2,
+     trajectory (cond r.result.0 r.trial e) (cond r.result.1 r.trial b) rs ts
+        (next r.result.0 r.trial e h.0 E) h.3 f.1)
+
+abbrev tiny : Float
+tiny = fin false 1 (negsuc 1073)
+
+pub endpoints :
+    (width (fin false 0 (pos 0)) ≡ 0) × (width (fin true 0 (pos 0)) ≡ 0) ×
+    (width tiny ≡ 1) × (width unit ≡ grid) ×
+    (width (fin false 1 (negsuc 0)) ≡ 4503599627370496) ×
+    (index 18446744073709551615 ≡ 9007199254740991)
+endpoints = (refl, refl, refl, refl, refl, refl)

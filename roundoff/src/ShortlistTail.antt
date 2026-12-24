@@ -1,0 +1,374 @@
+-- Search::shortlist from the post-refinement list of occurrences.
+from Prim.Native.Nat use ℕ, max, suc, zero, ◌<◌ as ◌<ₙ◌, ◌-◌ as ◌-ₙ◌
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RetentionSelection as R
+from DockRoundoff.RetentionSelection use Keys, take
+from Physics use accumulate, unit, zero as origin
+from RattleFloats.Ieee use Float, binary64, fin, inf, le
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use Held-val
+from RattleFloats.Proofs.FloatOps use add_val, le_iff
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Results use add_rounds
+from RattleFloats.Proofs.RoundRat use round_rat_size, val-round_rat
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, val
+from RattleIntegers.Integer use pos, negsuc
+from RattleSep.Proofs.Ieee.Signs use IsSize, huge, sized
+from native.Bool use ltb
+from reals.Rational.Rat use computes, leb, nat, ℚ, 𝟘, ◌+◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, ≤→leb, ≤_dec
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Range : Float → Type 0
+Range w = Good w × (𝟘 ≤ val w)
+
+-- Unlimited upper exponent in the independent score reference. An
+-- overflowing positive bound passes every finite binary64 candidate.
+abbrev pub limit : Float → Float → ℚ
+limit a w = fl binary64 (val a + val w)
+
+agree : (a b : Bool) → (a ≡ true → b ≡ true) → (b ≡ true → a ≡ true) → a ≡ b
+agree true b f g = sym (f refl)
+agree false false f g = refl
+agree false true f g = g refl
+
+finite_bound : (x b : Float) (q : ℚ) → IsFinite x → HasVal b q →
+    le x b ≡ leb (val x) q
+finite_bound x b q X B =
+    let h = le_iff x b X B.0 in
+    agree _ _
+      (λ ok. true_of_T _ (≤→leb _ _ (rw (← B.1) (h.0 (T_of_true _ ok)))))
+      (λ ok. true_of_T _ (h.1 (rw B.1 (leb→≤ _ _ (T_of_true _ ok)))))
+
+infinite_bound : (x : Float) → IsFinite x → le x (inf false) ≡ true
+infinite_bound (fin _ _ _) X = refl
+infinite_bound _ never = absurd never
+
+large : (x : Float) (q : ℚ) → Good x → val x ≤ q →
+    IsSize (round_rat binary64 q) →
+    le x (round_rat binary64 q) ≡ leb (val x) (fl binary64 q)
+large x q X high H = check (round_rat binary64 q) H refl
+  where
+    check : (b : Float) → IsSize b → round_rat binary64 q ≡ b →
+        le x b ≡ leb (val x) (fl binary64 q)
+    check _ huge eq =
+        let ok : val x ≤ fl binary64 q =
+                lin (Held-val x X & fl_mono binary64 _ _ high) (reify atom) unfold follows in tt in
+        infinite_bound x X.0 ∙ sym (true_of_T _ (≤→leb _ _ ok))
+    check _ (sized m e) eq =
+        finite_bound x _ _ X.0 (tt, sym (ap val eq) ∙ val-round_rat binary64 q (rw eq tt))
+
+pub window : (x a w : Float) → Good x → Good a → Range w →
+    le x (accumulate a w) ≡ leb (val x) (limit a w)
+window x a w X A W =
+    let q = val a + val w in
+    let biggest = largest binary64 in
+    elim (≤_dec q biggest) [
+      | inl low ↦ finite_bound x _ _ X.0
+          (add_val binary64 a w A.0 W.0.0
+            (lin ((Good_in_range a A).0 & W.1) (reify atom) unfold follows in tt, low))
+      | inr high ↦
+          let pos : 𝟘 ≤ biggest = unfold computes in tt in
+          let apart : ¬ (q ≡ 𝟘) = λ eq. high (rw eq pos) in
+          let eq = add_rounds binary64 a w A.0 W.0.0 apart in
+          ap (le x) eq ∙ large x q X
+            (lin ((Good_in_range x X).1 & high) (reify atom) unfold follows in tt)
+            (round_rat_size binary64 q (lin (pos & high) (reify atom) unfold follows in tt))
+    ]
+
+pub anchor : (a w : Float) → Good a → Range w → le a (accumulate a w) ≡ true
+anchor a w A W =
+    let up : val a ≤ val a + val w = lin W.1 (reify atom) unfold follows in tt in
+    let same : val a ≤ limit a w =
+            lin (Held-val a A & fl_mono binary64 _ _ up) (reify atom) unfold follows in tt in
+    window a a w A A W ∙ true_of_T _ (≤→leb _ _ same)
+
+abbrev pub Mask : Type 0
+Mask = ℕ → Bool
+
+abbrev pub Score : Type 0
+Score = ℕ → Float
+
+abbrev pub eligible : Bool → Mask → Mask
+eligible true box x = box x
+eligible false box x = true
+
+abbrev any : Mask → Keys → Bool
+any f [] = false
+any f (x ∷ xs) = f x || any f xs
+
+abbrev keep : Mask → Keys → Keys
+keep f [] = []
+keep f (x ∷ xs) = cond (f x) (x ∷ keep f xs) (keep f xs)
+
+abbrev pub screen : Bool → Mask → Keys → Keys
+screen enabled box xs = cond (enabled && any box xs) (keep box xs) xs
+
+-- Independent list predicates. An empty screen on a nonempty input
+-- cannot satisfy either case. "First" quantifies over earlier occurrences.
+abbrev pub Hit : Mask → Keys → Type 0
+Hit f [] = ⊥
+Hit f (x ∷ xs) = (f x ≡ true) ⊎ Hit f xs
+
+abbrev pub First : Mask → ℕ → Keys → Type 0
+First f a [] = ⊥
+First f a (x ∷ xs) = ((f x ≡ true) × (a ≡ x)) ⊎ ((f x ≡ false) × First f a xs)
+
+abbrev pub Tier : Bool → Mask → Keys → Bool → Type 0
+Tier enabled box xs true = (enabled ≡ true) × Hit box xs
+Tier enabled box xs false = (enabled ≡ false) ⊎ (¬ Hit box xs)
+
+abbrev Found : Mask → Keys → Type 0
+Found f xs = (a : ℕ) × (ys : Keys) × Hit f xs × First f a xs ×
+    (keep f xs ≡ a ∷ ys) × (any f xs ≡ true)
+
+abbrev Miss : Mask → Keys → Type 0
+Miss f xs = (¬ Hit f xs) × (any f xs ≡ false)
+
+inspect : (f : Mask) (xs : Keys) → Found f xs ⊎ Miss f xs
+inspect f [] = inr (λ impossible. impossible, refl)
+inspect f (x ∷ xs) = step (f x) refl (inspect f xs)
+  where
+    step : (b : Bool) → f x ≡ b → Found f xs ⊎ Miss f xs → Found f (x ∷ xs) ⊎ Miss f (x ∷ xs)
+    step true eq tail =
+        inl (x, keep f xs, inl eq, inl (eq, refl), rw eq refl, rw eq refl)
+    step false eq tail = elim tail [
+      | inl h ↦ inl (h.0, h.1, inr h.2, inr (eq, h.3), rw eq h.4, rw eq h.5)
+      | inr m ↦ inr ((λ hit. elim hit [
+          | inl front ↦ false≢true (sym eq ∙ front)
+          | inr later ↦ m.0 later
+        ]), rw eq m.1)
+    ]
+
+everyone : (box : Mask) (xs : Keys) → keep (eligible false box) xs ≡ xs
+everyone box [] = refl
+everyone box (x ∷ xs) = ap (λ ys. x ∷ ys) (everyone box xs)
+
+abbrev pub Filtered : Bool → Mask → Keys → Type 0
+Filtered enabled box xs =
+    (mode : Bool) × (a : ℕ) × (ys : Keys) × Tier enabled box xs mode ×
+    First (eligible mode box) a xs × (screen enabled box xs ≡ a ∷ ys) ×
+    (keep (eligible mode box) xs ≡ a ∷ ys)
+
+pub policy : (enabled : Bool) (box : Mask) (x : ℕ) (xs : Keys) →
+    Filtered enabled box (x ∷ xs)
+policy false box x xs =
+    (false, x, xs, inl refl, inl (refl, refl), refl, everyone box (x ∷ xs))
+policy true box x xs = elim (inspect box (x ∷ xs)) [
+  | inl h ↦ (true, h.0, h.1, (refl, h.2), h.3, rw h.5 h.4, h.4)
+  | inr m ↦ (false, x, xs, inr m.0, inl (refl, refl), rw m.1 refl, everyone box (x ∷ xs))
+]
+
+-- Host tail. Keep representatives in order, truncate, then compare the
+-- stored energies. None and Some [] remain distinguishable.
+abbrev pub finish : Score → Float → ℕ → ℕ → Keys → Option Keys
+finish v w p r [] = none
+finish v w p r (a ∷ ys) =
+    some (keep (λ k. le (v k) (accumulate (v a) w)) (take (max p r) (a ∷ ys)))
+
+abbrev pub run : Bool → Mask → Score → Float → ℕ → ℕ → Keys → Option Keys
+run enabled box v w p r xs = finish v w p r (screen enabled box xs)
+
+abbrev pub Valid : Score → Keys → Type 0
+Valid v [] = Unit
+Valid v (k ∷ xs) = Good (v k) × Valid v xs
+
+-- A rank in the eligible subsequence, before the energy comparison.
+-- The two independent quotas are tested as a union of positions.
+abbrev pub expected : Mask → Score → ℚ → ℕ → ℕ → ℕ → Keys → Keys
+expected f v t p r i [] = []
+expected f v t p r i (k ∷ xs) =
+    let tail = expected f v t p r (suc i) xs in
+    cond (f k)
+        (cond ((ltb i p || ltb i r) && leb (val (v k)) t) (k ∷ tail) tail)
+        (expected f v t p r i xs)
+
+abbrev selected : Mask → Score → Float → ℕ → Keys → Keys
+selected f v b n xs = keep (λ k. le (v k) b) (take n (keep f xs))
+
+abbrev Exact : Mask → Score → Float → Float → ℕ → ℕ → ℕ → ℕ → Keys → Type 0
+Exact f v a w p r i n xs =
+    selected f v (accumulate a w) n xs ≡ expected f v (limit a w) p r i xs
+
+pub ranks : (f : Mask) (v : Score) (a w : Float) (p r i n : ℕ) (xs : Keys) →
+    Good a → Range w → Valid v xs → n ≡ max p r -ₙ i → Exact f v a w p r i n xs
+ranks f v a w p r i zero [] A W V cap = refl
+ranks f v a w p r i (suc n) [] A W V cap = refl
+ranks f v a w p r i n (k ∷ xs) A W V cap =
+    split (f k) n refl cap
+        (ranks f v a w p r i n xs A W V.1 cap)
+        (ranks f v a w p r (suc i) (n -ₙ 1) xs A W V.1 (omega only cap))
+  where
+    split : (b : Bool) (m : ℕ) → f k ≡ b → m ≡ max p r -ₙ i →
+        Exact f v a w p r i m xs → Exact f v a w p r (suc i) (m -ₙ 1) xs →
+        Exact f v a w p r i m (k ∷ xs)
+    split false m eq fuel skip next = rw eq skip
+    split true zero eq fuel skip next =
+        let spent : (ltb i p || ltb i r) ≡ false = grind_qf fuel in
+        rw (eq, spent) next
+    split true (suc m) eq fuel skip next =
+        let free : (ltb i p || ltb i r) ≡ true = grind_qf fuel in
+        let sub : suc m -ₙ 1 ≡ m = omega in
+        let link : Exact f v a w p r (suc i) m xs =
+            subst (λ j. Exact f v a w p r (suc i) j xs)
+                sub next in
+        let step = window (v k) a w V.0 A W in
+        rw (eq, free, step) (ap (λ ys. cond (leb (val (v k)) (limit a w)) (k ∷ ys) ys) link)
+
+first_good : (f : Mask) (v : Score) (a : ℕ) (xs : Keys) →
+    First f a xs → Valid v xs → Good (v a)
+first_good f v a [] impossible V = absurd impossible
+first_good f v a (k ∷ xs) (inl h) V = rw h.1 V.0
+first_good f v a (k ∷ xs) (inr h) V = first_good f v a xs h.1 V.1
+
+pub survives : (v : Score) (w : Float) (p r a : ℕ) (ys : Keys) →
+    Good (v a) → Range w → 0 <ₙ max p r →
+    (zs : Keys) × (finish v w p r (a ∷ ys) ≡ some (a ∷ zs))
+survives v w p r a ys A W room =
+    let cut : max p r ≡ suc (max p r -ₙ 1) = omega only room in
+    let rest = keep (λ k. le (v k) (accumulate (v a) w)) (take (max p r -ₙ 1) ys) in
+    let expand = ap (λ n. some (keep (λ k. le (v k) (accumulate (v a) w)) (take n (a ∷ ys)))) cut in
+    (rest, expand ∙ rw (anchor (v a) w A W) refl)
+
+abbrev pub Law : Bool → Mask → Score → Float → ℕ → ℕ → Keys → Type 0
+Law enabled box v w p r xs =
+    (mode : Bool) × (a : ℕ) × Tier enabled box xs mode ×
+    First (eligible mode box) a xs ×
+    (run enabled box v w p r xs ≡ some (expected (eligible mode box) v (limit (v a) w) p r zero xs)) ×
+    (0 <ₙ max p r → (zs : Keys) × (run enabled box v w p r xs ≡ some (a ∷ zs)))
+
+pub selection : (enabled : Bool) (box : Mask) (v : Score) (w : Float) (p r k : ℕ) (xs : Keys) →
+    Range w → Valid v (k ∷ xs) → Law enabled box v w p r (k ∷ xs)
+selection enabled box v w p r k xs W V =
+    let h = policy enabled box k xs in
+    let f = eligible h.0 box in
+    let A = first_good f v h.1 (k ∷ xs) h.4 V in
+    let proof = ranks f v (v h.1) w p r zero (max p r) (k ∷ xs) A W V omega in
+    let path = ap (finish v w p r) h.5 in
+    (h.0, h.1, h.3, h.4, path ∙ ap some (rw h.6 at proof),
+     λ room. let s = survives v w p r h.1 h.2 A W room in (s.0, path ∙ s.1))
+
+pub empty : (enabled : Bool) (box : Mask) (v : Score) (w : Float) (p r : ℕ) →
+    run enabled box v w p r [] ≡ none
+empty true box v w p r = refl
+empty false box v w p r = refl
+
+-- No refinement: pass the complete, uncapped accepted list to the box.
+valid_emit : (v : Score) (xs : Keys) (bits : R.Bits) →
+    Valid v xs → Valid v (R.emit xs bits)
+valid_emit v [] bits V = tt
+valid_emit v (k ∷ xs) [] V = tt
+valid_emit v (k ∷ xs) (false ∷ bs) V = valid_emit v xs bs V.1
+valid_emit v (k ∷ xs) (true ∷ bs) V = (V.0, valid_emit v xs bs V.1)
+
+abbrev pub start : R.Test R.empty
+start k = no (λ h. h)
+
+pub clustered : (radius count : Float) (pairs : R.Pairing)
+    (enabled : Bool) (box : Mask) (v : Score) (w : Float) (p r k : ℕ) (xs : Keys)
+    (D : Bounded radius (nat 8)) (H : (i j : ℕ) → R.Fit count (pairs i j)) →
+    Range w → Valid v (k ∷ xs) →
+    let d = R.edges radius pairs in
+    let T : R.Total d = λ i j. R.judge radius count (pairs i j) D (H i j) in
+    let bits = R.sweep d T R.empty start (k ∷ xs) in
+    ((n : ℕ) → R.Best d R.empty n (k ∷ xs) (R.cap n bits)) ×
+    Law enabled box v w p r (R.emit (k ∷ xs) bits)
+clustered radius count pairs enabled box v w p r k xs D H W V =
+    let d = R.edges radius pairs in
+    let T : R.Total d = λ i j. R.judge radius count (pairs i j) D (H i j) in
+    let bits = R.sweep d T R.empty start (k ∷ xs) in
+    let ok = valid_emit v (k ∷ xs) bits V in
+    ((λ n. R.best d T R.empty start (k ∷ xs) n),
+     selection enabled box v w p r k _ W ok)
+
+-- A first inside occurrence with a score cutoff exactly at its successor.
+abbrev inside : Mask
+inside zero = false
+inside (suc k) = true
+
+abbrev scores : Score
+scores zero = origin
+scores (suc zero) = unit
+scores (suc (suc zero)) = fin false 1 (pos 1)
+scores (suc (suc (suc k))) = fin false 3 (pos 0)
+
+pub boundary :
+    (run true inside scores unit 0 2 [ 0, 1, 2, 3 ] ≡ some [ 1, 2 ]) ×
+    (run true inside scores unit 2 1 [ 0, 1, 2, 3 ] ≡ some [ 1, 2 ]) ×
+    (run true inside scores unit 4 1 [ 0, 1, 2, 3 ] ≡ some [ 1, 2 ]) ×
+    (run true inside scores unit 1 1 [ 0, 1, 2, 3 ] ≡ some [ 1 ])
+boundary = (refl, refl, refl, refl)
+
+pub fallback :
+    (run true (λ k. false) scores unit 3 1 [ 0, 1, 2 ] ≡ some [ 0, 1 ]) ×
+    (run false inside scores unit 3 1 [ 0, 1, 2 ] ≡ some [ 0, 1 ]) ×
+    (run true inside scores unit 0 0 [ 0, 1, 2 ] ≡ some [])
+fallback = (refl, refl, refl)
+
+-- The next even score exceeds the exact sum but meets its rounded bound.
+abbrev odd : Float
+odd = fin false 4503599627370497 (negsuc 51)
+
+abbrev half : Float
+half = fin false 1 (negsuc 52)
+
+abbrev even : Float
+even = fin false 2251799813685249 (negsuc 50)
+
+pub midpoint :
+    Good odd × Range half × Good even × (¬ (val even ≤ val odd + val half)) ×
+    (le even (accumulate odd half) ≡ true)
+unfolding tests computes val
+midpoint = ((tt, tt), ((tt, tt), tt), (tt, tt), (λ impossible. impossible), refl)
+
+pub populated : Law true inside scores unit 0 2 [ 0, 1, 2, 3 ]
+unfolding tests computes val
+populated = selection true inside scores unit 0 2 0 [ 1, 2, 3 ] ((tt, tt), tt)
+    ((tt, tt), ((tt, tt), ((tt, tt), ((tt, tt), tt))))
+
+-- Both masked atoms coincide. Their other heavy atom can put the
+-- centroid in different boxes. A suppressed hit cannot enable filtering.
+abbrev coincident : R.Pairing
+coincident i j = [ (origin, origin, origin, origin, origin, origin) ]
+
+abbrev duplicates : R.Edge
+duplicates = R.edges unit coincident
+
+pub one_atom : (i j : ℕ) → R.Fit unit (coincident i j)
+one_atom i j = R.fits 0 0
+
+only_first : (bs : R.Bits) → R.Best duplicates R.empty 2 [ 0, 1 ] (R.cap 2 bs) →
+    R.emit [ 0, 1 ] bs ≡ [ 0 ]
+unfolding val computes
+only_first [] h = absurd h.0.0
+only_first (false ∷ bs) h =
+    let other : R.Feasible duplicates R.empty 2 [ 0, 1 ] [ true, false ] =
+            (((λ bad. bad), tt), (tt, tt), tt) in
+    absurd (h.1 [ true, false ] other)
+only_first (true ∷ []) h = absurd h.0.0.1
+only_first (true ∷ true ∷ bs) h = absurd (h.0.1.0.0 ((λ bad. bad), (λ bad. bad)))
+only_first (true ∷ false ∷ bs) h = refl
+
+pub suppressed :
+    let T : R.Total duplicates = λ i j. R.judge unit unit (coincident i j) R.radius (one_atom i j) in
+    let bits = R.sweep duplicates T R.empty start [ 0, 1 ] in
+    let reps = R.emit [ 0, 1 ] bits in
+    Law true inside scores unit 1 1 reps ×
+    (run true inside scores unit 1 1 reps ≡ some [ 0 ]) ×
+    (run true inside scores unit 1 1 [ 0, 1 ] ≡ some [ 1 ])
+unfolding tests computes val
+suppressed =
+    let applied = clustered unit unit coincident true inside scores unit 1 1 0 [ 1 ]
+            R.radius one_atom ((tt, tt), tt) ((tt, tt), ((tt, tt), tt)) in
+    let T : R.Total duplicates = λ i j. R.judge unit unit (coincident i j) R.radius (one_atom i j) in
+    let bits = R.sweep duplicates T R.empty start [ 0, 1 ] in
+    (applied.1, ap (run true inside scores unit 1 1) (only_first bits (applied.0 2)), refl)

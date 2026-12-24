@@ -1,0 +1,51 @@
+-- A sequence of uncapped pair energies. The exact target applies the same
+-- signed branch to the represented inputs and computes the ratio in ℚ.
+from DockRoundoff.Cap use Within, cap_roundoff, ratio, unchanged
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Reduction use Terms, Valid, budget, initial_budget, sum, sum_error, target, uncertainty
+from Physics use energy, zero
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, ≤_refl
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev reference : Float → Bool → ℚ
+reference u hit = cond hit (val u * ratio (val u)) (val u)
+
+abbrev pub capped : List Float → Terms
+capped [] = []
+capped (u ∷ us) = (energy u, reference u (lt zero u), 1 // 1099511627776) ∷ capped us
+
+abbrev pub Admissible : List Float → Type 0
+Admissible [] = Unit
+Admissible (u ∷ us) = Bounded u (nat 128) × Admissible us
+
+signed_cap : (u : Float) (hit : Bool) → Bounded u (nat 128) → lt zero u ≡ hit
+    → Within (energy u) (reference u hit) (1 // 1099511627776)
+signed_cap u true U pos =
+    let grad : Bounded u (nat 16384) = (U.0, lin U.1 (reify atom) unfold follows in tt) in
+    (cap_roundoff u u U.0 grad.0 pos U.1 grad.1).0
+signed_cap u false U cold =
+    let base = ≤_refl ℚ_algebra (val u) in
+    let zero_error = abs-≤ ℚ_algebra (val u - val u) ((1 // 1099511627776) * 𝟙)
+        (lin base (reify atom) unfold follows in tt)
+        (lin base (reify atom) unfold follows in tt) in
+    rw ((unchanged u u u cold).0) (U.0, zero_error)
+
+valid : (us : List Float) → Admissible us → Valid (capped us)
+valid [] h = tt
+valid (u ∷ us) h = (signed_cap u (lt zero u) h.0 refl, valid us h.1)
+
+pub capped_sum : (us : List Float)
+    → Admissible us → budget (capped us) ≤ nat 1048576
+    → Within (sum zero (capped us)) (target 𝟘 (capped us)) (uncertainty 𝟘 (capped us))
+unfolding tests val computes
+capped_sum us h b =
+    (sum_error zero 𝟘 𝟘 (capped us) ((tt, tt), tt) (valid us h)
+        (initial_budget (budget (capped us)) b)).0

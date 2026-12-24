@@ -1,0 +1,190 @@
+-- One coordinate of a complete row. Keep the running local and global
+-- errors separate until the final accumulate, including aliases.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteback as V
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientUpdate as U
+from Physics use accumulate, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ℝ_algebra
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵣ◌
+from reals.Solver.Order use neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+
+-- Reference component and absolute error bound.
+abbrev pub Ref : Type 1
+Ref = ℝ × ℝ
+
+abbrev pub Tracks : Float → Ref → Type 0
+Tracks x p = E.Estimate x p.0 p.1
+
+abbrev pub Field : Type 1
+Field = ℕ → Ref
+
+abbrev pub Matches : Z.Field → Field → Type 0
+Matches g v = (j : ℕ) → Tracks (g j) (v j)
+
+abbrev pub put : Field → ℕ → Ref → Field
+put v k p j = cond (eqb j k) p (v j)
+
+select : (b : Bool) (x y : Float) (p q : Ref) → Tracks x p → Tracks y q →
+    Tracks (cond b x y) (cond b p q)
+select true x y p q left right = left
+select false x y p q left right = right
+
+pub store : (g : Z.Field) (v : Field) (k : ℕ) (x : Float) (p : Ref) →
+    Matches g v → Tracks x p → Matches (Z.store g k x) (put v k p)
+store g v k x p incoming at_k j =
+    select (eqb j k) x (g j) p (v j) at_k (incoming j)
+
+abbrev pub next : Ref → Bool → ℝ → ℝ → Float → Float → Ref
+next prior on s t a d =
+    (prior.0 + cond on s 𝟘 + t * real d, prior.1 + U.propagated on a d)
+
+pub update : (on : Bool) (old r a d : Float) (out : U.Result) (prior : Ref) (s t : ℝ) →
+    V.Check on old r a d out → Tracks old prior →
+    (on ≡ true → abs (real r - s) ≤ U.radial_error) → abs (real a - t) ≤ rat (bit 30) →
+    Tracks out.2 (next prior on s t a d)
+update on old r a d out prior s t check incoming radial angular =
+    let facts = (V.read_update on old r a d out check).0 in
+    let local = U.transfer on old r a d out s t facts radial angular in
+    let limits = of_abs_le _ _ incoming.1 & of_abs_le _ _ local in
+    (facts.0.2, abs_le _ _ (lin limits (reify atom) unfold follows in tt)
+                           (lin limits (reify atom) unfold follows in tt))
+
+-- Zero on the represented path need not be zero in the reference.
+abbrev pub omitted : Ref → ℝ → Float → Ref
+omitted p t d = (p.0 + t * real d, p.1 + abs (t * real d))
+
+pub skip : (x : Float) (p : Ref) (t : ℝ) (d : Float) →
+    Tracks x p → Tracks x (omitted p t d)
+skip x p t d before =
+    let q = t * real d in
+    let limits = of_abs_le _ _ before.1 & ≤-abs ℝ_algebra q & neg-≤-abs ℝ_algebra q in
+    (before.0, abs_le _ _ (lin limits (reify atom) unfold follows in tt)
+                          (lin limits (reify atom) unfold follows in tt))
+
+abbrev pub attach : G.Coordinate → Field → Float → ℝ → V.Side → Field
+attach axis v a t V.absent = v
+attach axis v a t (V.skipped k d) = put v k (omitted (v k) t (d axis))
+attach axis v a t (V.called k d out) = put v k (next (v k) false 𝟘 t a (d axis))
+
+pub scatter : (axis : G.Coordinate) (g : Z.Field) (v : Field) (a : Float)
+    (t : ℝ) (side : V.Side) → Matches g v → V.SideCheck axis g a side →
+    abs (real a - t) ≤ rat (bit 30) →
+    Matches (V.scatter axis g side) (attach axis v a t side)
+scatter axis g v a t V.absent before check angular = before
+scatter axis g v a t (V.skipped k d) before check angular = λ j.
+    let saved = skip (g k) (v k) t (d axis) (before k) in
+    let kept : cond (eqb j k) (g k) (g j) ≡ g j = grind_qf in
+    subst (λ x. Tracks x (put v k (omitted (v k) t (d axis)) j)) kept
+        (store g v k (g k) (omitted (v k) t (d axis)) before saved j)
+scatter axis g v a t (V.called k d out) before check angular =
+    let saved = update false (g k) zero a (d axis) (out axis) (v k) 𝟘 t
+        check.1 (before k) (λ bad. absurd (false≢true bad)) angular in
+    store g v k (out axis).2 (next (v k) false 𝟘 t a (d axis)) before saved
+
+-- Reference radial component and angular partial in contact order.
+-- Both writes at a contact use one angular partial. Directions are
+-- represented words. Geometry and branch changes require separate bounds.
+abbrev pub Inputs : List V.Hit → Type 1
+Inputs [] = Unit
+Inputs (h ∷ hs) = (ℝ × ℝ) × Inputs hs
+
+abbrev pub Direction : G.Coordinate → V.Side → Type 0
+Direction axis V.absent = Unit
+Direction axis (V.skipped k d) = Good (d axis)
+Direction axis (V.called k d out) = Unit
+
+abbrev pub Accurate : G.Coordinate → (hs : List V.Hit) → Inputs hs → Type 0
+Accurate axis [] ps = Unit
+Accurate axis (h ∷ hs) ps =
+    (abs (real (V.radial axis h) - ps.0.0) ≤ U.radial_error) ×
+    (abs (real (V.angular h) - ps.0.1) ≤ rat (bit 30)) ×
+    Direction axis h.side × Accurate axis hs ps.1
+
+abbrev pub expected : G.Coordinate → Ref → Field → (hs : List V.Hit) →
+    Inputs hs → Ref × Field
+expected axis p v [] ps = (p, v)
+expected axis p v (h ∷ hs) ps =
+    expected axis (next p true ps.0.0 ps.0.1 (V.angular h) (h.derivative axis))
+        (attach axis v (V.angular h) ps.0.1 h.side) hs ps.1
+
+pub walk : (axis : G.Coordinate) (old : Float) (g : Z.Field) (p : Ref) (v : Field)
+    (hs : List V.Hit) (ps : Inputs hs) → V.Calls axis old g hs →
+    Tracks old p → Matches g v → Accurate axis hs ps →
+    let actual = V.walk axis old g hs in
+    let target = expected axis p v hs ps in
+    Tracks actual.0 target.0 × Matches actual.1 target.1
+walk axis old g p v [] ps calls local incoming ok = (local, incoming)
+walk axis old g p v (h ∷ hs) ps calls local incoming ok =
+    let a = V.angular h in
+    let d = h.derivative axis in
+    let t = ps.0.1 in
+    let primary = update true old (V.radial axis h) a d (h.updated axis) p ps.0.0 t
+        calls.0 local (λ _. ok.0) ok.1 in
+    let side = scatter axis g v a t h.side incoming calls.1 ok.1 in
+    walk axis (h.updated axis).2 (V.scatter axis g h.side)
+        (next p true ps.0.0 t a d) (attach axis v a t h.side) hs ps.1 calls.2 primary side ok.3
+
+abbrev pub combine : Ref → Ref → ℚ → Float → Ref
+combine prior local bound x =
+    (prior.0 + local.0, prior.1 + local.1 + rat (E.loss bound x))
+
+abbrev pub Space : ℚ → ℕ → Float × Z.Field → Type 0
+Space bound i actual = (Q.abs (val (actual.1 i)) ≤ᵣ bound) × E.Room bound actual.0
+
+abbrev pub finish : ℚ → ℕ → Float → Ref × Field → Field
+finish bound i x target = put target.1 i (combine (target.1 i) target.0 bound x)
+
+pub commit : (axis : G.Coordinate) (old : Float) (g : Z.Field) (p : Ref) (v : Field)
+    (i : ℕ) (bound : ℚ) (hs : List V.Hit) (ps : Inputs hs) → V.Calls axis old g hs →
+    Tracks old p → Matches g v → Accurate axis hs ps →
+    let actual = V.walk axis old g hs in
+    Space bound i actual → Matches (V.commit axis old g i hs)
+        (finish bound i actual.0 (expected axis p v hs ps))
+commit axis old g p v i bound hs ps calls local incoming ok space =
+    let actual = V.walk axis old g hs in
+    let target = expected axis p v hs ps in
+    let done = walk axis old g p v hs ps calls local incoming ok in
+    let current = done.1 i in
+    let prior = target.1 i in
+    let saved = accumulate (actual.1 i) actual.0 in
+    let add = E.preserve (actual.1 i) actual.0 saved bound prior.0 prior.1 target.0.0 target.0.1
+        ((current.0, space.0), current.1) done.0 space.1 refl in
+    store actual.1 target.1 i saved (combine prior target.0 bound actual.0)
+        done.1 (add.1.0.0, add.1.1)
+
+-- Recover the update checks from the same fused execution that supplies
+-- the ordered hits, signed displacements and accumulated energy.
+pub row : (axis : G.Coordinate) (m : R.Model) (extra : K.Extra) (s : Float)
+    (old : V.Point) (g : X.Fields) (ks : List I.Key) (log : T.Journal (R.batch m R.scan ks))
+    (p : Ref) (v : Field) (i : ℕ) (bound : ℚ) →
+    X.Trace m extra s old g ks log → Tracks (old axis) p → Matches (g axis) v →
+    let hs = K.hits extra (K.items (R.batch m R.scan ks) log) in
+    (ps : Inputs hs) → Accurate axis hs ps →
+    let actual = V.walk axis (old axis) (g axis) hs in
+    Space bound i actual → Matches (V.commit axis (old axis) (g axis) i hs)
+        (finish bound i actual.0 (expected axis p v hs ps))
+row axis m extra s old g ks log p v i bound trace local incoming ps ok space =
+    let hs = K.hits extra (K.items (R.batch m R.scan ks) log) in
+    let calls = (X.reconstruct m extra s old g ks log trace).1 axis in
+    commit axis (old axis) (g axis) p v i bound hs ps calls local incoming ok space

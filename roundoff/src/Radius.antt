@@ -1,0 +1,45 @@
+-- Compare the actual rounded radius with the nonnegative real root.
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Root use rounded_root
+from Physics use radius
+from RattleFloats.Ieee use Float
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-mul, rat_nonneg, rat_mono, ℝ_algebra
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use root, val
+from reals.Analysis.Sqrt use sqrt, sqrt_nonneg, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat
+from reals.Solver.Order use ≤_of_squares
+
+pub sqrt_error : (x : Float) → Good x → Q.◌≤◌ Q.𝟘 (val x) → Q.◌≤◌ (val x) (nat 1046529)
+    → Bounded (radius x) (nat 1024) × Q.◌≤◌ Q.𝟘 (val (radius x))
+        × (abs (rat {R = ℝ} (val (radius x)) - sqrt (rat (val x))) ≤ rat (bit 41))
+sqrt_error x valid pos small =
+    let (safe, nonneg, bounds) = rounded_root x valid pos small in
+    let q = val x in
+    let y = val (radius x) in
+    let r = root q in
+    let high = Q.◌+◌ r root_slack in
+    let (l, h) = root_squares q pos in
+    let sq = sqrt-mul-sqrt_of_nonneg (rat {R = ℝ} q) (rat_nonneg q pos) in
+    let below : rat {R = ℝ} r ≤ sqrt (rat q) =
+        ≤_of_squares ℝ_algebra _ _ (sqrt_nonneg _)
+            (rw (sq, ← rat-mul r r) (rat_mono _ _ l)) in
+    let positive : Q.◌≤◌ Q.𝟘 high = S.lin (root_nonneg q) (reify S.atom) unfold S.follows in tt in
+    let above : sqrt (rat {R = ℝ} q) ≤ rat high =
+        ≤_of_squares ℝ_algebra _ _ (rat_nonneg high positive)
+            (rw (sq, ← rat-mul high high) (rat_mono _ _ h)) in
+    let lo : rat {R = ℝ} high ≤ rat y + rat (bit 41) =
+        rw (← rat-add y (bit 41)) (rat_mono _ _ (S.lin bounds.1 (reify S.atom) unfold S.follows in tt)) in
+    let hi : rat {R = ℝ} y ≤ rat r + rat (bit 41) =
+        rw (← rat-add r (bit 41)) (rat_mono _ _ (S.lin bounds.0 (reify S.atom) unfold S.follows in tt)) in
+    (safe, nonneg, abs_le _ _ (lin (lo & above) (reify atom) unfold follows in tt)
+                              (lin (hi & below) (reify atom) unfold follows in tt))

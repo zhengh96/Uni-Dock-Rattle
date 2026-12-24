@@ -1,0 +1,181 @@
+-- A row represents the complete squared difference less one radius square.
+from Prim.Native.Nat use suc, ℕ, ◌+◌ as ◌+ₙ◌, ◌*◌ as ◌*ₙ◌, ◌<◌ as ◌<ₙ◌, ◌≤◌
+from DockRoundoff.Bins use embed, pass_negative, signed_add, signed_mul
+from DockRoundoff.Buffer use axis_width, blank, blank_cap, blank_value, blank_width, outer_width, width
+from DockRoundoff.Carry use Neg, base, pass, value
+from DockRoundoff.Distance use Pairs, count, exact2
+from DockRoundoff.Encoding use axis, axis_encoded, encode, encoded
+from DockRoundoff.Expansion use Axis, Digits, Encodes, apply_axis, axis_value, decode,
+    outer, outer_value, scale, sq
+from DockRoundoff.Limits use Cap, PairOK, Regular, axis_bound, axis_size, encoding_bound,
+    outer_bound
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use floor_div, magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use floor_div-modulo, modulo-lt
+from reals.Rational.Rat use ℚ, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, ◌≡◌
+
+abbrev deduct : Digits → List ℤ → List ℤ
+deduct r ds = outer (negsuc 0) r r ds
+
+abbrev row : Axis → Axis → Axis → Digits → List ℤ
+row x y z r = deduct r (apply_axis z (apply_axis y (apply_axis x (blank 161))))
+
+pub term_value : (x y z : Axis) (r : Digits) (a b c radius : ℚ)
+    → Encodes x a → Encodes y b → Encodes z c → decode r ≡ scale * radius
+    → embed (value (row x y z r)) ≡ sq scale * (sq a + sq b + sq c - sq radius)
+term_value x y z r a b c radius X Y Z R =
+    let one = apply_axis x (blank 161) in
+    let two = apply_axis y one in
+    rw (outer_value (negsuc 0) r r (apply_axis z two), axis_value z two,
+        axis_value y one, axis_value x (blank 161), blank_value 161, X, Y, Z, R)
+        (ring (reify atom) unfold alike in tt)
+
+pub term_bounds : (x y z : Axis) (r : Digits) → PairOK x → PairOK y → PairOK z → Regular r
+    → (width (row x y z r) ≡ 161) × Cap 526921156402348032 (row x y z r)
+term_bounds x y z r X Y Z R =
+    let one = apply_axis x (blank 161) in
+    let two = apply_axis y one in
+    let three = apply_axis z two in
+    let a = axis_width x (blank 161) X (blank_width 161) in
+    let b = axis_width y one Y a in
+    let c = axis_width z two Z b in
+    let p = axis_bound x (blank 161) 0 X (blank_cap 161) in
+    let q = axis_bound y one (36 *ₙ base *ₙ base) Y p in
+    let t = axis_bound z two (72 *ₙ base *ₙ base) Z q in
+    let u = base *ₙ base in
+    let bound = outer_bound (negsuc 0) r r three (108 *ₙ u) u omega R.0 R.0 t in
+    (outer_width (negsuc 0) r r three R.1 R.1 c,
+     subst (λ n. Cap (108 *ₙ u +ₙ n *ₙ (n *ₙ u)) (row x y z r)) R.2 bound)
+
+abbrev combine : List ℤ → List ℤ → List ℤ
+combine [] ys = ys
+combine (x ∷ xs) [] = x ∷ xs
+combine (x ∷ xs) (y ∷ ys) = (x +ℤ y) ∷ combine xs ys
+
+head_value : (x : ℤ) (xs : List ℤ) → embed (value (x ∷ xs)) ≡ embed x + embed (pos base) * embed (value xs)
+head_value x xs = rw (signed_add x (pos base *ℤ value xs), signed_mul (pos base) (value xs)) refl
+
+pub merge_value : (xs ys : List ℤ) → embed (value (combine xs ys)) ≡ embed (value xs) + embed (value ys)
+merge_value [] ys = ring (reify atom) unfold alike in tt
+merge_value (x ∷ xs) [] = ring (reify atom) unfold alike in tt
+merge_value (x ∷ xs) (y ∷ ys) =
+    rw (head_value (x +ℤ y) (combine xs ys), signed_add x y, merge_value xs ys,
+        head_value x xs, head_value y ys) (ring (reify atom) unfold alike in tt)
+
+abbrev pub Pair : Type 0
+Pair = Float × Float × Float × Float × Float × Float
+
+abbrev pub finite : Pairs → Type 0
+finite [] = Unit
+finite (p ∷ ps) = Good p.0 × Good p.1 × Good p.2 × Good p.3 × Good p.4 × Good p.5 × finite ps
+
+abbrev pub distance : Pair → ℚ
+distance p = exact2 p.0 p.1 p.2 p.3 p.4 p.5
+
+abbrev pub total_distance : Pairs → ℚ
+total_distance [] = 𝟘
+total_distance (p ∷ ps) = (distance p + total_distance ps)
+
+abbrev term : Pair → Float → List ℤ
+term p r = row (axis p.0 p.3) (axis p.1 p.4) (axis p.2 p.5) (encode (pos 1) r)
+
+abbrev pub collect : Pairs → Float → List ℤ → List ℤ
+collect [] r bs = bs
+collect (p ∷ ps) r bs = collect ps r (combine bs (term p r))
+
+pub many_value : (ps : Pairs) (r : Float) (bs : List ℤ) → finite ps → Good r
+    → embed (value (collect ps r bs)) ≡
+      sq scale * (total_distance ps - sq (val r) * count ps) + embed (value bs)
+many_value [] r bs H R = ring (reify atom) unfold alike in tt
+many_value (p ∷ ps) r bs H R =
+    let A = axis_encoded p.0 p.3 H.0 H.3 in
+    let B = axis_encoded p.1 p.4 H.1 H.4 in
+    let C = axis_encoded p.2 p.5 H.2 H.5 in
+    let rad : decode (encode (pos 1) r) ≡ scale * val r =
+        rw (encoded (pos 1) r R) (ring (reify atom) unfold alike in tt) in
+    let v = term_value (axis p.0 p.3) (axis p.1 p.4) (axis p.2 p.5) (encode (pos 1) r)
+        _ _ _ _ A B C rad in
+    rw (many_value ps r (combine bs (term p r)) H.6 R, merge_value bs (term p r), v)
+        (ring (reify atom) unfold alike in tt)
+
+abbrev pub counter : Pairs → ℕ
+counter [] = 0
+counter (p ∷ ps) = suc (counter ps)
+
+abbrev room : ℕ
+room = 10633823966279326983230456482242756608
+
+abbrev per : ℕ
+per = 526921156402348032
+
+abbrev reserve : ℕ
+reserve = 316912650057057350374175801344
+
+merge_bound : (xs ys : List ℤ) (h : ℕ) → width xs ≡ width ys → Cap h xs → Cap per ys
+    → (width (combine xs ys) ≡ width xs) × Cap (h +ₙ per) (combine xs ys)
+merge_bound [] [] h eq X Y = (refl, tt)
+merge_bound [] (y ∷ ys) h eq X Y = absurd omega
+merge_bound (x ∷ xs) [] h eq X Y = absurd omega
+merge_bound (x ∷ xs) (y ∷ ys) h eq X Y =
+    let next = merge_bound xs ys h omega X.1 Y.1 in
+    (omega next.0, (omega (integers, X.0, Y.0), next.1))
+
+widen : (h : ℕ) (xs : List ℤ) → h ≤ room → Cap h xs → Cap room xs
+widen h [] lim X = tt
+widen h (x ∷ xs) lim X = (omega X.0, widen h xs lim X.1)
+
+pub many_bounds : (ps : Pairs) (r : Float) (bs : List ℤ) (h : ℕ)
+    → finite ps → Good r → width bs ≡ 161 → Cap h bs → h +ₙ counter ps *ₙ per ≤ room
+    → (width (collect ps r bs) ≡ 161) × Cap room (collect ps r bs)
+many_bounds [] r bs h H R width_ok bound fits = (width_ok, widen h bs omega bound)
+many_bounds (p ∷ ps) r bs h H R width_ok bound fits =
+    let a = axis_size p.0 p.3 H.0 H.3 in
+    let b = axis_size p.1 p.4 H.1 H.4 in
+    let c = axis_size p.2 p.5 H.2 H.5 in
+    let ok = term_bounds (axis p.0 p.3) (axis p.1 p.4) (axis p.2 p.5) (encode (pos 1) r)
+        a b c (encoding_bound (pos 1) r omega R) in
+    let more = merge_bound bs (term p r) h (omega ok.0) bound ok.1 in
+    many_bounds ps r (combine bs (term p r)) (h +ₙ per) H.6 R (omega more.0) more.1 omega
+
+pub wide_step : (c x : ℤ) → magnitude c ≤ reserve → magnitude x ≤ room
+    → (magnitude (c +ℤ x) <ₙ 170141183460469231731687303715884105728)
+      × (magnitude (floor_div (c +ℤ x) base) ≤ reserve)
+wide_step c x C X =
+    let eq = floor_div-modulo base omega (c +ℤ x) in
+    let small = modulo-lt base omega (c +ℤ x) in
+    (omega integers, omega (integers, eq, small))
+
+abbrev pub Wide : ℤ → List ℤ → Type 0
+Wide c [] = magnitude c ≤ reserve
+Wide c (x ∷ xs) = (magnitude (c +ℤ x) <ₙ 170141183460469231731687303715884105728)
+    × Wide (floor_div (c +ℤ x) base) xs
+
+wide_pass : (c : ℤ) (xs : List ℤ) → magnitude c ≤ reserve → Cap room xs → Wide c xs
+wide_pass c [] h cap = h
+wide_pass c (x ∷ xs) h cap =
+    let ok = wide_step c x h cap.0 in
+    (ok.0, wide_pass (floor_div (c +ℤ x) base) xs ok.1 cap.1)
+
+pub exact_rmsd : (ps : Pairs) (r : Float) → finite ps → Good r
+    → counter ps <ₙ 18446744073709551616
+    → let bins = collect ps r (blank 161) in
+      let yes = Neg (pass (pos 0) (collect ps r (blank 161))) in
+      let near = total_distance ps < sq (val r) * count ps in
+      (width bins ≡ 161) × Wide (pos 0) bins × (yes → near) × (near → yes)
+exact_rmsd ps r H R fits =
+    let bins = collect ps r (blank 161) in
+    let ok = many_bounds ps r (blank 161) 0 H R (blank_width 161) (blank_cap 161) omega in
+    let end = pass_negative bins in
+    let eq = many_value ps r (blank 161) H R in
+    let near = total_distance ps < sq (val r) * count ps in
+    let smaller : embed (value bins) < 𝟘 → near =
+        rw (eq, blank_value 161) (λ h. lin h (reify atom) unfold follows in tt) in
+    let negative : near → embed (value bins) < 𝟘 =
+        rw (eq, blank_value 161) (λ h. lin h (reify atom) unfold follows in tt) in
+    (ok.0, wide_pass (pos 0) bins omega ok.1, λ h. smaller (end.0 h), λ h. end.1 (negative h))

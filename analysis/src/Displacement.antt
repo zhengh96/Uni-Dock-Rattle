@@ -1,0 +1,113 @@
+-- From componentwise output tolerances to a score allowance for signed restraints.
+from DockAnalysis.Alignment use Close, Rows, amplitude, before, table_error, written
+from DockAnalysis.Geometry use Vector, dot, norm
+from DockAnalysis.Motion use cross
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul_nonneg, reify, ≤_trans
+from reals.Field.Size use add_nonneg, square_nonneg, ≤±-add, ≤±-mul, ≤±_of_abs-≤
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, of_≡, over, ◌&◌
+from reals.Solver.Order use abs-square, ≤_of_squares
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub offset : Vector → Vector → Vector
+offset a b = (a.0 - b.0, a.1 - b.1, a.2 - b.2)
+
+nonnegative : (a : Vector) → 𝟘 ≤ dot a a
+nonnegative a = add_nonneg _ _ (add_nonneg _ _ (square_nonneg _) (square_nonneg _)) (square_nonneg _)
+
+exact : (a : Vector) → norm a * norm a ≡ dot a a
+exact a = sqrt-mul-sqrt_of_nonneg _ (nonnegative a)
+
+pub lagrange : (a b : Vector) → dot a b * dot a b + dot (cross a b) (cross a b) ≡ dot a a * dot b b
+lagrange a b = go a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (x y z u v w : ℝ) →
+        let a : Vector = (x, y, z) in let b : Vector = (u, v, w) in
+        dot a b * dot a b + dot (cross a b) (cross a b) ≡ dot a a * dot b b
+    go = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+pub dot_bound : (a b : Vector) → dot a b ≤ norm a * norm b
+dot_bound a b = ≤_of_squares (algebra ℝ) _ _ (mul_nonneg _ _ (sqrt_nonneg _) (sqrt_nonneg _))
+    (rw (product (norm a) (norm b), exact a, exact b)
+       (bound (dot a b) _ _ _ (nonnegative (cross a b)) (lagrange a b)))
+  where
+    product : (x y : ℝ) → x * y * (x * y) ≡ x * x * (y * y)
+    product = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+    bound : (u q x y : ℝ) → 𝟘 ≤ q → u * u + q ≡ x * y → u * u ≤ x * y
+    bound = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) λ h k.
+        lin (h & of_≡ k) unfold follows in tt
+
+pub reverse_squared : (a b : Vector) →
+    (norm a - norm b) * (norm a - norm b) ≤ dot (offset a b) (offset a b)
+reverse_squared a b =
+    rw (expand a.0 a.1 a.2 b.0 b.1 b.2)
+       (reduce (norm a) (norm b) (dot a b) _ _ (dot_bound a b) (exact a) (exact b))
+  where
+    expand : (x y z u v w : ℝ) →
+        let a : Vector = (x, y, z) in let b : Vector = (u, v, w) in
+        dot (offset a b) (offset a b) ≡ dot a a + dot b b - (dot a b + dot a b)
+    expand = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+    reduce : (x y z u v : ℝ) → z ≤ x * y → x * x ≡ u → y * y ≡ v
+        → (x - y) * (x - y) ≤ u + v - (z + z)
+    reduce = over (algebra ℝ) 5 _ λ ρ. simp reify λ h p q.
+        lin (h & of_≡ p & of_≡ q) unfold follows in tt
+
+abbrev pub radius : ℝ → ℝ
+radius h = sqrt (h * h + h * h + h * h)
+
+abbrev pub Rounded : ℝ → Vector → Vector → Type 0
+Rounded h a b = (a.0 - b.0 ≤± h) × (a.1 - b.1 ≤± h) × (a.2 - b.2 ≤± h)
+
+pub displacement : (h : ℝ) (a b : Vector) → Rounded h a b → norm a - norm b ≤± radius h
+displacement h a b near =
+    let sq = square_nonneg h in
+    let r = sqrt-mul-sqrt_of_nonneg _ (add_nonneg _ _ (add_nonneg _ _ sq sq) sq) in
+    let x = ≤±-mul _ _ _ _ near.0 near.0 in
+    let y = ≤±-mul _ _ _ _ near.1 near.1 in
+    let z = ≤±-mul _ _ _ _ near.2 near.2 in
+    let bound = ≤±-add _ _ _ _ (≤±-add _ _ _ _ x y) z in
+    ≤±_of_abs-≤ _ _ (≤_of_squares (algebra ℝ) _ _ (sqrt_nonneg _)
+        (rw (abs-square (algebra ℝ) (norm a - norm b), r)
+           (≤_trans _ _ _ (reverse_squared a b) bound.1)))
+
+cancel : (x y t : ℝ) → (x - t) - (y - t) ≡ x - y
+cancel = over (algebra ℝ) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+pub fixed_target : (h : ℝ) (a b t : Vector) → Rounded h a b
+    → norm (offset a t) - norm (offset b t) ≤± radius h
+fixed_target h a b t near = displacement h (offset a t) (offset b t)
+    (rw (cancel a.0 b.0 t.0, cancel a.1 b.1 t.1, cancel a.2 b.2 t.2) near)
+
+-- Each row stores amplitude, original point, output point and fixed target.
+abbrev pub Positions : Type 1
+Positions = List (ℝ × Vector × Vector × Vector)
+
+abbrev pub projected : Positions → Rows {R = ℝ}
+projected [] = []
+projected (q ∷ qs) =
+    (q.0, norm (offset q.1 q.3), norm (offset q.2 q.3)) ∷ projected qs
+
+abbrev pub Precision : ℝ → Positions → Type 0
+Precision h [] = Unit
+Precision h (q ∷ qs) = Rounded h q.2 q.1 × Precision h qs
+
+pub project_close : (h : ℝ) (qs : Positions) → Precision h qs → Close (radius h) (projected qs)
+project_close h [] ok = tt
+project_close h (q ∷ qs) ok = (fixed_target h q.2 q.1 q.3 ok.0, project_close h qs ok.1)
+
+pub printed_error : (h p label : ℝ) (qs : Positions) → Precision h qs
+    → label - before (projected qs) ≤± p
+    → label - written (projected qs) ≤± p + (rat (3 // 4) * radius h) * amplitude (projected qs)
+printed_error h p label qs ok printed =
+    combine _ _ _ _ _ printed (table_error (radius h) (projected qs) (project_close h qs ok))
+  where
+    combine : (x y z p q : ℝ) → x - y ≤± p → z - y ≤± q → x - z ≤± p + q
+    combine = over (algebra ℝ) 5 _ λ ρ. simp reify λ a b.
+        (lin (a.0 & b.1) unfold follows in tt, lin (a.1 & b.0) unfold follows in tt)

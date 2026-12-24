@@ -1,0 +1,144 @@
+-- The two branches at saturation are exact. The linear part rounds both
+-- differences and divisions, including the calculation of the interval width.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Bounded
+from Physics use fall, rate, response, slope, zero
+use RattleFloats.Ieee as F
+from RattleFloats.Code use div, done, lit, sub
+from RattleFloats.Ieee use Float, le
+from RattleFloats.Proofs.Bounds use true_of_T, val_mono
+from RattleFloats.Proofs.FloatOps use le_iff
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use mul_nonneg, total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval, value-norm
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub budget : ℚ
+budget = 1 // (2 ^ 42)
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 8), limit (nat 8), limit (nat 8), limit (nat 2) ]
+
+abbrev rhs : Expr
+rhs = P.lit 1 1 ⊕ (var 1 ⊗ var 3)
+
+abbrev setting : Setting
+setting = record {
+    ranges = []; rules = [ (2, 3, P.norm rhs) ]; rounds = 4; given = 4; small = 1 // (2 ^ 100);
+}
+
+abbrev code : List Step
+code = (sub 2 1 λ w. sub 2 0 λ y. div y w (var 3) λ v.
+        lit 0xbff0000000000000 λ m. div m w (var 3) λ g. done) 3
+
+abbrev claims : List Claim
+claims = [
+    record { computed = var 5; wanted = (var 2 ⊕ ⊖ (var 0)) ⊗ var 3; most = budget; powers = [] },
+    record { computed = var 7; wanted = ⊖ (var 3); most = budget; powers = [] }
+]
+
+switch_checked : T (accepts setting atoms [ var 0, var 1, var 2 ] code claims)
+unfolding tests
+switch_checked = tt
+
+inverse : (a b : ℚ) → 1 // 2 ≤ b - a → let q = inv (b - a) in
+    (abs q ≤ nat 2) × (b * q ≡ 1 // 1 + a * q)
+inverse a b h =
+    let w = b - a in
+    let q = inv w in
+    let pos : 𝟘 < w = lin h (reify atom) unfold follows in tt in
+    let eq = mul-inv_of_pos w pos in
+    let qp : 𝟘 ≤ q = total q 𝟘 (inv-pos w pos) in
+    let slack : 𝟘 ≤ w - 1 // 2 = lin h (reify atom) unfold follows in tt in
+    let prod = mul_nonneg _ _ slack qp in
+    let ab : abs q ≡ q = abs_of_nonneg ℚ_algebra q qp in
+    (lin (eq & prod & ab) (reify atom) unfold follows in tt,
+     lin eq (reify atom) unfold follows in tt)
+
+pub interior : (x a b : Float) → Bounded x (nat 8) → Bounded a (nat 8) → Bounded b (nat 8)
+    → 1 // 2 ≤ val b - val a
+    → let q = inv (val b - val a) in
+      Within (fall x a b) ((val b - val x) * q) budget × Within (rate a b) (neg q) budget
+unfolding tests eval val
+interior x a b X A B wide =
+    let xs = [ x, a, b ] in
+    let q = inv (val b - val a) in
+    let ρ = [ val x, val a, val b, q ] in
+    let (tight, solve) = inverse (val a) (val b) wide in
+    let (good, holds) = accurate setting atoms [ var 0, var 1, var 2 ] code claims switch_checked
+        [] ρ xs tt refl
+        (size _ (val x) (unfold computes in tt) X.1,
+         (size _ (val a) (unfold computes in tt) A.1,
+          (size _ (val b) (unfold computes in tt) B.1, (size _ q (unfold computes in tt) tight, tt))))
+        (solve ∙ sym (value-norm ℚ_algebra ρ rhs), tt)
+        ((X.0, refl), ((A.0, refl), ((B.0, refl), tt))) tt in
+    ((good_at (run code xs) 5 good, holds.0), (good_at (run code xs) 7 good, holds.1.0))
+
+abbrev unity : Float
+unity = F.of_bits F.binary64 0x3ff0000000000000
+
+abbrev pub Flat : Float → Float → ℚ → Type 0
+Flat v g y = Good v × Good g × (val v ≡ y) × (val g ≡ 𝟘)
+
+abbrev pub Specification : ℚ → ℚ → ℚ → Float → Float → Type 0
+Specification x a b v g =
+    (x ≤ a → Flat v g 𝟙) ×
+    (b ≤ x → Flat v g 𝟘) ×
+    (a < x → x < b → let q = inv (b - a) in
+        Within v ((b - x) * q) budget × Within g (neg q) budget)
+
+-- The logical partition is on the exact rational values, including both ties.
+branches : (x a b : Float) (low high : Bool)
+    → Bounded x (nat 8) → Bounded a (nat 8) → Bounded b (nat 8)
+    → 1 // 2 ≤ val b - val a → le x a ≡ low → le b x ≡ high
+    → Specification (val x) (val a) (val b) (response x a b) (slope x a b)
+branches x a b true high X A B gap lo hi =
+    let left = val_mono x a X.0.0 A.0.0 lo in
+    let ok : Flat (response x a b) (slope x a b) 𝟙 =
+        subst (λ hit. Flat
+            (cond hit unity (cond (le b x) zero (fall x a b)))
+            (cond hit zero (cond (le b x) zero (rate a b))) 𝟙) (sym lo)
+            (unfold tests val computes in ((tt,tt), (tt,tt), refl, refl)) in
+    ((λ _. ok),
+     (λ right. absurd (lin (left & gap & right) (reify atom) unfold follows in tt)),
+     (λ above _. absurd (above left)))
+branches x a b false true X A B gap lo hi =
+    let right = val_mono b x B.0.0 X.0.0 hi in
+    let ok : Flat (response x a b) (slope x a b) 𝟘 =
+        subst₂ (λ l h. Flat
+            (cond l unity (cond h zero (fall x a b)))
+            (cond l zero (cond h zero (rate a b))) 𝟘) (sym lo) (sym hi)
+            (unfold tests val computes in ((tt,tt), (tt,tt), refl, refl)) in
+    ((λ left. absurd (lin (left & gap & right) (reify atom) unfold follows in tt)),
+     (λ _. ok), (λ _ below. absurd (below right)))
+branches x a b false false X A B gap lo hi =
+    let q = inv (val b - val a) in
+    let ok = subst₂ (λ l h.
+        Within (cond l unity (cond h zero (fall x a b)))
+            ((val b - val x) * q) budget ×
+        Within (cond l zero (cond h zero (rate a b))) (neg q) budget)
+        (sym lo) (sym hi) (interior x a b X A B gap) in
+    ((λ p. absurd (false≢true (sym lo ∙ true_of_T _ ((le_iff x a X.0.0 A.0.0).1 p)))),
+     (λ p. absurd (false≢true (sym hi ∙ true_of_T _ ((le_iff b x B.0.0 X.0.0).1 p)))),
+     (λ _ _. ok))
+
+pub switch_error : (x a b : Float)
+    → Bounded x (nat 8) → Bounded a (nat 8) → Bounded b (nat 8)
+    → 1 // 2 ≤ val b - val a
+    → Specification (val x) (val a) (val b) (response x a b) (slope x a b)
+switch_error x a b X A B gap =
+    branches x a b (le x a) (le b x) X A B gap refl refl

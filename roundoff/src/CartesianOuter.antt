@@ -1,0 +1,183 @@
+-- A frame carries its grid-generated batch and the exact dependent
+-- readings. Interpret it before transport into the direct-scan model.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJoint as J
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as L
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianStitchRows as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallJoint as H
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Wall coordinates are the ligand coordinates. Use the unpadded faces
+-- of the very same pocket that determines the receptor roster and grid.
+abbrev pub Calls : B.Setup → Float → List B.Frame → F.Returns → Type 0
+Calls c s [] out = Unit
+Calls c s (f ∷ fs) out =
+    O.Receipt (F.point c.model f.0) c.pocket.low c.pocket.high (out f.0) ×
+    N.accumulate s (out f.0).0 f.1 ×
+    Calls c (X.last f.1 f.2.0 f.2.1) fs out
+
+abbrev pub terminal : Float → List B.Frame → Float
+terminal s [] = s
+terminal s (f ∷ fs) = terminal (X.last f.1 f.2.0 f.2.1) fs
+
+abbrev pub blocks : List B.Frame → F.Returns → K.Extra → List W.Block
+blocks [] out extra = []
+blocks (f ∷ fs) out extra =
+    W.ligand f.0 (F.gradients out f.0) (K.hits extra (K.items f.2.0 f.2.1)) ∷ blocks fs out extra
+
+abbrev pub words : List B.Frame → F.Returns → List Float
+words [] out = []
+words (f ∷ fs) out =
+    (out f.0).0 ∷ (K.words (K.items f.2.0 f.2.1) ++ words fs out)
+
+abbrev pub events : B.Setup → List B.Frame → F.Returns → E.Events
+events c [] out = []
+events c (f ∷ fs) out =
+    let wall = F.walls c.model c.pocket.low c.pocket.high out in
+    S.event (wall f.0) f.1 ∷ (T.events f.2.0 f.2.1 ++ events c fs out)
+
+pub align_calls : (c : B.Setup) (s : Float) (ids : List ℕ) (logs : B.Logs c ids) (out : F.Returns)
+    → Calls c s (B.frames c ids logs) out →
+    F.Calls s c.model (B.grid c) ids (B.reference c) logs c.pocket.low c.pocket.high out
+align_calls c s [] logs out calls = tt
+align_calls c s (i ∷ ids) logs out calls =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    let z = X.last logs.0.0 ps logs.0.1 in
+    (calls.0, calls.1, align_calls c z ids logs.1 out calls.2)
+
+pub align_end : (c : B.Setup) (s : Float) (ids : List ℕ) (logs : B.Logs c ids)
+    → terminal s (B.frames c ids logs) ≡
+      X.end_state s c.model (B.grid c) ids (B.reference c) logs
+align_end c s [] logs = refl
+align_end c s (i ∷ ids) logs =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    align_end c (X.last logs.0.0 ps logs.0.1) ids logs.1
+
+pub align_blocks : (c : B.Setup) (ids : List ℕ) (logs : B.Logs c ids)
+    (out : F.Returns) (extra : K.Extra) →
+    blocks (B.frames c ids logs) out extra ≡
+    H.blocks c.model (B.grid c) ids (B.reference c) logs out extra
+align_blocks c [] logs out extra = refl
+align_blocks c (i ∷ ids) logs out extra =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    let hits = K.hits extra (K.items ps logs.0.1) in
+    ap (λ rest. W.ligand i (F.gradients out i) hits ∷ rest) (align_blocks c ids logs.1 out extra)
+
+pub align_words : (c : B.Setup) (ids : List ℕ) (logs : B.Logs c ids) (out : F.Returns) →
+    words (B.frames c ids logs) out ≡ X.words c.model (B.grid c) ids (B.reference c) logs
+        (F.walls c.model c.pocket.low c.pocket.high out)
+align_words c [] logs out = refl
+align_words c (i ∷ ids) logs out =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    let terms = K.words (K.items ps logs.0.1) in
+    ap (λ rest. (out i).0 ∷ (terms ++ rest)) (align_words c ids logs.1 out)
+
+pub align_events : (c : B.Setup) (ids : List ℕ) (logs : B.Logs c ids) (out : F.Returns) →
+    events c (B.frames c ids logs) out ≡ X.rows c.model (B.grid c) ids (B.reference c) logs
+        (F.walls c.model c.pocket.low c.pocket.high out)
+align_events c [] logs out = refl
+align_events c (i ∷ ids) logs out =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    let wall = F.walls c.model c.pocket.low c.pocket.high out in
+    let terms = T.events ps logs.0.1 in
+    ap (λ rest. S.event (wall i) logs.0.0 ∷ (terms ++ rest)) (align_events c ids logs.1 out)
+
+abbrev pub items : List B.Frame → List K.Item
+items [] = []
+items (f ∷ fs) = K.items f.2.0 f.2.1 ++ items fs
+
+abbrev pub terms : List B.Frame → List Float
+terms [] = []
+terms (f ∷ fs) = E.terms (T.events f.2.0 f.2.1) ++ terms fs
+
+pub align_items : (c : B.Setup) (ids : List ℕ) (logs : B.Logs c ids) →
+    items (B.frames c ids logs) ≡ J.inventory c.model (B.grid c) ids (B.reference c) logs
+align_items c [] logs = refl
+align_items c (i ∷ ids) logs =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    ap (λ rest. K.items ps logs.0.1 ++ rest) (align_items c ids logs.1)
+
+pub align_terms : (c : B.Setup) (ids : List ℕ) (logs : B.Logs c ids) →
+    terms (B.frames c ids logs) ≡ J.terms c.model (B.grid c) ids (B.reference c) logs
+align_terms c [] logs = refl
+align_terms c (i ∷ ids) logs =
+    let ps = R.batch c.model (B.grid c) (I.row i (B.reference c)) in
+    ap (λ rest. E.terms (T.events ps logs.0.1) ++ rest) (align_terms c ids logs.1)
+
+-- The host provides the receipts over the original candidate frames.
+-- No second log, grid, list of wall inputs or list of gradient blocks.
+pub external : (c : B.Setup) (sites : List U.Input) (atoms : D.Atoms) (out : F.Returns) (extra : K.Extra)
+    (logs : B.Journals c (I.indices 0 (L.mask sites))) →
+    let ls = L.mask sites in
+    let ids = I.indices 0 ls in
+    let rs = U.flags c.pocket c.atoms in
+    let fs = B.actual_frames c ids logs in
+    L.Aligned c.model 0 sites → B.Scanned c → B.Reached c ids → B.Runs c ids logs → D.Calls c atoms ids logs →
+    Calls c zero fs out → J.Ready (blocks fs out extra) →
+    let es = events c fs out in
+    let ws = words fs out in
+    let z = terminal zero fs in
+    D.Checked c atoms ids logs ×
+    (D.observed fs ≡ D.expected atoms (R.reference c.model ls rs)) ×
+    L.Cover c.model sites (L.indices fs) ×
+    (B.entries fs ≡ R.reference c.model ls rs) ×
+    R.Exactly c.model ls rs (B.entries fs) ×
+    S.Linked zero es ws z × F.Gradients c.model ids c.pocket.low c.pocket.high out ×
+    J.Projection (blocks fs out extra) ×
+    ((rows : B.Logs c ids) × (fs ≡ B.frames c ids rows) ×
+        J.Layout c.model (B.grid c) ids (B.reference c) rows (F.gradients out) extra (blocks fs out extra)) ×
+    (K.ids (items fs) ≡ R.reference c.model ls rs) ×
+    (K.searches (J.flatten (blocks fs out extra)) ≡ K.outputs (items fs)) ×
+    (K.energies (J.flatten (blocks fs out extra)) ≡ terms fs) ×
+    (E.Fits Q.𝟘 es →
+        (z ≡ full zero ws) ×
+        E.State z (E.magnitude Q.𝟘 es) (E.total 𝟘 es) (E.uncertainty Q.𝟘 𝟘 es))
+external c sites atoms out extra logs aligned scan reached runs marks calls ready =
+    let ls = L.mask sites in
+    let ids = I.indices 0 ls in
+    let rs = U.flags c.pocket c.atoms in
+    let fs = B.actual_frames c ids logs in
+    let cover = B.exact_batch c ls logs scan reached runs in
+    let checked = D.external_rows c atoms ids logs runs marks in
+    let imported = B.import_rows c ids logs scan reached runs in
+    let path = imported.2 in
+    let receipts = align_calls c zero ids imported.0 out
+        (subst (λ rows. Calls c zero rows out) path calls) in
+    let b = ap (λ rows. blocks rows out extra) path ∙ align_blocks c ids imported.0 out extra in
+    let e = ap (λ rows. events c rows out) path ∙ align_events c ids imported.0 out in
+    let w = ap (λ rows. words rows out) path ∙ align_words c ids imported.0 out in
+    let z = ap (terminal zero) path ∙ align_end c zero ids imported.0 in
+    let p = ap items path ∙ align_items c ids imported.0 in
+    let t = ap terms path ∙ align_terms c ids imported.0 in
+    let proof = H.joint_rows c.model (B.grid c) ls rs imported.0
+        c.pocket.low c.pocket.high out extra imported.1 receipts (subst J.Ready b ready) in
+    let linked : S.Linked zero (events c fs out) (words fs out) (terminal zero fs) =
+        coe 1 0 (t. S.Linked zero (e t) (w t) (z t)) proof.0 in
+    (checked.0, checked.1 ∙ ap (D.expected atoms) cover.0,
+     L.covered c sites logs aligned, cover.0, cover.1, linked, proof.1, subst J.Projection (sym b) proof.3,
+     (imported.0, path, subst (J.Layout c.model (B.grid c) ids (B.reference c)
+         imported.0 (F.gradients out) extra) (sym b) proof.2),
+     ap K.ids p ∙ proof.4,
+     ap (λ bs. K.searches (J.flatten bs)) b ∙ proof.5 ∙ sym (ap K.outputs p),
+     ap (λ bs. K.energies (J.flatten bs)) b ∙ proof.6 ∙ sym t,
+     S.result (events c fs out) (words fs out) (terminal zero fs) linked)

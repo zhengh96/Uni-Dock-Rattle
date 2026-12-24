@@ -1,0 +1,164 @@
+-- The reference product uses source positions, before masking. An absent
+-- atom consumes a position in the host array but contributes no index.
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Has : {A : Type 0} → A → List A → Type 0
+Has x [] = ⊥
+Has x (y ∷ ys) = (x ≡ y) ⊎ Has x ys
+
+abbrev pub Distinct : {A : Type 0} → List A → Type 0
+Distinct [] = Unit
+Distinct (x ∷ xs) = (¬ Has x xs) × Distinct xs
+
+abbrev pub Live : ℕ → List Bool → ℕ → Type 0
+Live base [] i = ⊥
+Live base (b ∷ bs) i = ((i ≡ base) × (b ≡ true)) ⊎ Live (suc base) bs i
+
+abbrev pub indices : ℕ → List Bool → List ℕ
+indices base [] = []
+indices base (false ∷ bs) = indices (suc base) bs
+indices base (true ∷ bs) = base ∷ indices (suc base) bs
+
+pub index_sound : (base : ℕ) (bs : List Bool) (i : ℕ)
+    → Has i (indices base bs) → Live base bs i
+index_sound base [] i h = absurd h
+index_sound base (false ∷ bs) i h = inr (index_sound (suc base) bs i h)
+index_sound base (true ∷ bs) i (inl eq) = inl (eq, refl)
+index_sound base (true ∷ bs) i (inr h) = inr (index_sound (suc base) bs i h)
+
+pub index_complete : (base : ℕ) (bs : List Bool) (i : ℕ)
+    → Live base bs i → Has i (indices base bs)
+index_complete base [] i h = absurd h
+index_complete base (false ∷ bs) i (inl bad) = absurd (false≢true bad.1)
+index_complete base (false ∷ bs) i (inr h) = index_complete (suc base) bs i h
+index_complete base (true ∷ bs) i (inl h) = inl h.0
+index_complete base (true ∷ bs) i (inr h) = inr (index_complete (suc base) bs i h)
+
+lower : (base : ℕ) (bs : List Bool) (i : ℕ) → Live base bs i → base ≤ i
+lower base [] i h = absurd h
+lower base (b ∷ bs) i (inl h) = subst (λ n. base ≤ n) (sym h.0) omega
+lower base (b ∷ bs) i (inr h) = omega (lower (suc base) bs i h)
+
+pub indices_distinct : (base : ℕ) (bs : List Bool) → Distinct (indices base bs)
+indices_distinct base [] = tt
+indices_distinct base (false ∷ bs) = indices_distinct (suc base) bs
+indices_distinct base (true ∷ bs) =
+    (λ h. omega (lower (suc base) bs base (index_sound (suc base) bs base h)),
+     indices_distinct (suc base) bs)
+
+abbrev pub Key : Type 0
+Key = ℕ × ℕ
+
+abbrev pub row : ℕ → List ℕ → List Key
+row i [] = []
+row i (j ∷ js) = (i, j) ∷ row i js
+
+abbrev pub product : List ℕ → List ℕ → List Key
+product [] ys = []
+product (i ∷ xs) ys = row i ys ++ product xs ys
+
+abbrev left : Key → ℕ
+left k = k.0
+
+abbrev right : Key → ℕ
+right k = k.1
+
+-- The arbitrary suffix is essential when excluding duplicates across rows.
+split_row : (x y i : ℕ) (js : List ℕ) (tail : List Key)
+    → Has (x, y) (row i js ++ tail) → ((x ≡ i) × Has y js) ⊎ Has (x, y) tail
+split_row x y i [] tail h = inr h
+split_row x y i (j ∷ js) tail (inl eq) =
+    inl (ap left eq, inl (ap right eq))
+split_row x y i (j ∷ js) tail (inr h) =
+    ⊎_elim (λ r. inl (r.0, inr r.1)) inr (split_row x y i js tail h)
+
+in_row : (i y : ℕ) (js : List ℕ) (tail : List Key) → Has y js → Has (i, y) (row i js ++ tail)
+in_row i y [] tail h = absurd h
+in_row i y (j ∷ js) tail (inl eq) = inl (ap (λ z. (i, z)) eq)
+in_row i y (j ∷ js) tail (inr h) = inr (in_row i y js tail h)
+
+after_row : (k : Key) (i : ℕ) (js : List ℕ) (tail : List Key)
+    → Has k tail → Has k (row i js ++ tail)
+after_row k i [] tail h = h
+after_row k i (j ∷ js) tail h = inr (after_row k i js tail h)
+
+pub product_sound : (x y : ℕ) (xs ys : List ℕ)
+    → Has (x, y) (product xs ys) → Has x xs × Has y ys
+product_sound x y [] ys h = absurd h
+product_sound x y (i ∷ xs) ys h =
+    ⊎_elim (λ r. (inl r.0, r.1))
+        (λ later. let both = product_sound x y xs ys later in (inr both.0, both.1))
+        (split_row x y i ys (product xs ys) h)
+
+pub product_complete : (x y : ℕ) (xs ys : List ℕ)
+    → Has x xs → Has y ys → Has (x, y) (product xs ys)
+product_complete x y [] ys hx hy = absurd hx
+product_complete x y (i ∷ xs) ys (inl eq) hy =
+    subst (λ t. Has (t, y) (product (i ∷ xs) ys)) (sym eq) (in_row i y ys (product xs ys) hy)
+product_complete x y (i ∷ xs) ys (inr hx) hy =
+    after_row (x, y) i ys (product xs ys) (product_complete x y xs ys hx hy)
+
+row_distinct : (i : ℕ) (js : List ℕ) (tail : List Key)
+    → Distinct js → Distinct tail → ((y : ℕ) → ¬ Has (i, y) tail)
+    → Distinct (row i js ++ tail)
+row_distinct i [] tail js_ok rest fresh = rest
+row_distinct i (j ∷ js) tail js_ok rest fresh =
+    (λ h. ⊎_elim (λ r. js_ok.0 r.1) (fresh j) (split_row i j i js tail h),
+     row_distinct i js tail js_ok.1 rest fresh)
+
+pub product_distinct : (xs ys : List ℕ) → Distinct xs → Distinct ys → Distinct (product xs ys)
+product_distinct [] ys X Y = tt
+product_distinct (i ∷ xs) ys X Y =
+    row_distinct i ys (product xs ys) Y (product_distinct xs ys X.1 Y)
+        (λ y h. X.0 (product_sound i y xs ys h).0)
+
+-- Stable selection retains positions even when two contact energies coincide.
+abbrev pub put : Bool → Key → List Key → List Key
+put true k ks = k ∷ ks
+put false k ks = ks
+
+abbrev pub selected : (Key → Bool) → List Key → List Key
+selected f [] = []
+selected f (k ∷ ks) = put (f k) k (selected f ks)
+
+unpack : (b : Bool) (x k : Key) (ks : List Key) → Has x (put b k ks)
+    → ((x ≡ k) × (b ≡ true)) ⊎ Has x ks
+unpack false x k ks h = inr h
+unpack true x k ks (inl eq) = inl (eq, refl)
+unpack true x k ks (inr h) = inr h
+
+pub selected_sound : (f : Key → Bool) (x : Key) (ks : List Key)
+    → Has x (selected f ks) → Has x ks × (f x ≡ true)
+selected_sound f x [] h = absurd h
+selected_sound f x (k ∷ ks) h =
+    ⊎_elim (λ r. (inl r.0, ap f r.0 ∙ r.1))
+        (λ rest. let later = selected_sound f x ks rest in (inr later.0, later.1))
+        (unpack (f k) x k (selected f ks) h)
+
+lift_tail : (b : Bool) (k x : Key) (ks : List Key) → Has x ks → Has x (put b k ks)
+lift_tail true k x ks h = inr h
+lift_tail false k x ks h = h
+
+pub selected_complete : (f : Key → Bool) (x : Key) (ks : List Key)
+    → Has x ks → f x ≡ true → Has x (selected f ks)
+selected_complete f x [] h chosen = absurd h
+selected_complete f x (k ∷ ks) (inl eq) chosen =
+    subst (λ b. Has x (put b k (selected f ks))) (sym (sym (ap f eq) ∙ chosen)) (inl eq)
+selected_complete f x (k ∷ ks) (inr h) chosen =
+    lift_tail (f k) k x (selected f ks) (selected_complete f x ks h chosen)
+
+put_distinct : (b : Bool) (k : Key) (ks : List Key)
+    → ¬ Has k ks → Distinct ks → Distinct (put b k ks)
+put_distinct true k ks fresh rest = (fresh, rest)
+put_distinct false k ks fresh rest = rest
+
+pub selected_distinct : (f : Key → Bool) (ks : List Key)
+    → Distinct ks → Distinct (selected f ks)
+selected_distinct f [] ok = tt
+selected_distinct f (k ∷ ks) ok =
+    put_distinct (f k) k (selected f ks)
+        (λ h. ok.0 (selected_sound f k ks h).0) (selected_distinct f ks ok.1)

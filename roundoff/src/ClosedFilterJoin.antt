@@ -1,0 +1,275 @@
+-- Per-occurrence comparison receipts for the external closed row.
+from Prim.Native.Nat use ℕ, suc, zero as z
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.ClosedFilterOrder as O
+use DockRoundoff.GradientNative as N
+use DockRoundoff.RowReuse as G
+use Physics as specs
+from RattleFloats.Ieee use Float, canonicalize, fin, inf, is_sign_negative, nan
+from RattleFloats.Tracking use tests
+from RattleIntegers.Integer use pos
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, false≢true, true, true≢false, ◌||◌
+from std.List use List, [], cons-ne-nil, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Extracted by scripts/closed_filter_join.py using the gradient header grammar.
+abbrev pub below_result : Type 0
+below_result = Bool
+
+abbrev pub below : Float → Float → below_result → Type 0
+below sum threshold result =
+    -- ensures
+    result ≡ specs.below sum threshold
+
+-- The last field is the returned value. Operands are recorded, not inferred.
+abbrev pub Add : Type 0
+Add = Float × Float × Float
+
+abbrev pub Test : Type 0
+Test = Float × Float × Bool
+
+abbrev pub Bounds : Type 0
+Bounds = Add × Add
+
+abbrev pub Planes : Type 0
+Planes = Bounds × Bounds × Bounds
+
+abbrev pub Axis : Type 0
+Axis = Test × Test
+
+abbrev pub Entry : Type 0
+Entry = ℕ × Axis × Axis × Axis × Bool
+
+abbrev minus : Float
+minus = fin true 1 (pos 3)
+
+abbrev plus : Float
+plus = fin false 1 (pos 3)
+
+abbrev Sum : Float → Float → Add → Type 0
+Sum x a t = (t.0 ≡ x) × (t.1 ≡ a) × N.accumulate t.0 t.1 t.2
+
+abbrev Ends : Float → Bounds → Type 0
+Ends x b = Sum x minus b.0 × Sum x plus b.1
+
+abbrev pub Build : O.Point → Planes → Type 0
+Build p b = Ends p.0 b.0 × Ends p.1 b.1 × Ends p.2 b.2
+
+abbrev Compare : Float → Float → Test → Type 0
+Compare x y t = (t.0 ≡ x) × (t.1 ≡ y) × below t.0 t.1 t.2
+
+abbrev Checks : Float → Bounds → Axis → Type 0
+Checks r b a = Compare r b.0.2 a.0 × Compare b.1.2 r a.1
+
+abbrev pub Read : O.Point → Planes → Entry → Type 0
+Read r b e = Checks r.0 b.0 e.1 × Checks r.1 b.1 e.2 × Checks r.2 b.2 e.3
+
+abbrev either : Axis → Bool
+either a = a.0.2 || a.1.2
+
+abbrev pub outside : Entry → Bool
+outside e = (either e.1 || either e.2) || either e.3
+
+-- The accumulator contract is canonicalized equality. The sign of zero
+-- survives; no bound on an intermediate plane is needed for comparison.
+left : (x y : Float) → specs.below (canonicalize x) y ≡ specs.below x y
+left (fin _ _ _) _ = refl
+left (inf _) _ = refl
+left (nan _ _ _) _ = refl
+
+right : (x y : Float) → specs.below x (canonicalize y) ≡ specs.below x y
+right _ (fin _ _ _) = refl
+right _ (inf _) = refl
+right (fin _ _ _) (nan _ _ _) = refl
+right (inf _) (nan _ _ _) = refl
+right (nan _ _ _) (nan _ _ _) = refl
+
+word : (x a : Float) (t : Add) → Sum x a t → specs.same t.2 (specs.accumulate x a)
+word x a t h = h.2 ∙ ap (λ u. canonicalize (specs.accumulate u t.1)) h.0 ∙
+    ap (λ v. canonicalize (specs.accumulate x v)) h.1
+
+bit : (x y : Float) (t : Test) → Compare x y t → t.2 ≡ specs.below x y
+bit x y t h = h.2 ∙ ap (λ u. specs.below u t.1) h.0 ∙ ap (specs.below x) h.1
+
+axis : (x r : Float) (b : Bounds) (a : Axis) → Ends x b → Checks r b a →
+    either a ≡ G.outside x r
+axis x r b a built tests =
+    let lo = bit r b.0.2 a.0 tests.0 ∙ sym (right r b.0.2) ∙
+             ap (specs.below r) (word x minus b.0 built.0) ∙ right r (specs.accumulate x minus) in
+    let hi = bit b.1.2 r a.1 tests.1 ∙ sym (left b.1.2 r) ∙
+             ap (λ t. specs.below t r) (word x plus b.1 built.1) ∙ left (specs.accumulate x plus) r in
+    rw (lo, hi) refl
+
+pub predicates : (p r : O.Point) (b : Planes) (e : Entry) → Build p b → Read r b e →
+    outside e ≡ O.discard p r
+predicates p r b e built read =
+    rw (axis p.0 r.0 b.0 e.1 built.0 read.0,
+        axis p.1 r.1 b.1 e.2 built.1 read.1,
+        axis p.2 r.2 b.2 e.3 built.2 read.2) refl
+
+-- A reservation result e.4 matters only after the six comparisons pass.
+-- A failed reserve ends the trace immediately, even if js is nonempty.
+abbrev pub Trace : O.Sites → Planes → List ℕ → List Entry → Type 0
+Trace q b [] es = es ≡ []
+Trace q b (j ∷ js) [] = ⊥
+Trace q b (j ∷ js) (e ∷ es) =
+    (e.0 ≡ j) × Read (q j) b e × cond (outside e || e.4) (Trace q b js es) (es ≡ [])
+
+abbrev Result : Type 0
+Result = ℕ × (Bool × List ℕ)
+
+abbrev extend : Bool → Bool → ℕ → Result → Result
+extend true ok j t = t
+extend false false j t = (0, (true, []))
+extend false true j t = (suc t.0, (t.1.0, j ∷ t.1.1))
+
+abbrev pub replay : List Entry → Result
+replay [] = (0, (false, []))
+replay (e ∷ es) = extend (outside e) e.4 e.0 (replay es)
+
+abbrev pub row : List ℕ → List Entry → List ℕ
+row js es = cond (replay es).1.0 js (replay es).1.1
+
+abbrev Match : O.Point → O.Sites → List ℕ → Result → Type 0
+Match p q js t = t.1 ≡ O.attempt p q js t.0
+
+advance : (p : O.Point) (q : O.Sites) (j : ℕ) (js : List ℕ) (t : Result) (skip ok : Bool) →
+    O.discard p (q j) ≡ skip → (cond (skip || ok) (Match p q js t) Unit) →
+    Match p q (j ∷ js) (extend skip ok j t)
+advance p q j js t true ok eq tail = rw eq tail
+advance p q j js t false false eq tail = rw eq refl
+advance p q j js t false true eq tail =
+    rw eq (ap (λ u. (u.0, j ∷ u.1)) tail)
+
+pub prefix : (p : O.Point) (q : O.Sites) (b : Planes) (js : List ℕ) (es : List Entry)
+    → Build p b → Trace q b js es → Match p q js (replay es)
+prefix p q b [] es H trace = rw trace refl
+prefix p q b (j ∷ js) [] H trace = absurd trace
+prefix p q b (j ∷ js) (e ∷ es) H trace =
+    let mask = predicates p (q j) b e H trace.1 in
+    let tail = follow (outside e || e.4) trace.2 (prefix p q b js es H) in
+    ap (λ k. (extend (outside e) e.4 k (replay es)).1) trace.0 ∙
+    advance p q j js (replay es) (outside e) e.4 (sym mask) tail ∙
+    ap (λ k. O.attempt p q (j ∷ js) (extend (outside e) e.4 k (replay es)).0) (sym trace.0)
+  where
+    follow : (more : Bool) → cond more (Trace q b js es) (es ≡ []) →
+        (Trace q b js es → Match p q js (replay es)) → cond more (Match p q js (replay es)) Unit
+    follow true next rec = rec next
+    follow false end rec = tt
+
+pub ordered : (p : O.Point) (q : O.Sites) (b : Planes) (js : List ℕ) (es : List Entry)
+    → Build p b → Trace q b js es → row js es ≡ O.route p q false (replay es).0 js
+ordered p q b js es H trace = choose (replay es).1.0 refl
+  where
+    choose : (failed : Bool) → (replay es).1.0 ≡ failed →
+        cond failed js (replay es).1.1 ≡ O.route p q false (replay es).0 js
+    choose true eq = rw (← prefix p q b js es H trace, eq) refl
+    choose false eq = rw (← prefix p q b js es H trace, eq) refl
+
+-- Only the path actually traversed needs displacement receipts.
+pub replayed : (p : O.Point) (q : O.Sites) (b : Planes) (i : ℕ) (js : List ℕ) (es : List Entry)
+    (ds : O.Log (row js es)) → O.Ready p → O.Valid q js → Build p b → Trace q b js es →
+    O.Receipts p q (row js es) ds → O.observed p q i (row js es) ds ≡ O.calls p q i js
+replayed p q b i js es ds P Q H trace receipts =
+    O.normalize p q i (row js es) ds receipts ∙
+    ap (O.calls p q i) (ordered p q b js es H trace) ∙
+    O.routed p q i js false (replay es).0 P Q
+
+-- Concrete operand and word logs. Different identifiers 0 and 2 have
+-- coincident positions, so even the six comparisons cannot distinguish them.
+abbrev origin : O.Point
+origin = (specs.zero, specs.zero, specs.zero)
+
+abbrev nine : Float
+nine = fin false 9 (pos 0)
+
+abbrev sites : O.Sites
+sites z = origin
+sites (suc z) = (nine, specs.zero, specs.zero)
+sites (suc (suc _)) = origin
+
+abbrev faces : Bounds
+faces = ((specs.zero, minus, minus), (specs.zero, plus, plus))
+
+abbrev box : Planes
+box = (faces, faces, faces)
+
+abbrev center : Axis
+center = ((specs.zero, minus, false), (plus, specs.zero, false))
+
+abbrev at_origin : ℕ → Bool → Entry
+at_origin j ok = (j, center, center, center, ok)
+
+abbrev far : Entry
+far = (1, ((nine, minus, false), (plus, nine, true)), center, center, true)
+
+abbrev ids : List ℕ
+ids = [ 2, 1, 0, 2 ]
+
+abbrev success : List Entry
+success = [ at_origin 2 true, far, at_origin 0 true, at_origin 2 true ]
+
+abbrev failed : List Entry
+failed = [ at_origin 2 true, far, at_origin 0 false ]
+
+abbrev ds : N.displacement2_result
+ds = (specs.zero, specs.zero, specs.zero, specs.zero)
+
+abbrev readings : O.Log [ 2, 0, 2 ]
+readings = (ds, (ds, (ds, tt)))
+
+pub built : Build origin box
+built = (((refl, refl, refl), (refl, refl, refl)),
+         ((refl, refl, refl), (refl, refl, refl)),
+         ((refl, refl, refl), (refl, refl, refl)))
+
+pub home : (j : ℕ) (ok : Bool) → Read origin box (at_origin j ok)
+home j ok = (((refl, refl, refl), (refl, refl, refl)),
+             ((refl, refl, refl), (refl, refl, refl)),
+             ((refl, refl, refl), (refl, refl, refl)))
+
+distant : Read (sites 1) box far
+distant = (((refl, refl, refl), (refl, refl, refl)),
+           ((refl, refl, refl), (refl, refl, refl)),
+           ((refl, refl, refl), (refl, refl, refl)))
+
+pub mixed :
+    Trace sites box ids success × (row ids success ≡ [ 2, 0, 2 ]) ×
+    (replay success ≡ (3, (false, [ 2, 0, 2 ])))
+mixed = ((refl, home 2 true, (refl, distant,
+         (refl, home 0 true, (refl, home 2 true, refl)))), refl, refl)
+
+pub example : O.observed origin sites 4 (row ids success) readings ≡ O.calls origin sites 4 ids
+unfolding tests
+example =
+    let P : O.Ready origin = ((tt, tt), (tt, tt), (tt, tt)) in
+    let R : O.Ready (sites 1) = ((tt, tt), (tt, tt), (tt, tt)) in
+    replayed origin sites box 4 ids success readings P (P, (R, (P, (P, tt)))) built mixed.0
+        ((refl, refl, refl, refl), ((refl, refl, refl, refl), ((refl, refl, refl, refl), tt)))
+
+pub short : Trace sites box ids failed × (replay failed ≡ (1, (true, [ 2 ]))) ×
+    (row ids failed ≡ ids)
+short = ((refl, home 2 true, (refl, distant, (refl, home 0 false, refl))), refl, refl)
+
+pub wrong_site : ¬ Trace sites box [ 2 ] [ at_origin 0 true ]
+wrong_site bad = false≢true (ap (λ j. eqb j 2) bad.0)
+
+abbrev negative_zero : Test
+negative_zero = (fin true 0 (pos 0), minus, false)
+
+pub wrong_word : ¬ Compare specs.zero minus negative_zero
+wrong_word bad = true≢false (ap is_sign_negative bad.0)
+
+pub extra : ¬ Trace sites box [ 0, 2 ] [ at_origin 0 false, at_origin 2 true ]
+extra bad = cons-ne-nil (at_origin 2 true) [] bad.2
+
+pub missing : ¬ Trace sites box [ 2, 2 ] [ at_origin 2 true ]
+missing bad = bad.2
+
+-- Rule out a vacuous coincidence of two empty admissions.
+abbrev expected : List I.Key
+expected = [ (4, 2), (4, 0), (4, 2) ]
+
+pub nonempty : O.observed origin sites 4 (row ids success) readings ≡ expected
+nonempty = example ∙ refl

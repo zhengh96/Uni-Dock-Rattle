@@ -1,0 +1,84 @@
+-- One actual update on an open, guarded explicit contact. Selection and
+-- the host branch deciding whether the update is issued are external.
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.GradientPipeline use update_from_source
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayPair as M
+use DockRoundoff.RaySample as S
+use DockRoundoff.RaySlot as L
+from DockRoundoff.RayWeight use weight
+use DockRoundoff.RayWrite as W
+from DockRoundoff.Surface use Atomic
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from reals.Rational.Rat use nat
+from std.Bool use Bool
+from std.Path use refl, ◌≡◌
+
+abbrev pub ligand : L.Role → S.Site → S.Site → S.Site
+ligand L.donor d a = d
+ligand L.hydrogen d a = d
+ligand L.acceptor d a = a
+
+abbrev pub receptor : L.Role → S.Site → S.Site → S.Site
+receptor L.donor d a = a
+receptor L.hydrogen d a = a
+receptor L.acceptor d a = d
+
+abbrev order : L.Role → S.Site → S.Site → S.Site × S.Site
+order role d a = (ligand role d a, receptor role d a)
+
+pub oriented : (d a : S.Site) →
+    (order L.donor d a ≡ (d, a)) ×
+    (order L.hydrogen d a ≡ (d, a)) ×
+    (order L.acceptor d a ≡ (a, d))
+oriented d a = (refl, refl, refl)
+
+sites : (role : L.Role) (d a : S.Site) → S.Valid d → S.Valid a →
+    S.Valid (ligand role d a) × S.Valid (receptor role d a)
+sites L.donor d a D A = (D, A)
+sites L.hydrogen d a D A = (D, A)
+sites L.acceptor d a D A = (A, D)
+
+pub hit : (role : L.Role) (i : G.Coordinate) (d z a : S.Site)
+    (left right : N.direction_ray_result) (angle : N.explicit_direction_result)
+    (g : N.explicit_tangent_result) (p q : Float) (delta : N.displacement2_result)
+    (surface : N.contact_surface_result) (c b w h t k : Float) (hydro aromatic bond : Bool)
+    (f x y scale : Float) (charged : Bool) (result : N.search_gradient_result)
+    (old : Float) (out : N.gradient_update_result)
+    → S.Valid d → S.Valid z → S.Valid a → S.Near d z → S.Near a z → S.Ramp d z a
+    → S.Calls d z a left right angle g
+    → Atomic p → Atomic q
+    → Bounded c (nat 1) → Bounded b (nat 1) → Bounded w (nat 1)
+    → Bounded h (nat 1) → Bounded t (nat 1) → Bounded k (nat 1)
+    → Bounded f (nat 1) → P.Domain x y scale → Bounded old (nat 1073741824)
+    → let u = ligand role d a in let v = receptor role d a in
+      S.Near u v →
+      N.displacement2 u.0 u.1 u.2 v.0 v.1 v.2 delta →
+      N.contact_surface delta.3 p q surface →
+      N.search_gradient surface.2 c b w h t k angle.1 hydro aromatic bond surface.0
+          f x y scale charged delta.0 delta.1 delta.2 result →
+      N.gradient_update old (G.input i (L.radial role) result.1) result.0.2.2
+          (L.word role i g) (L.radial role) out →
+      let m = M.pair surface.2 c b w h t k hydro aromatic bond surface.0 f x y scale charged in
+      W.Corrected m (L.radial role) old (L.word role i g) out.2 surface.0
+          (G.pick i delta.0 delta.1 delta.2) result.0.2.2 (real angle.1) (weight (S.angle_at d z a))
+          (L.ideal role i (S.reference d z a)) (L.budget role)
+hit role i d z a left right angle g p q delta surface c b w h t k hydro aromatic bond
+    f x y scale charged result old out D Z A first second ramp calls radius other
+    C B H1 H T K F charges O inside ds rs search step =
+    let cert = S.sample d z a left right angle g D Z A first second ramp calls in
+    let row = L.select role i g (S.reference d z a) cert.3 cert.4 in
+    let u = ligand role d a in let v = receptor role d a in
+    let pos = sites role d a D A in
+    let on = L.radial role in let word = L.word role i g in
+    let actual = update_from_source u.0 u.1 u.2 v.0 v.1 v.2 p q delta surface
+        c b w h t k angle.1 hydro aromatic bond f x y scale charged result i on old word out
+        pos.0.0.0 pos.0.1.0 pos.0.2.0 pos.1.0.0 pos.1.1.0 pos.1.2.0
+        inside radius other C B H1 H T K cert.1 F charges O row.0 ds rs search step in
+    W.write surface.2 c b w h t k angle.1 hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result.0 result.1 i on old word out
+        (weight (S.angle_at d z a)) (L.ideal role i (S.reference d z a)) (L.budget role)
+        cert.2 row.1 actual.3

@@ -1,0 +1,38 @@
+diff --git a/physics/src/rmsd.rs b/physics/src/rmsd.rs
+--- a/physics/src/rmsd.rs
++++ b/physics/src/rmsd.rs
+@@ -13,10 +13,17 @@ impl<'a> Cutoff<'a> {
+     /// Keep the first representative in priority order. A rejected pose
+     /// cannot suppress a later candidate because proximity is not transitive.
+     pub fn representatives<T>(&self, ordered: Vec<T>, xyz: impl Fn(&T) -> &[Point]) -> Vec<T> {
++        self.representatives_up_to(ordered, xyz, usize::MAX)
++    }
++
++    pub(crate) fn representatives_up_to<T>(&self, ordered: Vec<T>, xyz: impl Fn(&T) -> &[Point],
++                                            limit: usize) -> Vec<T> {
+         let mut selected = Vec::new();
++        if limit == 0 { return selected; }
+         for pose in ordered {
+             if !selected.iter().any(|old| self.similar(xyz(old), xyz(&pose))) {
+                 selected.push(pose);
++                if selected.len() == limit { break; }
+             }
+         }
+         selected
+diff --git a/physics/src/search.rs b/physics/src/search.rs
+--- a/physics/src/search.rs
++++ b/physics/src/search.rs
+@@ -267,6 +267,12 @@ impl Search<'_> {
+         states.sort_by(|a,b| a.energy.total_cmp(&b.energy).then(a.chain.cmp(&b.chain)));
+         let cutoff = crate::rmsd::Cutoff::new(cfg.rmsd, cluster);
+-        let mut selected = cutoff.representatives(states, |s| &s.pose.xyz);
++        let quota = cfg.pool.max(cfg.write);
++        // Later representatives cannot change this prefix. A malformed mask
++        // takes the full path so a late indexing error cannot be suppressed.
++        let limit = if cfg.refine == 0 && self.inner.is_none() && quota > 0 && quota < states.len()
++            && cluster.iter().max().is_none_or(|&i| states.iter().all(|s| i < s.pose.xyz.len()))
++        { quota } else { usize::MAX };
++        let mut selected = cutoff.representatives_up_to(states, |s| &s.pose.xyz, limit);
+         if cfg.refine > 0 {
+             for state in &mut selected {
+                 state.energy = local.optimize(self, rot, &mut state.pose, cfg.fixed, cfg.refine)?.energy;

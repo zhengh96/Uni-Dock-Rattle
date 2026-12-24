@@ -1,0 +1,169 @@
+-- Integer magnitudes are bounded before reasoning about the signs.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌%◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from DockRoundoff.Bins use put
+from DockRoundoff.Carry use Safe, StepOK, base, safe_pass
+from DockRoundoff.Chunks use digit_limit, high, low, middle, offset_limit
+from DockRoundoff.Encoding use axis, digits, encode, factor, finite_exponent, mantissa, offset
+from DockRoundoff.Expansion use Axis, Digits, apply_axis, line, outer, start, xyz
+from RattleFloats.Ieee use Float, binary64, to_bits
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Support.Numbers use leb
+from RattleFloats.Value use IsFinite
+from RattleIntegers.Integer use magnitude, negsuc, pos, ℤ, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from native.Nat use mul-le-mul, mul-le-mul_left, suc-mul
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use subst, sym, ◌≡◌
+
+mag_product : (a b : ℤ) → magnitude (a *ℤ b) ≡ magnitude a * magnitude b
+mag_product (pos m) (pos n) = omega integers
+mag_product (pos m) (negsuc n) = omega integers
+mag_product (negsuc m) (pos n) = omega integers
+mag_product (negsuc m) (negsuc n) = omega integers
+
+pub product_bound : (x y : ℤ) → magnitude x < base → magnitude y < base
+    → magnitude (x *ℤ y) < base * base
+product_bound x y X Y =
+    let a : magnitude x ≤ 67108863 = omega in
+    let b : magnitude y ≤ 67108863 = omega in
+    omega (mag_product x y, mul-le-mul a b)
+
+pub term_bound : (f x y : ℤ) → magnitude f ≤ 2 → magnitude x < base → magnitude y < base
+    → magnitude (f *ℤ (x *ℤ y)) < 2 * base * base
+term_bound f x y F X Y =
+    let b : magnitude (x *ℤ y) ≤ 4503599627370495 = omega (product_bound x y X Y) in
+    omega (mag_product f (x *ℤ y), mul-le-mul F b)
+
+abbrev pub Cap : ℕ → List ℤ → Type 0
+Cap h [] = Unit
+Cap h (x ∷ xs) = (magnitude x ≤ h) × Cap h xs
+
+raise : (h k : ℕ) (xs : List ℤ) → h ≤ k → Cap h xs → Cap k xs
+raise h k [] small _ = tt
+raise h k (x ∷ xs) small p = (omega p.0, raise h k xs small p.1)
+
+pub grow : (k : ℕ) (d : ℤ) (xs : List ℤ) (h b : ℕ) → magnitude d ≤ b → Cap h xs
+    → Cap (h + b) (put k d xs)
+grow zero d [] h b D _ = (omega, tt)
+grow zero d (x ∷ xs) h b D P = (omega (integers, P.0), raise h (h + b) xs omega P.1)
+grow (suc k) d [] h b D _ = (omega, grow k d [] h b D tt)
+grow (suc k) d (x ∷ xs) h b D P = (omega P.0, grow k d xs h b D P.1)
+
+abbrev pub Small : Digits → Type 0
+Small [] = Unit
+Small ((i, x) ∷ xs) = (magnitude x < base) × Small xs
+
+abbrev pub size : Digits → ℕ
+size [] = 0
+size (x ∷ xs) = suc (size xs)
+
+abbrev Cost : ℤ → ℕ → Type 0
+Cost f per = magnitude f * (base * base) ≤ per
+
+pub line_bound : (f : ℤ) (i : ℕ) (x : ℤ) (ys : Digits) (bs : List ℤ) (h per : ℕ)
+    → Cost f per → magnitude x < base → Small ys → Cap h bs
+    → Cap (h + size ys * per) (line f i x ys bs)
+line_bound f i x [] bs h per F X Y P = raise h _ bs omega P
+line_bound f i x ((j, y) ∷ ys) bs h per F X Y P =
+    let d = f *ℤ (x *ℤ y) in
+    let p : magnitude (x *ℤ y) ≤ base * base = omega (product_bound x y X Y.0) in
+    let e : magnitude d ≤ per = omega (mag_product f (x *ℤ y), mul-le-mul_left (magnitude f) p) in
+    let next = put (i + j) d bs in
+    let result = line_bound f i x ys next (h + per) per F X Y.1 (grow _ _ _ _ _ e P) in
+    raise (h + per + size ys * per) _ _ (omega (suc-mul (size ys) per)) result
+
+pub outer_bound : (f : ℤ) (xs ys : Digits) (bs : List ℤ) (h per : ℕ)
+    → Cost f per → Small xs → Small ys → Cap h bs
+    → Cap (h + size xs * (size ys * per)) (outer f xs ys bs)
+outer_bound f [] ys bs h per F X Y P = raise h _ bs omega P
+outer_bound f ((i, x) ∷ xs) ys bs h per F X Y P =
+    let b = size ys * per in
+    let p = line_bound f i x ys bs h per F X.0 Y P in
+    let result = outer_bound f xs ys (line f i x ys bs) (h + b) per F X.1 Y p in
+    raise (h + b + size xs * b) _ _ (omega (suc-mul (size xs) b)) result
+
+abbrev pub OffsetOK : Digits → Type 0
+OffsetOK [] = Unit
+OffsetOK ((i, x) ∷ xs) = (i ≤ 80) × OffsetOK xs
+
+abbrev pub Regular : Digits → Type 0
+Regular xs = Small xs × OffsetOK xs × (size xs ≡ 3)
+
+pub address : (i j : ℕ) → i ≤ 80 → j ≤ 80 → i + j < 161
+address i j a b = omega
+
+signed_small : (f : ℤ) (n : ℕ) → magnitude f ≤ 1 → n < base → magnitude (f *ℤ pos n) < base
+signed_small f n h b =
+    let s : n ≤ 67108863 = omega in
+    omega (mag_product f (pos n), mul-le-mul h s)
+
+digit_bound : (f : ℤ) (m k : ℕ) → magnitude f ≤ 1 → m < 2 ^ 53 → k ≤ 2045
+    → Regular (digits f m k)
+digit_bound f m k F M K =
+    let h = k % 26 in
+    let p = digit_limit m h M omega in
+    let end = offset_limit k K in
+    ((signed_small f (low m h) F p.0, (signed_small f (middle m h) F p.1,
+        (signed_small f (high m h) F p.2, tt))),
+     (omega, (omega, (omega, tt))), omega)
+
+fields : (e t : ℕ) → e < 2047 → t < 2 ^ 52 → (mantissa e t < 2 ^ 53) × (offset e ≤ 2045)
+fields zero t E T = (omega, omega)
+fields (suc k) t E T = (omega, omega)
+
+sign_size : (s : Bool) → magnitude (factor s) ≡ 1
+sign_size false = omega
+sign_size true = omega
+
+pub encoding_bound : (f : ℤ) (a : Float) → magnitude f ≤ 1 → Good a
+    → let xs = encode f a in Regular xs
+encoding_bound f a small good =
+    let b = to_bits binary64 a in
+    let e = b % 2 ^ 63 / 2 ^ 52 in
+    let t = b % 2 ^ 52 in
+    let s = leb (2 ^ 63) b in
+    let eq = of_bits-to_bits binary64 a good.1 in
+    let p = finite_exponent s e t omega (subst IsFinite (sym eq) good.0) in
+    let (M, K) = fields e t p omega in
+    digit_bound (f *ℤ factor s) (mantissa e t) (offset e)
+        (rw (mag_product f (factor s), sign_size s) omega) M K
+
+abbrev pub PairOK : Axis → Type 0
+PairOK a = Regular a.0 × Regular a.1
+
+pub axis_size : (a b : Float) → Good a → Good b → PairOK (axis a b)
+axis_size a b A B = (encoding_bound (pos 1) a omega A, encoding_bound (negsuc 0) b omega B)
+
+pub axis_bound : (a : Axis) (bs : List ℤ) (h : ℕ) → PairOK a → Cap h bs
+    → Cap (h + 36 * base * base) (apply_axis a bs)
+axis_bound (xs, ys) bs h (X, Y) cap =
+    let u = base * base in
+    let xx = outer (pos 1) xs xs bs in
+    let yy = outer (pos 1) ys ys xx in
+    let p : Cap (h + 9 * u) xx = subst (λ n. Cap (h + n * (n * u)) xx) X.2
+        (outer_bound (pos 1) xs xs bs h u omega X.0 X.0 cap) in
+    let q : Cap (h + 9 * u + 9 * u) yy = subst (λ n. Cap (h + 9 * u + n * (n * u)) yy) Y.2
+        (outer_bound (pos 1) ys ys xx (h + 9 * u) u omega Y.0 Y.0 p) in
+    let r = outer_bound (pos 2) xs ys yy (h + 9 * u + 9 * u) (2 * u) omega X.0 Y.0 q in
+    raise (h + 9 * u + 9 * u + size xs * (size ys * (2 * u))) _ _
+        (rw (X.2, Y.2) omega) r
+
+pub xyz_bound : (x y z : Axis) → PairOK x → PairOK y → PairOK z
+    → Cap (4194304 + 108 * base * base) (xyz x y z)
+xyz_bound x y z X Y Z =
+    let c = 36 * base * base in
+    let init = grow 82 (negsuc 4194303) [] 0 4194304 omega tt in
+    let first = axis_bound x start 4194304 X init in
+    let second = axis_bound y (apply_axis x start) (4194304 + c) Y first in
+    axis_bound z (apply_axis y (apply_axis x start)) (4194304 + c + c) Z second
+
+pub cap_safe : (bs : List ℤ) → Cap (4194304 + 108 * base * base) bs → Safe bs
+cap_safe [] p = tt
+cap_safe (x ∷ xs) p = (omega p.0, cap_safe xs p.1)
+
+pub carry_safe : (x y z : Axis) → PairOK x → PairOK y → PairOK z
+    → StepOK (pos 0) (xyz x y z)
+carry_safe x y z X Y Z =
+    safe_pass (pos 0) (xyz x y z) omega (cap_safe _ (xyz_bound x y z X Y Z))

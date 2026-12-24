@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Record the exact stdin/stdout of a single numerical docking process."""
+import os
+import resource
+from pathlib import Path
+import subprocess
+import sys
+
+binary = Path(os.environ["PANEL_BINARY"])
+command = [str(binary)]
+if os.environ["PANEL_MODE"] == "sampled":
+    command = [sys.executable, os.environ["PANEL_DECODER"],
+               "--collector", os.environ["PANEL_COLLECTOR"],
+               "--raw", "cpu.bin", "--output", "records.json", "--", *command]
+data = sys.stdin.buffer.read()
+with Path("request").open("xb") as output:
+    output.write(data)
+with Path("usage.log").open("x") as log:
+    result = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=log, timeout=1800)
+    if os.environ["PANEL_MODE"] == "plain":
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        print("dock-rusage-us", round(usage.ru_utime * 1e6), round(usage.ru_stime * 1e6), file=log)
+if result.returncode:
+    sys.stderr.buffer.write(Path("usage.log").read_bytes())
+with Path("response").open("xb") as output:
+    output.write(result.stdout)
+sys.stdout.buffer.write(result.stdout)
+raise SystemExit(result.returncode)

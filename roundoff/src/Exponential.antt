@@ -1,0 +1,194 @@
+-- The part of the Near64 contract needed at exp of a nonpositive input.
+-- The finite argument and result must be good binary64 values.
+from RattleFloats.Ieee use Float, binary64
+from DockRoundoff.Cap use Within
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Gaussians use argument_error, mix_error
+from PairGaussian use first_exponent, second_exponent, gauss_sum, gauss_rate
+from RattleFloats.Proofs.Bounds use Beside, Loosely, Loosely-of_RoundsWithin, Loosely-of_tiny, slack
+from RattleFloats.Proofs.Real use abs_le, obtain, of_abs_le, rat-add, rat-sub, rat-mul, rat_mono, rat_reflects, stable, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use val-round_rat
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Proofs.Twice use RoundsTwice-weaker
+from RattleFloats.Rounds use RoundsTwice, RoundsWithin, bit, round_rat
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, fl, least_normal, val
+from reals.Analysis.Exp use exp, exp-≤-one, exp_deriv, exp_mono, exp_nonneg
+from reals.Analysis.Deriv use rises_at_most
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use ≤_refl, ≤_trans
+from reals.Field.Size use ≤_cases
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌
+use reals.Solver.Order as Ord
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev error : ℚ
+error = bit 50
+
+rounded : (q : ℚ) → Q.◌≤◌ (Q.abs q) (nat 2)
+    → Q.◌≤◌ (fl binary64 q) (Q.◌+◌ q error)
+        × Q.◌≤◌ q (Q.◌+◌ (fl binary64 q) error)
+rounded q h = S.lin (h & fl_error binary64 q) (reify S.atom) unfold S.follows in tt
+
+real_round : (q : ℚ) (r : Float) → IsFinite r → round_rat binary64 q ≡ r
+    → abs (rat {R = ℝ} q) ≤ rat (nat 2)
+    → (rat {R = ℝ} (val r) ≤ rat q + rat error) × (rat {R = ℝ} q ≤ rat (val r) + rat error)
+real_round q r finite same small =
+    let small_q = rat_reflects (Q.abs q) (nat 2) (rw (rat-abs ℝ_algebra q) small) in
+    let result = val-round_rat binary64 q (subst IsFinite (sym same) finite) in
+    let (p, s) = rounded q small_q in
+    (rw (← same, result, ← rat-add q error) (rat_mono _ _ p),
+     rw (← same, result, ← rat-add (fl binary64 q) error) (rat_mono _ _ s))
+
+near : (y : ℝ) (r : Float) (q : ℚ) → 𝟘 ≤ y → y ≤ 𝟙 → IsFinite r
+    → Beside (slack binary64) (bit 1074) y q → round_rat binary64 q ≡ r
+    → abs (rat (val r) - y) ≤ rat (bit 49)
+near y r q pos hi finite w same =
+    let small = abs_le y 𝟙 (lin pos (reify atom) unfold follows in tt) hi in
+    let limit = abs_le (rat q) (rat (nat 2))
+          (lin (w & pos & small) (reify atom) unfold follows in tt)
+          (lin (w & hi & small) (reify atom) unfold follows in tt) in
+    let err = real_round q r finite same limit in
+    abs_le _ _ (lin (err & w & small) (reify atom) unfold follows in tt)
+               (lin (err & w & small) (reify atom) unfold follows in tt)
+
+pub exp_error : (x : ℝ) (r : Float) → x ≤ 𝟘 → IsFinite r
+    → Loosely binary64 (exp x) r → abs (rat (val r) - exp x) ≤ rat (bit 49)
+unfolding Loosely
+exp_error x r negx finite h =
+    obtain (stable _ _) h λ (q, _, w, eq).
+      near (exp x) r q (exp_nonneg x) (exp-≤-one x negx) finite w eq
+
+pub contraction : (x y : ℝ) → x ≤ 𝟘 → exp x - exp y ≤ abs (x - y)
+contraction x y nonpos =
+    let low = lower (x - y) in
+    ≤_cases x y (stable _ _)
+      (λ h. lin (exp_mono x y h & low) (reify atom) unfold follows in tt)
+      λ h.
+        let p = rises_at_most (exp_deriv y x) 𝟙 y x (≤_refl _, h) (h, ≤_refl _) h
+            (λ t ht. exp-≤-one t (≤_trans t x 𝟘 ht.1 nonpos)) in
+        lin (p & low) (reify atom) unfold follows in tt
+  where
+    lower : (v : ℝ) → (𝟘 ≤ abs v) × (v ≤ abs v)
+    lower v = (Ord.abs_nonneg ℝ_algebra v, Ord.≤-abs ℝ_algebra v)
+
+-- The two alternatives in Elementary.Near64 at an ordinary real output.
+abbrev pub Near : ℝ → Float → Type 0
+Near y r = RoundsWithin binary64 56 y r
+           ⊎ (abs y ≤ rat (least_normal binary64) × RoundsTwice binary64 56 y r)
+
+pub loose : (y : ℝ) (r : Float) → Near y r → Loosely binary64 y r
+loose y r (inl p) = Loosely-of_RoundsWithin binary64 56 y r omega p
+loose y r (inr p) = Loosely-of_tiny y r p.0 (RoundsTwice-weaker y r p.1)
+
+pub lift_error : (x : Float) (u e : ℚ) → Within x u e
+    → abs (rat {R = ℝ} (val x) - rat u) ≤ rat e
+lift_error x u e h =
+    let size : Q.◌≤◌ (Q.abs (Q.◌-◌ (val x) u)) e =
+        S.lin h.1 (reify S.atom) unfold S.follows in tt in
+    let eq = rat-abs ℝ_algebra (Q.◌-◌ (val x) u) ∙ ap abs (rat-sub (val x) u) in
+    rw (← eq) (rat_mono _ _ size)
+
+pub composed_exp : (u : ℚ) (x r : Float) → Within x u (bit 42)
+    → rat {R = ℝ} (val x) ≤ 𝟘 → rat {R = ℝ} u ≤ 𝟘
+    → IsFinite r → Near (exp (rat (val x))) r
+    → abs (rat {R = ℝ} (val r) - exp (rat u)) ≤ rat (bit 41)
+composed_exp u x r approx X U finite h =
+    let a : ℝ = rat (val x) in
+    let b : ℝ = rat u in
+    let err = exp_error a r X finite (loose _ r h) in
+    let p = of_abs_le _ _ err in
+    let q = lift_error x u _ approx in
+    let s = contraction a b X in
+    let t = contraction b a U in
+    let v = of_abs_le _ _ q in
+    let reverse : abs (b - a) ≤ rat (bit 42) =
+        abs_le _ _ (lin v (reify atom) unfold follows in tt) (lin v (reify atom) unfold follows in tt) in
+    abs_le _ _ (lin (p & reverse & t) (reify atom) unfold follows in tt)
+               (lin (p & q & s) (reify atom) unfold follows in tt)
+
+pub product : (a b m n : ℝ) → abs a ≤ m → abs b ≤ n → abs (a * b) ≤ m * n
+product a b m n p q =
+    rw (Ord.abs-mul ℝ_algebra a b) (Ord.mul_mono₂ ℝ_algebra (abs a) m (abs b) n
+      (Ord.abs_nonneg ℝ_algebra a) (Ord.abs_nonneg ℝ_algebra b) p q)
+
+pub combine : (a b s t x y u v E G : ℝ)
+    → abs a ≤ 𝟙 → abs b ≤ 𝟙 → abs s ≤ rat (nat 48) → abs t ≤ rat (nat 5)
+    → abs (x - u) ≤ rat (bit 41) → abs (y - v) ≤ rat (bit 41)
+    → abs (E - (a * x + b * y)) ≤ rat (bit 48)
+    → abs (G - (s * (a * x) - t * (b * y))) ≤ rat (bit 41)
+    → (abs (E - (a * u + b * v)) ≤ rat (bit 39))
+       × (abs (G - (s * (a * u) - t * (b * v))) ≤ rat (bit 35))
+combine a b s t x y u v E G A B S T X Y energy gradient =
+    let p = product a (x - u) _ _ A X in
+    let q = product b (y - v) _ _ B Y in
+    let e = of_abs_le _ _ energy & of_abs_le _ _ p & of_abs_le _ _ q in
+    let g = of_abs_le _ _ gradient & of_abs_le _ _ (product s _ _ _ S p)
+                                        & of_abs_le _ _ (product t _ _ _ T q) in
+    (abs_le _ _ (lin e (reify atom) unfold follows in tt) (lin e (reify atom) unfold follows in tt),
+     abs_le _ _ (lin g (reify atom) unfold follows in tt) (lin g (reify atom) unfold follows in tt))
+
+pub size : (x : Float) (b : ℚ) → Bounded x b → abs (rat {R = ℝ} (val x)) ≤ rat b
+size x b bounded = rw (← rat-abs ℝ_algebra (val x)) (rat_mono _ _ bounded.1)
+
+abbrev pub Evaluated : Float → Float → Type 0
+Evaluated t y = (rat {R = ℝ} (val t) ≤ 𝟘) × Bounded y (nat 2) × Near (exp (rat (val t))) y
+
+abbrev exponent₁ : ℚ → ℚ
+exponent₁ d = Q.neg (4 // 1) *ᵣ d *ᵣ d
+
+abbrev exponent₂ : ℚ → ℚ
+exponent₂ d = let z = d -ᵣ (3 // 1) in Q.neg (1 // 4) *ᵣ z *ᵣ z
+
+abbrev coeff₁ : ℚ → ℚ
+coeff₁ d = Q.neg (8 // 1) *ᵣ d
+
+abbrev coeff₂ : ℚ → ℚ
+coeff₂ d = (1 // 2) *ᵣ (d -ᵣ (3 // 1))
+
+pub gaussian_error : (d a b x y : Float)
+    → Bounded d (nat 6) → Bounded a (nat 1) → Bounded b (nat 1)
+    → Evaluated (first_exponent d) x → Evaluated (second_exponent d) y
+    → let p : ℝ = rat (val a) * exp (rat (exponent₁ (val d))) in
+      let q : ℝ = rat (val b) * exp (rat (exponent₂ (val d))) in
+      (abs (rat (val (gauss_sum a b x y)) - (p + q)) ≤ rat (bit 39))
+      × (abs (rat (val (gauss_rate d a b x y)) -
+            (rat (coeff₁ (val d)) * p - rat (coeff₂ (val d)) * q)) ≤ rat (bit 35))
+gaussian_error d a b x y D A B X Y =
+    let (first, second) = argument_error d D in
+    let (energy, gradient) = mix_error d a b x y D A B X.1 Y.1 in
+    let n = val d in
+    let u = exponent₁ n in
+    let v = exponent₂ n in
+    let U : Q.◌≤◌ u Q.𝟘 = S.lin (S.square n) (reify S.atom) unfold S.follows in tt in
+    let V : Q.◌≤◌ v Q.𝟘 = S.lin (S.square (n -ᵣ (3 // 1))) (reify S.atom) unfold S.follows in tt in
+    let gx = composed_exp u _ x first X.0 (rat_mono _ _ U) X.1.0.0 X.2 in
+    let gy = composed_exp v _ y second Y.0 (rat_mono _ _ V) Y.1.0.0 Y.2 in
+    let (sd,td) = coefficients n (size d _ D) in
+    let p = val a *ᵣ val x in
+    let q = val b *ᵣ val y in
+    let s = coeff₁ n in
+    let t = coeff₂ n in
+    let e = lift_error _ _ _ energy in
+    let g = lift_error _ _ _ gradient in
+    combine (rat (val a)) (rat (val b)) (rat s) (rat t) (rat (val x)) (rat (val y))
+      (exp (rat u)) (exp (rat v)) (rat (val (gauss_sum a b x y))) (rat (val (gauss_rate d a b x y)))
+      (size a _ A) (size b _ B) sd td gx gy
+      (rw (← rat-mul (val a) (val x), ← rat-mul (val b) (val y), ← rat-add p q) e)
+      (rw (← rat-mul (val a) (val x), ← rat-mul (val b) (val y), ← rat-mul s p,
+           ← rat-mul t q, ← rat-sub (s *ᵣ p) (t *ᵣ q)) g)
+  where
+    coefficients : (n : ℚ) → abs (rat {R = ℝ} n) ≤ rat (nat 6)
+        → (abs (rat {R = ℝ} (coeff₁ n)) ≤ rat (nat 48))
+          × (abs (rat {R = ℝ} (coeff₂ n)) ≤ rat (nat 5))
+    coefficients n h =
+        let p = of_abs_le _ _ h in
+        rw (rat-mul (Q.neg (8 // 1)) n, rat-mul (1 // 2) (n -ᵣ (3 // 1)), rat-sub n (3 // 1))
+          (abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt),
+           abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt))

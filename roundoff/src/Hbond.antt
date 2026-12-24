@@ -1,0 +1,287 @@
+-- The physical domain is the binary64 surface distance supplied to
+-- add_hbond. The direction argument is an independent multiplier.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.Switch as Switch
+from Physics use hbond_angular, hbond_component, hbond_energy, hbond_lo, hbond_radial, response, same, slope, zero
+from RattleFloats.Code use add, done, mul
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use rat-add, rat-mul
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as absℝ, rat, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, inv, leb, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, mul-one, mul_nonneg, total, ℚ_algebra, ≤_antisymm, ≤_trans, ≤→leb
+from reals.Solver.Order use abs_of_nonneg, mul_mono₂
+from reals.Solver.Poly use Expr, var, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float × Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Result → Type 0
+Contract d w direction e s result =
+    same result.0 (response d hbond_lo zero) ×
+    same result.1 (slope d hbond_lo zero) ×
+    same result.2 (hbond_angular w result.0) ×
+    same result.3 (hbond_component result.2 direction) ×
+    same result.4 (hbond_energy e result.3) ×
+    same result.5 (hbond_radial s w result.1 direction)
+
+abbrev pub lower : ℚ
+lower = neg (3152519739159347 // 4503599627370496)
+
+abbrev pub value : ℚ → ℚ
+value d = cond (leb d lower) 𝟙 (cond (leb 𝟘 d) 𝟘 ((𝟘 - d) * inv (𝟘 - lower)))
+
+abbrev gradient_at : ℚ → ℚ → ℚ
+gradient_at lo d = cond (leb d lo) 𝟘 (cond (leb 𝟘 d) 𝟘 (neg (inv (𝟘 - lo))))
+
+abbrev pub gradient : ℚ → ℚ
+gradient d = gradient_at lower d
+
+abbrev pub potential : ℚ → ℚ → ℚ → ℚ
+potential d w t = w * value d * t
+
+-- Exact increments identify the two partials used in Errors. Varying the
+-- distance is restricted to one branch, including the flat side of a tie.
+pub direction_step : (d w t u : ℚ)
+    → potential d w u - potential d w t ≡ (u - t) * (w * value d)
+direction_step d w t u = ring (reify atom) unfold alike in tt
+
+branch_step : (d y w t : ℚ) (l r : Bool)
+    → leb d lower ≡ l → leb y lower ≡ l → leb 𝟘 d ≡ r → leb 𝟘 y ≡ r
+    → potential y w t - potential d w t ≡ (y - d) * (w * gradient d * t)
+branch_step d y w t true r a b c e =
+    rw (a, b) (ring (reify atom) unfold alike in tt)
+branch_step d y w t false true a b c e =
+    rw (a, b, c, e) (ring (reify atom) unfold alike in tt)
+branch_step d y w t false false a b c e =
+    rw (a, b, c, e) (ring (reify atom) unfold alike in tt)
+
+pub radial_step : (d y w t : ℚ)
+    → leb y lower ≡ leb d lower → leb 𝟘 y ≡ leb 𝟘 d
+    → potential y w t - potential d w t ≡ (y - d) * (w * gradient d * t)
+radial_step d y w t a b = branch_step d y w t _ _ refl a refl b
+
+-- At the stored lower knot, using a decimal knot puts d in the open
+-- ramp. That changes the selected slope by more than one.
+pub decimal_knot :
+    let decimal = neg (7 // 10) in
+    (val hbond_lo ≡ lower) × (decimal < lower) ×
+    (lower - decimal ≡ 1 // 22517998136852480) ×
+    (gradient lower ≡ 𝟘) × (gradient_at decimal lower ≡ neg (10 // 7)) ×
+    (𝟙 < abs (gradient lower - gradient_at decimal lower))
+unfolding val computes
+decimal_knot =
+    (refl, λ bad. bad, ≤_antisymm _ _ tt tt, refl, ≤_antisymm _ _ tt tt, λ bad. bad)
+
+pub hbond_edges :
+    (response hbond_lo hbond_lo zero ≡ fin false 1 (pos 0)) ×
+    (slope hbond_lo hbond_lo zero ≡ zero) ×
+    (response zero hbond_lo zero ≡ zero) × (slope zero hbond_lo zero ≡ zero)
+hbond_edges = (refl, refl, refl, refl)
+
+-- Halfway across the ramp, direction = -1/2. Both partials and the
+-- contact component are distinct, and the derivative is rounded.
+pub hbond_example :
+    let one = fin false 1 (pos 0) in
+    let half = fin false 1 (negsuc 0) in
+    Contract (fin true 3152519739159347 (negsuc 52)) one (fin true 1 (negsuc 0)) one zero
+      (half, fin true 6433713753386423 (negsuc 51), half, fin true 1 (negsuc 1),
+       fin false 3 (negsuc 1), fin false 6433713753386423 (negsuc 52))
+hbond_example = (refl, refl, refl, refl, refl, refl)
+
+-- The rounded switch enters as its exact value plus a residual. The
+-- direction partial w*v also feeds the component before accumulation.
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 8; small = bit 100 }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 1), limit (nat 1), limit (nat 128), limit (nat 512),
+          limit (nat 2), limit (nat 2), limit (bit 42), limit (bit 42) ]
+
+abbrev inputs : List Expr
+inputs = [ var 0, var 1, var 2, var 3, var 4 ⊕ var 6, var 5 ⊕ var 7 ]
+
+abbrev code : List Step
+code = (mul 0 4 λ angular. mul angular 1 λ term. add 2 term λ _.
+        mul 0 5 λ rate. mul rate 1 λ radial. add 3 radial λ _. done) 6
+
+abbrev targets : List Claim
+targets = [
+    record { computed = var 6; wanted = var 0 ⊗ var 4; most = bit 41; powers = [] },
+    record { computed = var 7; wanted = var 0 ⊗ var 4 ⊗ var 1; most = bit 41; powers = [] },
+    record { computed = var 8; wanted = var 2 ⊕ (var 0 ⊗ var 4 ⊗ var 1); most = bit 41; powers = [] },
+    record { computed = var 11; wanted = var 3 ⊕ (var 0 ⊗ var 5 ⊗ var 1); most = bit 41; powers = [] }
+]
+
+hbond_checked : T (accepts settings atoms inputs code targets)
+unfolding tests
+hbond_checked = tt
+
+abbrev Signal : Float → ℚ → Type 0
+Signal x q = (abs q ≤ nat 2) × Within x q (bit 42)
+
+minus_self : (q : ℚ) → q - q ≡ 𝟘
+minus_self q = ring (reify atom) unfold alike in tt
+
+exact : (x : Float) (q : ℚ) → Good x → val x ≡ q → abs q ≤ nat 2 → Signal x q
+exact x q X eq bound =
+    (bound, (X, rw (eq, minus_self q) (unfold computes in tt)))
+
+no : (x y : ℚ) → leb x y ≡ false → y < x
+no x y h bad = false≢true (sym h ∙ true_of_T _ (≤→leb x y bad))
+
+size_inside : (u : ℚ) → lower < u → u < 𝟘 → abs ((𝟘 - u) * inv (𝟘 - lower)) ≤ nat 2
+size_inside u above below =
+    let q = inv (𝟘 - lower) in
+    let short : neg 𝟙 ≤ lower = unfold computes in tt in
+    let low : 𝟘 ≤ 𝟘 - u = lin (total _ _ below) (reify atom) unfold follows in tt in
+    let high : 𝟘 - u ≤ 𝟙 = lin (short & total _ _ above) (reify atom) unfold follows in tt in
+    let pos : 𝟘 ≤ q = unfold computes in tt in
+    let a = mul_nonneg (𝟘 - u) q low pos in
+    let b = mul_mono₂ ℚ_algebra (𝟘 - u) 𝟙 q (nat 2) low pos high (unfold computes in tt) in
+    rw (abs_of_nonneg ℚ_algebra ((𝟘 - u) * q) a)
+      (≤_trans ((𝟘 - u) * q) (𝟙 * nat 2) (nat 2) b (unfold computes in tt))
+
+signals : (u : ℚ) (v g : Float) (l r : Bool)
+    → Switch.Specification u lower 𝟘 v g
+    → leb u lower ≡ l → leb 𝟘 u ≡ r
+    → Signal v (value u) × Signal g (gradient u)
+signals u v g true r h lo hi =
+    let (V, G, a, b) = h.0 (leb→≤ _ _ (T_of_true _ lo)) in
+    rw lo (exact v 𝟙 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false true h lo hi =
+    let (V, G, a, b) = h.1 (leb→≤ _ _ (T_of_true _ hi)) in
+    rw (lo, hi) (exact v 𝟘 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false false h lo hi =
+    let above = no _ _ lo in
+    let below = no _ _ hi in
+    let (p, q) = h.2 above below in
+    rw (lo, hi) ((size_inside u above below, p), (unfold computes in tt, q))
+
+switch : (d : Float) → Bounded d (nat 6)
+    → Signal (response d hbond_lo zero) (value (val d))
+      × Signal (slope d hbond_lo zero) (gradient (val d))
+unfolding tests val computes
+switch d D =
+    let x : Bounded d (nat 8) = (D.0, ≤_trans (abs (val d)) (nat 6) (nat 8) D.1 tt) in
+    let h = Switch.switch_error d hbond_lo zero x ((tt, tt), tt) ((tt, tt), tt) tt in
+    signals (val d) _ _ (leb (val d) lower) (leb 𝟘 (val d)) h refl refl
+
+recover : (x q : ℚ) → x ≡ q + (x - q)
+recover x q = ring (reify atom) unfold alike in tt
+
+abbrev Products : Float → Float → Float → Float → ℚ → ℚ → Float → Float → Float → Float → Type 0
+Products w direction e s V G a p u r =
+    let angular = val w * V in
+    let contact = angular * val direction in
+    Within a angular (bit 41) × Within p contact (bit 41) ×
+    Within u (val e + contact) (bit 41) × Within r (val s + val w * G * val direction) (bit 41)
+
+mix : (w direction e s v g : Float) (V G : ℚ)
+    → Bounded w (nat 1) → Bounded direction (nat 1) → Bounded e (nat 128) → Bounded s (nat 512)
+    → Signal v V → Signal g G
+    → let a = hbond_angular w v in
+      let p = hbond_component a direction in
+      Products w direction e s V G a p (hbond_energy e p) (hbond_radial s w g direction)
+unfolding tests eval
+mix w direction e s v g V G W T₀ E S x y =
+    let xs = [ w, direction, e, s, v, g ] in
+    let ρ = [ val w, val direction, val e, val s, V, G, val v - V, val g - G ] in
+    let (good, holds) = accurate settings atoms inputs code targets hbond_checked [] ρ xs tt refl
+      (size (nat 1) (val w) tt W.1, (size (nat 1) (val direction) tt T₀.1,
+       (size (nat 128) (val e) tt E.1, (size (nat 512) (val s) tt S.1,
+        (size (nat 2) V tt x.0, (size (nat 2) G tt y.0,
+         (size (bit 42) (val v - V) tt (rw (← mul-one (bit 42)) x.1.1),
+          (size (bit 42) (val g - G) tt (rw (← mul-one (bit 42)) y.1.1), tt)))))))) tt
+      ((W.0, refl), ((T₀.0, refl), ((E.0, refl), ((S.0, refl),
+       ((x.1.0, recover (val v) V), ((y.1.0, recover (val g) G), tt)))))) tt in
+    let rows = run code xs in
+    ((good_at rows 6 good, holds.0), (good_at rows 7 good, holds.1.0),
+     (good_at rows 8 good, holds.1.1.0), (good_at rows 11 good, holds.1.1.1.0))
+
+abbrev pub Exact : Float → Float → Float → Float → Float → Result → Type 0
+Exact d w direction e s r =
+    Good r.0 × Good r.1 × Good r.2 × Good r.3 × Good r.4 × Good r.5 ×
+    (r.0 ≡ response d hbond_lo zero) × (r.1 ≡ slope d hbond_lo zero) ×
+    (r.2 ≡ hbond_angular w r.0) × (r.3 ≡ hbond_component r.2 direction) ×
+    (r.4 ≡ hbond_energy e r.3) × (r.5 ≡ hbond_radial s w r.1 direction)
+
+-- The flat-side slope is prescribed at both breakpoints. The error in
+-- the radial output includes the final addition to the input slope.
+abbrev pub Errors : Float → Float → Float → Float → Float → Result → Type 0
+Errors d w direction e s r =
+    let v : ℝ = rat (value (val d)) in
+    let g : ℝ = rat (gradient (val d)) in
+    let angular = real w *ℝ v in
+    let term = angular *ℝ real direction in
+    let radial = real w *ℝ g *ℝ real direction in
+    (absℝ (real r.0 -ℝ v) ≤ℝ rat (bit 42)) ×
+    (absℝ (real r.1 -ℝ g) ≤ℝ rat (bit 42)) ×
+    (absℝ (real r.2 -ℝ angular) ≤ℝ rat (bit 41)) ×
+    (absℝ (real r.3 -ℝ term) ≤ℝ rat (bit 41)) ×
+    (absℝ (real r.4 -ℝ (real e +ℝ term)) ≤ℝ rat (bit 41)) ×
+    (absℝ (real r.5 -ℝ (real s +ℝ radial)) ≤ℝ rat (bit 41))
+
+lift : (d w direction e s : Float) (r : Result)
+    → Signal r.0 (value (val d)) → Signal r.1 (gradient (val d))
+    → Products w direction e s (value (val d)) (gradient (val d)) r.2 r.3 r.4 r.5
+    → Errors d w direction e s r
+lift d w direction e s r x y t =
+    let v = value (val d) in
+    let g = gradient (val d) in
+    let a = val w * v in
+    let p = a * val direction in
+    let z = val w * g * val direction in
+    rw (← rat-mul (val w) v, ← rat-mul a (val direction),
+        ← rat-mul (val w) g, ← rat-mul (val w * g) (val direction),
+        ← rat-add (val e) p, ← rat-add (val s) z)
+      (lift_error r.0 v (bit 42) x.1, lift_error r.1 g (bit 42) y.1,
+       lift_error r.2 a (bit 41) t.0, lift_error r.3 p (bit 41) t.1,
+       lift_error r.4 (val e + p) (bit 41) t.2, lift_error r.5 (val s + z) (bit 41) t.3)
+
+-- Eliminate canonical equivalence only after the operand's finiteness
+-- has been derived. The angular result feeds the component, which feeds
+-- the energy, so each proof has to use the preceding return slot.
+pub hbond_return : (d w direction e s : Float) (result : Result)
+    → Bounded d (nat 6) → Bounded w (nat 1) → Bounded direction (nat 1)
+    → Bounded e (nat 128) → Bounded s (nat 512)
+    → Contract d w direction e s result
+    → Exact d w direction e s result × Errors d w direction e s result
+hbond_return d w direction e s result D W T₀ E S c =
+    let V = value (val d) in
+    let G = gradient (val d) in
+    let (x, y) = switch d D in
+    let v = same_finite result.0 (response d hbond_lo zero) x.1.0.0 c.0 in
+    let g = same_finite result.1 (slope d hbond_lo zero) y.1.0.0 c.1 in
+    let X = subst (λ t. Signal t V) (sym v) x in
+    let Y = subst (λ t. Signal t G) (sym g) y in
+    let terms = mix w direction e s result.0 result.1 V G W T₀ E S X Y in
+    let a = same_finite result.2 (hbond_angular w result.0) terms.0.0.0 c.2 in
+    let p = same_finite result.3 (hbond_component result.2 direction) (rw a terms.1.0.0) c.3 in
+    let component = p ∙ ap (λ b. hbond_component b direction) a in
+    let u = same_finite result.4 (hbond_energy e result.3) (rw component terms.2.0.0) c.4 in
+    let energy = u ∙ ap (hbond_energy e) component in
+    let r = same_finite result.5 (hbond_radial s w result.1 direction) terms.3.0.0 c.5 in
+    let z : Products w direction e s V G result.2 result.3 result.4 result.5 =
+        rw (a, component, energy, r) terms in
+    ((X.1.0, Y.1.0, z.0.0, z.1.0, z.2.0, z.3.0, v, g, a, p, u, r),
+     lift d w direction e s result X Y z)

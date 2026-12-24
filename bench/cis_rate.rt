@@ -1,0 +1,17 @@
+// Isolated fragment for the physics crate. Supply the stored width and
+// positive = !negative from the threefold folded distance calculation.
+ghost { from RattleIeee.Compare use le };
+ghost { from std.Bool use ◌||◌ };
+
+#[inline]
+#[total]
+pub fn cis_rate(dist: f64, positive: bool, width: f64, share: f64) -> f64
+    ensures rate { specs.same result (specs.cut_rate share positive width ((le dist specs.zero) || (le width dist))) }
+{
+    if dist <= 0.0 || width <= dist {
+        0.0
+    } else {
+        let signed_share = if positive { -share } else { share };
+        signed_share / width
+    }
+}

@@ -1,0 +1,30 @@
+#![dialect(Rust)]
+
+use physics::input::parse;
+use std::io::{self, Read};
+
+fn run(text: &str) -> Result<(), &'static str> {
+    let batch = parse(text)?;
+    if batch.inputs.len() != 1 { return Err("expected one ligand"); }
+    let mol = &batch.inputs[0];
+    let lig = &mol.ligand;
+    println!("ligand {} {}", lig.sites.len(), lig.torsion_count);
+    for i in 0..lig.sites.len() {
+        let p = mol.xyz[i];
+        print!("site {} {} {} {} {}", i, lig.sites[i].kind, p[0].to_bits(),
+               p[1].to_bits(), p[2].to_bits());
+        for &j in &mol.neighbors[i] { print!(" {}", j); }
+        println!();
+    }
+    for &(i, j) in &lig.pairs { println!("pair {} {}", i, j); }
+    Ok(())
+}
+
+fn main() -> u8 {
+    let mut data = String::new();
+    if io::stdin().read_to_string(&mut data).is_err() { return 1; }
+    match run(&data) {
+        Ok(()) => 0,
+        Err(reason) => { eprintln!("{}", reason); 2 }
+    }
+}

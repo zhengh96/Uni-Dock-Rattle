@@ -1,0 +1,77 @@
+-- Length perturbation of the signed angular gain on the explicit ramp.
+use DockRoundoff.DirectionMargin as D
+use DockRoundoff.ExplicitGain as G
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, ℝ_algebra, ◌<◌
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, to_≡, ◌&◌, ◌✕◌
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌-◌, ◌≤◌
+from reals.Field.Size use ≤±-mul
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌//◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs_nonneg, abs_of_nonneg, mul_cancel
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub gain : ℚ → ℝ
+gain q = rat (Q.neg D.gain) * inv_sqrt q
+
+pub gain_identity : (q : ℚ) → Q.𝟘 <ᵣ q → gain q * sqrt (rat q) ≡ rat (Q.neg D.gain)
+gain_identity q positive =
+    let unit = of_≡ (inv_sqrt-mul-sqrt q positive) in
+    to_≡ (lin (multiple (rat (Q.neg D.gain)) unit) (reify atom) unfold follows in tt)
+
+-- Exact equality of the reciprocal used by the switch and the inverse
+-- of the stored width used by the tangent. No decimal substitution.
+pub same_width : G.width *ᵣ D.gain ≡ Q.𝟙
+unfolding computes
+same_width = ≤_antisymm _ _ tt tt
+
+stored : (r : ℚ) → bit 20 ≤ᵣ r →
+    (G.ideal r *ᵣ r ≡ Q.neg D.gain) × (Q.abs (G.ideal r) ≤ᵣ nat 1500000)
+stored r low =
+    let p = G.ideal r in
+    let y = G.width *ᵣ r in
+    let positive : Q.𝟘 <ᵣ r = S.lin low (reify S.atom) unfold S.follows in tt in
+    let pos : Q.𝟘 <ᵣ y = S.lin low (reify S.atom) unfold S.follows in tt in
+    let scaled : p *ᵣ y ≡ Q.neg Q.𝟙 =
+        S.lin (mul-inv_of_pos y pos) (reify S.atom) unfold S.follows in tt in
+    let eq : p *ᵣ r ≡ Q.neg D.gain =
+        S.lin (S.multiple D.gain scaled & S.multiple (p *ᵣ r) same_width)
+            (reify S.atom) unfold S.follows in tt in
+    let length = abs-mul ℚ_algebra p r ∙
+        ap (λ x. Q.abs p *ᵣ x) (abs_of_nonneg ℚ_algebra r (total r Q.𝟘 positive)) in
+    let bound : Q.abs p *ᵣ r ≤ᵣ 137 // 100 =
+        rw (← length, eq) (unfold computes in tt) in
+    (eq, S.lin (abs_nonneg ℚ_algebra p ✕ low & bound) (reify S.atom) unfold S.follows in tt)
+
+-- (p-k)t = p(t-r). Compare both sides at the true length t before cancelling.
+drift : (p k r t : ℝ) → rat (bit 20) ≤ r → p * r ≡ k * t →
+    abs p ≤ rat (nat 1500000) → abs (t - r) ≤ rat (bit 46) * r →
+    abs (p - k) ≤ rat (bit 24)
+drift p k r t low balance size close =
+    let delta = of_abs_le _ _ close in
+    let positive : 𝟘 < t = lin (low & delta) (reify atom) unfold follows in tt in
+    let weighted = ≤±-mul _ _ _ _ (of_abs_le _ _ size) delta in
+    let facts = low & delta & weighted & of_≡ balance in
+    abs_le _ _
+        (mul_cancel ℝ_algebra _ _ t positive (lin facts (reify atom) unfold follows in tt))
+        (mul_cancel ℝ_algebra _ _ t positive (lin facts (reify atom) unfold follows in tt))
+
+pub bridge : (r q : ℚ) → bit 20 ≤ᵣ r → Q.𝟘 <ᵣ q →
+    abs (sqrt (rat q) - rat r) ≤ rat (bit 46 *ᵣ r) →
+    (abs (rat {R = ℝ} (G.ideal r)) ≤ rat (nat 1500000)) ×
+    (abs (rat (G.ideal r) - gain q) ≤ rat (bit 24))
+bridge r q low positive close =
+    let (eq, small) = stored r low in
+    let p = rat {R = ℝ} (G.ideal r) in
+    let bound : abs p ≤ rat (nat 1500000) =
+        rw (← rat-abs ℝ_algebra (G.ideal r)) (rat_mono _ _ small) in
+    let balance = sym (rat-mul (G.ideal r) r) ∙ ap (rat {R = ℝ}) eq ∙ sym (gain_identity q positive) in
+    (bound, drift _ _ _ _ (rat_mono _ _ low) balance bound (rw (← rat-mul (bit 46) r) close))

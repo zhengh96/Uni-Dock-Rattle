@@ -1,0 +1,133 @@
+-- Transfer a supporting plane from the rounded centroid to the mean of
+-- the stored coordinates. Reflection bounds its tilt without a smoothness
+-- assumption, including collapsed boxes and branch crossings.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianWallBox as B
+use DockRoundoff.CartesianWallMath as M
+use DockRoundoff.CartesianWallOperand as P
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CentroidScale as C
+use DockRoundoff.CentroidSum as J
+use DockRoundoff.GradientChain as G
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ℝ_algebra
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, max, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ
+from reals.Solver.Order use max-≤, ≤-max_left, ≤-max_right
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+
+pub shift : (x y lo hi d : ℝ) → abs (x - y) ≤ d →
+    M.energy x lo hi ≤ M.energy y lo hi + M.ten * d
+shift x y lo hi d h =
+    let t = M.distance y lo hi in
+    let lower = ≤-max_left ℝ_algebra (lo - y) (y - hi) in
+    let upper = ≤-max_right ℝ_algebra (lo - y) (y - hi) in
+    let outer = ≤-max_left ℝ_algebra (max (lo - y) (y - hi)) 𝟘 in
+    let pos = ≤-max_right ℝ_algebra (max (lo - y) (y - hi)) 𝟘 in
+    let facts = of_abs_le _ _ h & lower & upper & outer & pos in
+    let pair = max-≤ ℝ_algebra (lo - x) (x - hi) (t + d)
+        (lin facts (reify atom) unfold follows in tt)
+        (lin facts (reify atom) unfold follows in tt) in
+    let all = max-≤ ℝ_algebra (max (lo - x) (x - hi)) 𝟘 (t + d)
+        pair (lin facts (reify atom) unfold follows in tt) in
+    lin all (reify atom) unfold follows in tt
+
+abbrev pub Point : Type 1
+Point = G.Coordinate → ℝ
+
+abbrev pub wall : P.Triple → P.Triple → ℝ → ℝ → ℝ → ℝ
+wall lo hi u v w = B.value u v w (real lo.0) (real lo.1) (real lo.2) (real hi.0) (real hi.1) (real hi.2)
+
+abbrev pub cost : Point → ℝ
+cost d = M.ten * (d G.first + d G.second + d G.third)
+
+abbrev pub target : P.Triple → P.Triple → Point → ℝ
+target lo hi a = wall lo hi (a G.first) (a G.second) (a G.third)
+
+abbrev pub Approx : P.Triple → P.Triple → Point → W.Point → ℝ → Type 1
+Approx lo hi a g budget = (u v w : ℝ) →
+    target lo hi a + real (g G.first) * (u - a G.first)
+        + real (g G.second) * (v - a G.second) + real (g G.third) * (w - a G.third)
+        ≤ wall lo hi u v w + budget
+
+abbrev pub at_word : P.Triple → Point
+at_word p axis = real (P.at_axis p axis)
+
+abbrev pub Close : Point → Point → Point → Type 0
+Close x a d = (i : G.Coordinate) → abs (x i - a i) ≤ d i
+
+pub move : (lo hi : P.Triple) (x a d : Point) → Close x a d →
+    target lo hi x ≤ target lo hi a + cost d
+move lo hi x a d h =
+    let one = λ (i : G.Coordinate). shift (x i) (a i) (real (P.at_axis lo i)) (real (P.at_axis hi i)) (d i) (h i) in
+    lin (one G.first & one G.second & one G.third) (reify atom) unfold follows in tt
+
+pub transport : (p lo hi : P.Triple) (a d : Point) (g : W.Point) →
+    Close (at_word p) a d → P.Subgradient p lo hi (target lo hi (at_word p)) g →
+    (abs (target lo hi (at_word p) - target lo hi a) ≤ cost d) ×
+    Approx lo hi a g (cost d + cost d)
+transport p lo hi a d g near plane =
+    let x = at_word p in
+    let rev : Close a x d = λ i.
+        let h = of_abs_le _ _ (near i) in
+        abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let r : Point = λ i. x i + (x i - a i) in
+    let mirrored : Close r x d = λ i.
+        let h = of_abs_le _ _ (near i) in
+        abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let energy = move lo hi x a d near & move lo hi a x d rev in
+    let tilt = plane (r G.first) (r G.second) (r G.third) & move lo hi r x d mirrored in
+    (abs_le _ _ (lin energy (reify atom) unfold follows in tt) (lin energy (reify atom) unfold follows in tt),
+     λ u v w. lin (energy & tilt & plane u v w) (reify atom) unfold follows in tt)
+
+-- A changed reference at the intervening wall persists unchanged through
+-- all later additions and misses in the same internal journal.
+pub tail : (rows : E.Events) (a b d : ℝ) → abs (a - b) ≤ d →
+    abs (E.total a rows - E.total b rows) ≤ d
+tail [] a b d h = h
+tail ((false, x, z, t, f) ∷ rest) a b d h = tail rest a b d h
+tail ((true, x, z, t, f) ∷ rest) a b d h =
+    let p = of_abs_le _ _ h in
+    tail rest (a + t) (b + t) d (abs_le _ _
+        (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt))
+
+abbrev pub mean : R.Model → List ℕ → Float → Point
+mean m ids count i = rat (C.ideal count) * J.target m i ids 𝟘
+
+abbrev pub radius : R.Model → List ℕ → P.Triple → Point
+radius m ids sum i = J.error m i ids Q.𝟘 𝟘 + rat (C.radius (P.at_axis sum i))
+
+abbrev pub Transferred : R.Model → List ℕ → Float → P.Triple → P.Triple → P.Triple →
+    W.Point → Float → ℚ → ℝ → ℝ → E.Events → Type 1
+Transferred m ids count sum lo hi g last limit prior allowance rows =
+    let a = mean m ids count in let charge = cost (radius m ids sum) in
+    E.State last limit (E.total (prior + target lo hi a) rows) (allowance + charge) ×
+    Approx lo hi a g (charge + charge)
+
+pub finish : (m : R.Model) (ids : List ℕ) (count : Float) (sum p lo hi : P.Triple)
+    (g : W.Point) (last : Float) (limit : ℚ) (prior allowance : ℝ) (rows : E.Events) →
+    let a = mean m ids count in let d = radius m ids sum in
+    let t = target lo hi (at_word p) in
+    ((i : G.Coordinate) → E.Estimate (P.at_axis p i) (a i) (d i)) →
+    P.Subgradient p lo hi t g →
+    E.State last limit (E.total (prior + t) rows) allowance →
+    Transferred m ids count sum lo hi g last limit prior allowance rows
+finish m ids count sum p lo hi g last limit prior allowance rows estimates plane state =
+    let a = mean m ids count in let d = radius m ids sum in
+    let t = target lo hi (at_word p) in let exact = target lo hi a in
+    let pair = transport p lo hi a d g (λ i. (estimates i).1) plane in
+    let nearby = of_abs_le _ _ pair.0 in
+    let diff = tail rows (prior + t) (prior + exact) (cost d)
+        (abs_le _ _ (lin nearby (reify atom) unfold follows in tt)
+                    (lin nearby (reify atom) unfold follows in tt)) in
+    let bound = of_abs_le _ _ state.1 & of_abs_le _ _ diff in
+    ((state.0, abs_le _ _ (lin bound (reify atom) unfold follows in tt)
+                          (lin bound (reify atom) unfold follows in tt)), pair.1)

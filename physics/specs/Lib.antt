@@ -1,0 +1,400 @@
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt, ne
+from RattleIeee.Float use Float, binary64, canonicalize, fin, neg
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌
+
+-- NaN payloads are not determined by IEEE arithmetic. Finiteness of the physical
+-- input and the admissible range of the sum are separate obligations.
+abbrev pub same : Float → Float → Type 0
+same a b = canonicalize a ≡ canonicalize b
+
+abbrev pub zero : Float
+zero = fin false 0 (pos 0)
+
+abbrev pub overlap : Float → Float
+overlap d = cond (le d zero) d zero
+
+abbrev pub repulsion : Float → Float → Float
+repulsion d w = mul binary64 (mul binary64 w (overlap d)) (overlap d)
+
+abbrev pub rep_energy : Float → Float → Float → Float
+rep_energy d w e = add binary64 e (repulsion d w)
+
+abbrev pub rep_slope : Float → Float → Float → Float
+rep_slope d w s =
+    add binary64 s (mul binary64 (mul binary64 (fin false 1 (pos 1)) w) (overlap d))
+
+abbrev pub fall : Float → Float → Float → Float
+fall x a b = div binary64 (sub binary64 b x) (sub binary64 b a)
+
+abbrev pub rate : Float → Float → Float
+rate a b = div binary64 (fin true 1 (pos 0)) (sub binary64 b a)
+
+abbrev pub response : Float → Float → Float → Float
+response x a b =
+    cond (le x a) (fin false 1 (pos 0)) (cond (le b x) zero (fall x a b))
+
+abbrev pub slope : Float → Float → Float → Float
+slope x a b = cond (le x a) zero (cond (le b x) zero (rate a b))
+
+abbrev pub dot3 : Float → Float → Float → Float → Float → Float → Float
+dot3 a b c x y z =
+    add binary64 (add binary64 (mul binary64 a x) (mul binary64 b y)) (mul binary64 c z)
+
+-- Represented cosine threshold used for explicit donor hydrogens.
+abbrev pub explicit_lo : Float
+explicit_lo = fin true 6899914909066481 (negsuc 52)
+
+-- Open ramp only. The gain rounds the denominator before division.
+abbrev pub tangent_gain : Float → Float
+tangent_gain r = div binary64 (fin true 1 (pos 0)) (mul binary64 (neg explicit_lo) r)
+
+abbrev pub tangent : Float → Float → Float → Float → Float
+tangent gain c u v = mul binary64 gain (sub binary64 v (mul binary64 c u))
+
+abbrev pub balanced : Float → Float → Float
+balanced d a = mul binary64 (fin true 1 (pos 0)) (add binary64 d a)
+
+-- Stored binary64 1e-6 Å. Equality passes the geometric test.
+abbrev pub ray_short : Float → Float → Bool
+ray_short l r =
+    let minimum = fin false 4722366482869645 (negsuc 71) in
+    lt l minimum || lt r minimum
+
+abbrev pub angle_flat : Float → Bool
+angle_flat partial = eq partial zero
+
+abbrev pub hydro_lo : Float
+hydro_lo = fin false 1 (negsuc 0)
+
+abbrev pub hydro_hi : Float
+hydro_hi = fin false 3 (negsuc 0)
+
+abbrev pub hydro_component : Float → Float → Float
+hydro_component h v = mul binary64 h v
+
+abbrev pub aromatic_component : Bool → Float → Float → Float
+aromatic_component aromatic a v = cond aromatic (mul binary64 a v) zero
+
+abbrev pub hydro_total : Bool → Float → Float → Float → Float → Float
+hydro_total aromatic h a base x =
+    add binary64 base (mul binary64 (add binary64 h (cond aromatic a zero)) x)
+
+-- Nearest binary64 approximation to -7/10, i.e. -3152519739159347 / 2^52.
+abbrev pub hbond_lo : Float
+hbond_lo = fin true 3152519739159347 (negsuc 51)
+
+abbrev pub hbond_angular : Float → Float → Float
+hbond_angular w v = mul binary64 w v
+
+abbrev pub hbond_component : Float → Float → Float
+hbond_component angular direction = mul binary64 angular direction
+
+abbrev pub hbond_energy : Float → Float → Float
+hbond_energy e term = add binary64 e term
+
+abbrev pub hbond_radial : Float → Float → Float → Float → Float
+hbond_radial s w g direction = add binary64 s (mul binary64 (mul binary64 w g) direction)
+
+abbrev pub choose : Bool → Float → Float → Float
+choose enabled x y = cond enabled x y
+
+abbrev pub angle_enabled : Bool → Bool → Float → Float → Bool
+angle_enabled angular bond r radii = (angular && bond) && lt r radii
+
+abbrev pub both_marked : Bool → Bool → Bool
+both_marked left right = left && right
+
+abbrev pub complementary : Bool → Bool → Bool → Bool → Bool
+complementary ld la rd ra = (ld && ra) || (la && rd)
+
+-- Neither endpoint lies on this axis and exactly one belongs to its moving side.
+abbrev pub rotor_split : Bool → Bool → Bool → Bool → Bool
+rotor_split lf rf lm rm = (lf && rf) && cond lm (not rm) rm
+
+abbrev pub bond_on : Bool → Float → Bool
+bond_on enabled d = enabled && lt d zero
+
+abbrev pub charge_raw : Float → Float → Float
+charge_raw x y = mul binary64 x y
+
+abbrev pub charge_scaled : Bool → Float → Float → Float
+charge_scaled charged p scale = mul binary64 p (cond charged scale (fin false 1 (pos 0)))
+
+abbrev pub charge_on : Float → Float → Bool
+charge_on f q = ne f zero && ne q zero
+
+abbrev pub elec_lo : Float
+elec_lo = fin false 3 (pos 1)
+
+abbrev pub elec_hi : Float
+elec_hi = fin false 1 (pos 3)
+
+abbrev pub elec_radius : Float → Float
+elec_radius r = cond (lt r (fin false 1 (pos 0))) (fin false 1 (pos 0)) r
+
+abbrev pub elec_amplitude : Float → Float → Float → Float
+elec_amplitude w q c =
+    div binary64 (mul binary64 (mul binary64 (fin false 83 (pos 0)) w) q) (mul binary64 c c)
+
+abbrev pub elec_decay : Float → Float → Float → Float
+elec_decay r v c =
+    cond (lt r (fin false 1 (pos 0))) zero
+      (div binary64 (mul binary64 (fin false 1 (pos 1)) v) c)
+
+abbrev pub elec_component : Float → Float → Float
+elec_component a v = mul binary64 a v
+
+abbrev pub elec_energy : Float → Float → Float
+elec_energy e term = add binary64 e term
+
+abbrev pub elec_radial : Float → Float → Float → Float → Float
+elec_radial s a g z = add binary64 s (mul binary64 a (sub binary64 g z))
+
+abbrev ten : Float
+ten = fin false 5 (pos 1)
+
+abbrev ratio : Float → Float
+ratio u = div binary64 ten (add binary64 ten u)
+
+abbrev pub capped : Float → Float
+capped u = mul binary64 u (ratio u)
+
+abbrev pub damped : Float → Float → Float
+damped u g = mul binary64 g (mul binary64 (ratio u) (ratio u))
+
+abbrev pub energy : Float → Float
+energy u = cond (lt zero u) (capped u) u
+
+abbrev pub partial : Float → Float → Float
+partial u g = cond (lt zero u) (damped u g) g
+
+abbrev pub diff : Float → Float → Float
+diff a b = sub binary64 a b
+
+abbrev pub unit : Float
+unit = fin false 1 (pos 0)
+
+abbrev pub intra_product : Float → Float → Float
+intra_product intra value = mul binary64 intra value
+
+abbrev pub step_radial : Bool → Float → Float → Float
+step_radial has_radial old radial = cond has_radial (add binary64 old radial) old
+
+abbrev pub step_direction : Float → Float → Float
+step_direction angular derivative = cond (ne angular zero) (mul binary64 angular derivative) zero
+
+abbrev pub step_sum : Float → Float → Float → Float
+step_sum angular base term = cond (ne angular zero) (add binary64 base term) base
+
+abbrev pub accumulate : Float → Float → Float
+accumulate s x = add binary64 s x
+
+abbrev pub wall_step : Float → Float → Float → Float → Float
+wall_step x lo hi prior =
+    cond (lt x lo) (accumulate prior (diff lo x))
+        (cond (lt hi x) (accumulate prior (diff x hi)) prior)
+
+abbrev pub wall_derivative : Float → Float → Float → Float → Float
+wall_derivative x lo hi slope = cond (lt x lo) (neg slope) (cond (lt hi x) slope zero)
+
+abbrev pub wall_total : Float → Float → Float → Float → Float → Float → Float → Float → Float → Float → Float
+wall_total x y z lo_x lo_y lo_z hi_x hi_y hi_z slope =
+    mul binary64 slope (wall_step z lo_z hi_z (wall_step y lo_y hi_y (wall_step x lo_x hi_x zero)))
+
+abbrev pub below : Float → Float → Bool
+below s threshold = lt s threshold
+
+abbrev pub reverse_enabled : Bool → Bool → Float → Bool
+reverse_enabled donor acceptor best = (donor && acceptor) && lt best unit
+
+abbrev pub lower : Float
+lower = fin false 70368744177663 (negsuc 39)
+
+abbrev pub upper : Float
+upper = fin false 70368744177665 (negsuc 39)
+
+abbrev pub definite : Float → Bool
+definite s = lt s lower
+
+abbrev pub excluded : Float → Bool
+excluded s = lt upper s
+
+abbrev pub cavity_lo : Float
+cavity_lo = fin false 13469017440255 (negsuc 39)
+
+abbrev pub cavity_hi : Float
+cavity_hi = fin false 13469017440257 (negsuc 39)
+
+abbrev pub inner_yes : Float → Bool
+inner_yes s = lt s cavity_lo
+
+abbrev pub inner_no : Float → Bool
+inner_no s = lt cavity_hi s
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub product : Float → Float → Float
+product a b = mul binary64 a b
+
+-- A signed 2-by-2 minor. Both products round before subtraction.
+abbrev pub minor : Float → Float → Float → Float → Float
+minor a b c d = diff (product a d) (product b c)
+
+-- Stored 1e-16, applied separately in Å² (axis) and Å⁴ (normals).
+abbrev pub degenerate : Float → Float → Float → Bool
+degenerate v a b =
+    let cutoff = fin false 2028240960365167 (negsuc 103) in
+    lt v cutoff || lt a cutoff || lt b cutoff
+
+abbrev pub quotient : Float → Float → Float
+quotient a b = div binary64 a b
+
+abbrev pub negative_ratio : Float → Float → Float
+negative_ratio a b = div binary64 (neg a) b
+
+-- Near the negative axis, phase distance is an offset from the cut.
+-- A nonzero angle can round to zero, so the exact side is a separate input.
+abbrev pub cut_flat : Float → Bool → Float → Bool
+cut_flat offset coplanar tolerance =
+    coplanar || ((lt zero tolerance) && (le offset tolerance))
+
+abbrev pub cut_energy : Float → Float → Float → Bool → Float
+cut_energy share height width flat =
+    cond flat zero (quotient (product share height) width)
+
+abbrev pub cut_rate : Float → Bool → Float → Bool → Float
+cut_rate share positive width flat =
+    cond flat zero (quotient (cond positive (neg share) share) width)
+
+-- Signed period reduction and its absolute value precede this local kernel.
+abbrev pub strain_height : Bool → Float → Float → Float → Float
+strain_height planar dist tolerance width =
+    cond planar (diff dist tolerance) (diff width dist)
+
+abbrev pub strain_half : Float → Float → Float
+strain_half share height = product (product share (fin false 1 (negsuc 0))) height
+
+abbrev pub strain_energy : Float → Float → Float → Float → Float
+strain_energy height width share half_product =
+    cond (le height zero) zero (cond (le width height) share
+        (cond ((le (fin false 1 (pos 1023)) share) &&
+               (le (fin false 1 (pos 1023)) half_product))
+            (product share (quotient height width))
+            (quotient (product share height) width)))
+
+abbrev pub strain_slope : Float → Bool → Float → Float
+strain_slope dist negative half =
+    cond ((eq dist zero) || (le half dist)) zero (cond negative (neg unit) unit)
+
+abbrev pub strain_rate : Float → Float → Float → Bool → Float → Float
+strain_rate height width share planar slope =
+    cond (le height zero) zero (cond (le width height) zero
+        (quotient (product (cond planar share (neg share)) slope) width))
+
+-- Threefold derivative lost to rounded height saturation.
+abbrev pub peak_live : Float → Float → Float → Float → Bool
+peak_live dist width height share =
+    (eq height width) && (lt zero dist) && (lt dist width) &&
+    (le width (fin false 7 (negsuc 1))) && (lt zero share) &&
+    (le share (product (fin false 1 (pos 1020)) width))
+
+abbrev pub peak_rate : Float → Bool → Float → Float → Float → Float → Float
+peak_rate dist positive width height share prior =
+    cond (peak_live dist width height share) (cut_rate share positive width false) prior
+
+-- The narrow Gaussian uses dimensionless coordinates and four quarter exponents.
+abbrev pub quarter_exponent : Float → Float → Float → Float
+quarter_exponent x y z =
+    mul binary64 (fin true 1 (negsuc 1))
+        (add binary64 (add binary64 (square x) (square y)) (square z))
+
+abbrev pub gaussian_value : Float → Float → Float
+gaussian_value p t = mul binary64 (mul binary64 (mul binary64 p t) t) t
+
+abbrev pub small_magnitude : Float → Bool
+small_magnitude x = le (fin true 1 (pos 0)) x && le x unit
+
+abbrev pub anchor_product : Float → Float → Float → Float → Float
+anchor_product u p x sigma =
+    let large = le p (fin true 1 (pos 52)) || le (fin false 1 (pos 52)) p in
+    cond (small_magnitude x && (le unit sigma || large))
+        (div binary64 (mul binary64 x p) sigma) (mul binary64 u p)
+
+abbrev pub anchor_scale : Float → Float → Float → Float
+anchor_scale b q t =
+    let two = fin true 1 (pos 1) in
+    let safe = le (fin true 1 (pos 485)) b && le b (fin false 1 (pos 485)) in
+    cond safe
+        (mul binary64 (mul binary64 (mul binary64 (mul binary64 two b) q) t) t)
+        (mul binary64 (mul binary64 (mul binary64 b t) t) (mul binary64 two q))
+
+abbrev pub gaussian_axis : Float → Float → Float → Float → Float → Float → Float → Float
+gaussian_axis u q p t a x sigma =
+    let r = mul binary64 (mul binary64 (fin true 1 (pos 1)) u) q in
+    cond (eq q zero) zero
+        (cond (small_magnitude a) (mul binary64 (gaussian_value r t) a)
+            (anchor_scale (anchor_product u p x sigma) q t))
+
+abbrev pub limit2 : Float → Float → Float
+limit2 r n = mul binary64 (square r) n
+
+abbrev pub rmsd_lo : Float → Float → Float
+rmsd_lo t n = sub binary64 t (mul binary64 (fin false 1 (negsuc 14)) n)
+
+abbrev pub rmsd_hi : Float → Float → Float
+rmsd_hi t n = add binary64 t (mul binary64 (fin false 1 (negsuc 14)) n)
+
+abbrev pub distance2 : Float → Float → Float → Float → Float → Float → Float
+distance2 a b c u v w =
+    add binary64 (add binary64 (square (diff a u)) (square (diff b v))) (square (diff c w))
+
+abbrev pub pocket_axis : Float → Float → Float → Bool
+pocket_axis low high x =
+    le (sub binary64 low (fin false 1 (pos 3))) x &&
+    le x (add binary64 high (fin false 1 (pos 3)))
+
+abbrev pub scaled : Float → Float → Float
+scaled x origin = mul binary64 (diff x origin) (fin false 15625 (pos 6))
+
+abbrev pub permitted : Float → Bool
+permitted s = le zero s && le s (fin false 4294967295 (pos 0))
+
+abbrev pub shifted : Float → Float → Float
+shifted x origin = add binary64 (scaled x origin) (fin false 1 (negsuc 0))
+
+-- The exact binary64 Armijo coefficient used in the implementation.
+abbrev pub threshold : Float → Float → Float
+threshold e p = add binary64 e (mul binary64 (fin false 7378697629483821 (negsuc 65)) p)
+
+abbrev pub accept : Float → Float → Float → Bool
+accept e n p = lt n e && le n (threshold e p)
+
+abbrev pub move : Float → Float → Bool → Bool
+move e n draw = le n e || draw
+
+abbrev pub improve : Float → Float → Bool
+improve b n = lt n b
+
+abbrev pub radial_factor : Float → Float → Float
+radial_factor r g = cond (eq r zero) zero (div binary64 g r)
+
+abbrev pub radial_axis : Float → Float → Float → Float
+radial_axis r k x = cond (eq r zero) zero (mul binary64 k x)
+
+abbrev pub radius : Float → Float
+radius = sqrt binary64
+
+abbrev pub alignment_argument : Float → Float
+alignment_argument r = mul binary64 (fin false 3 (pos 0)) (sub binary64 (fin false 1 (pos 0)) r)
+
+abbrev pub alignment_energy : Float → Float → Float
+alignment_energy a t = div binary64 a (add binary64 (fin false 1 (pos 0)) t)
+
+abbrev pub entry : Float → Float → Float → Float → Float → Float → Float → Float
+entry h factor ρ s t a b = sub binary64
+    (add binary64 h (mul binary64 (mul binary64 factor s) t))
+    (mul binary64 ρ (add binary64 (mul binary64 s b) (mul binary64 t a)))

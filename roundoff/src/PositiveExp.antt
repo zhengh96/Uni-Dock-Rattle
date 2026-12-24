@@ -1,0 +1,99 @@
+-- Positive arguments occur at alignment radii below 1 Å.
+from DockRoundoff.Exponential use Near, loose
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use Beside, Loosely, slack
+from RattleFloats.Proofs.Real use abs_le, obtain, of_abs_le, rat-add, rat_mono, rat_reflects, stable, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use val-round_rat
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, round_rat
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, fl, val
+from reals.Analysis.Exp use exp, exp-add, exp_deriv, exp_mono, exp_nonneg, exp_upper
+from reals.Analysis.Deriv use rises_at_most
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_nonneg, ≤_refl, ≤_trans
+from reals.Field.Size use ≤_cases
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌//◌
+from reals.Solver.Order use mul_mono₂
+from std.Path use subst, sym, ◌≡◌
+
+abbrev slice : ℝ
+slice = rat (301 // 400)
+
+abbrev pub edge : ℝ
+edge = (slice + slice) + (slice + slice)
+
+pub upper : (x : ℝ) → x ≤ edge → exp x ≤ rat (nat 30)
+upper x below =
+    let h = exp_upper slice (lin below (reify atom) unfold follows in tt,
+                             lin below (reify atom) unfold follows in tt) in
+    let p = exp_nonneg slice in
+    let m = mul_mono₂ ℝ_algebra _ _ _ _ p p h h in
+    let q = mul_nonneg _ _ p p in
+    let n = mul_mono₂ ℝ_algebra _ _ _ _ q q m m in
+    ≤_trans _ _ _ (exp_mono x edge below)
+        (rw (exp-add (slice + slice) (slice + slice), exp-add slice slice)
+            (lin n (reify atom) unfold follows in tt))
+
+abbrev error : ℚ
+error = bit 47
+
+rounded : (q : ℚ) → Q.◌≤◌ (Q.abs q) (nat 32)
+    → Q.◌≤◌ (fl binary64 q) (Q.◌+◌ q error)
+        × Q.◌≤◌ q (Q.◌+◌ (fl binary64 q) error)
+rounded q h = S.lin (h & fl_error binary64 q) (reify S.atom) unfold S.follows in tt
+
+real_round : (q : ℚ) (r : Float) → IsFinite r → round_rat binary64 q ≡ r
+    → abs (rat {R = ℝ} q) ≤ rat (nat 32)
+    → (rat {R = ℝ} (val r) ≤ rat q + rat error) × (rat {R = ℝ} q ≤ rat (val r) + rat error)
+real_round q r finite same small =
+    let small_q = rat_reflects (Q.abs q) (nat 32) (rw (rat-abs ℝ_algebra q) small) in
+    let result = val-round_rat binary64 q (subst IsFinite (sym same) finite) in
+    let (p, s) = rounded q small_q in
+    (rw (← same, result, ← rat-add q error) (rat_mono _ _ p),
+     rw (← same, result, ← rat-add (fl binary64 q) error) (rat_mono _ _ s))
+
+near : (y : ℝ) (r : Float) (q : ℚ) → 𝟘 ≤ y → y ≤ rat (nat 30) → IsFinite r
+    → Beside (slack binary64) (bit 1074) y q → round_rat binary64 q ≡ r
+    → abs (rat (val r) - y) ≤ rat (bit 44)
+near y r q pos hi finite w same =
+    let small = abs_le y (rat (nat 30)) (lin pos (reify atom) unfold follows in tt) hi in
+    let limit = abs_le (rat q) (rat (nat 32))
+          (lin (w & pos & small) (reify atom) unfold follows in tt)
+          (lin (w & hi & small) (reify atom) unfold follows in tt) in
+    let err = real_round q r finite same limit in
+    abs_le _ _ (lin (err & w & small) (reify atom) unfold follows in tt)
+               (lin (err & w & small) (reify atom) unfold follows in tt)
+
+exp_round : (x : ℝ) (r : Float) → x ≤ edge → IsFinite r
+    → Loosely binary64 (exp x) r → abs (rat (val r) - exp x) ≤ rat (bit 44)
+unfolding Loosely
+exp_round x r below finite h =
+    obtain (stable _ _) h λ (q, _, w, eq).
+      near (exp x) r q (exp_nonneg x) (upper x below) finite w eq
+
+rise : (x y : ℝ) → x ≤ edge → x - y ≤ rat (bit 39) → exp x - exp y ≤ rat (nat 30) * rat (bit 39)
+rise x y below diff =
+    ≤_cases x y (stable _ _)
+        (λ h. lin (exp_mono x y h) (reify atom) unfold follows in tt)
+        λ h.
+          let p = rises_at_most (exp_deriv y x) (rat (nat 30)) y x (≤_refl _, h) (h, ≤_refl _) h
+              (λ t ht. upper t (≤_trans t x edge ht.1 below)) in
+          lin (p & diff) (reify atom) unfold follows in tt
+
+pub perturbed : (x y : ℝ) (t : Float) → y ≤ rat (nat 3) → abs (x - y) ≤ rat (bit 39)
+    → IsFinite t → Near (exp x) t → abs (rat (val t) - exp y) ≤ rat (bit 34)
+perturbed x y t below gap finite close =
+    let d = of_abs_le _ _ gap in
+    let X : x ≤ edge = lin (below & d) (reify atom) unfold follows in tt in
+    let Y : y ≤ edge = lin below (reify atom) unfold follows in tt in
+    let pos = rise x y X d.1 in
+    let rev = rise y x Y (lin d (reify atom) unfold follows in tt) in
+    let err = of_abs_le _ _ (exp_round x t X finite (loose _ _ close)) in
+    abs_le _ _ (lin (rev & err) (reify atom) unfold follows in tt)
+               (lin (pos & err) (reify atom) unfold follows in tt)

@@ -1,0 +1,114 @@
+-- Intramolecular contacts fix the aromatic coefficient to zero and the
+-- direction weight to one. Both returned totals are scaled before curl.
+use DockRoundoff.ContactJoin as C
+from DockRoundoff.Exponential use product, size
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairInteractionBounds use after_bond
+from DockRoundoff.PairResult use same_finite
+from Physics use bond_on, energy, intra_product, partial, same, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Proofs.ErrorFree use mul_good
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Rounding use abs-fl, fl_error_in_binade, fl_mono
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, mul_mono₂
+from std.Bool use Bool, false, true
+from std.Path use refl, subst, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float
+
+abbrev pub Contract : Float → C.Result → Result → Type 0
+Contract intra c p =
+    same p.0 (intra_product intra c.2.4) × same p.1 (intra_product intra c.2.5)
+
+-- Tail-only examples. A negative scale can disable damping. Half a
+-- minimal subnormal can round to either signed zero.
+pub order_edges :
+    let x = fin false 5 (pos 1) in
+    let y = fin false 1 (pos 3) in
+    let u = fin true 1 (pos 0) in
+    let tiny = fin false 1 (negsuc 1073) in
+    (energy (intra_product u x) ≡ fin true 5 (pos 1)) ×
+    (intra_product u (energy x) ≡ fin true 5 (pos 0)) ×
+    (partial (intra_product u x) (intra_product u y) ≡ fin true 1 (pos 3)) ×
+    (intra_product u (partial x y) ≡ fin true 1 (pos 1)) ×
+    (intra_product (fin false 1 (negsuc 0)) tiny ≡ zero) ×
+    (intra_product (fin true 1 (negsuc 0)) tiny ≡ fin true 0 (pos 0))
+order_edges = (refl, refl, refl, refl, refl, refl)
+
+-- The magnitude bound is representable. Monotonicity preserves it
+-- exactly even at the endpoint. The binade bound includes underflow.
+rounded_scale : (q : ℚ) → Q.abs q ≤ᵣ nat 1024
+    → (Q.abs (fl binary64 q) ≤ᵣ nat 1024) × (Q.abs (fl binary64 q -ᵣ q) ≤ᵣ bit 43)
+rounded_scale q bound =
+    let fix : fl binary64 (nat 1024) ≡ nat 1024 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 10)) tt tt in
+    let order = fl_mono binary64 (Q.abs q) (nat 1024) bound in
+    let near = fl_error_in_binade binary64 1032 q (S.lin bound (reify S.atom) unfold S.follows in tt) in
+    (rw (abs-fl binary64 q) (subst (λ z. fl binary64 (Q.abs q) ≤ᵣ z) fix order),
+     abs-≤ ℚ_algebra _ _ (S.lin near (reify S.atom) unfold S.follows in tt)
+                         (S.lin near (reify S.atom) unfold S.follows in tt))
+
+scaled : (u x p : Float) (target tolerance : ℝ)
+    → Bounded u (nat 1) → Bounded x (nat 1024) → same p (intra_product u x)
+    → abs (real x - target) ≤ tolerance
+    → Bounded p (nat 1024) × (p ≡ intra_product u x) ×
+      (abs (real p - real u * target) ≤ tolerance + rat (bit 43))
+scaled u x p target tolerance U X c initial =
+    let q = val u *ᵣ val x in
+    let range : Q.abs q ≤ᵣ nat 1 *ᵣ nat 1024 = rw (abs-mul ℚ_algebra (val u) (val x))
+        (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) (abs_nonneg ℚ_algebra _) U.1 X.1) in
+    let (good, exact) = mul_good u x U.0 X.0 (S.lin range (reify S.atom) unfold S.follows in tt) in
+    let eq = same_finite p (intra_product u x) good.0 c in
+    let (limit, near) = rounded_scale q (S.lin range (reify S.atom) unfold S.follows in tt) in
+    let local : Q.abs (val p -ᵣ q) ≤ᵣ bit 43 = rw (eq, exact) near in
+    let lift : abs (real p - real u * real x) ≤ rat (bit 43) =
+        rw (← rat-mul (val u) (val x), ← rat-sub (val p) q, ← rat-abs ℝ_algebra (val p -ᵣ q))
+          (rat_mono _ _ local) in
+    let propagated = product _ _ _ _ (size _ _ U) initial in
+    let both = of_abs_le _ _ propagated & of_abs_le _ _ lift in
+    ((rw eq good, rw (eq, exact) limit), eq,
+     abs_le _ _ (lin both (reify atom) unfold follows in tt) (lin both (reify atom) unfold follows in tt))
+
+abbrev pub energy_error : ℝ
+energy_error = rat (bit 38) + rat (bit 43)
+
+abbrev pub Estimate : Float → C.Result → Result → ℝ → ℝ → Type 0
+Estimate intra c p e s =
+    Bounded p.0 (nat 1024) × Bounded p.1 (nat 1024) ×
+    (p.0 ≡ intra_product intra c.2.4) × (p.1 ≡ intra_product intra c.2.5) ×
+    (abs (real p.0 - e) ≤ energy_error) × (abs (real p.1 - s) ≤ rat (bit 34))
+
+pub scaled_contacts : (d a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra : Float) (c : C.Result) (p : Result)
+    → C.Domain d a b w h zero k unit → Bounded intra (nat 1)
+    → C.Contract d a b w h zero k unit hydro aromatic bond c → Contract intra c p
+    → C.Guarantees d a b w h zero k unit hydro aromatic bond c ×
+      Bounded c.2.4 (nat 256) × Bounded c.2.5 (nat 1024) ×
+      Estimate intra c p
+        (real intra * C.energy d a b w h zero k unit hydro aromatic bond)
+        (real intra * C.radial d a b w h zero k unit hydro aromatic bond)
+scaled_contacts d a b w h k hydro aromatic bond intra c p domain I post scale =
+    let first = C.pair_contacts_error d a b w h zero k unit hydro aromatic bond c domain post in
+    let (U, V) = after_bond d k unit (bond_on bond d) c.1.4 c.1.5 c.2
+        domain.0 domain.6 domain.7 first.4 first.5 post.2 in
+    let e = scaled intra c.2.4 p.0 (C.energy d a b w h zero k unit hydro aromatic bond) (rat (bit 38))
+        I (U.0, S.lin U.1 (reify S.atom) unfold S.follows in tt) scale.0
+        (lin first.7.0 (reify atom) unfold follows in tt) in
+    let s = scaled intra c.2.5 p.1 (C.radial d a b w h zero k unit hydro aromatic bond)
+        (rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41)) I V scale.1 first.7.1 in
+    (first, U, V, (e.0, s.0, e.1, s.1, e.2, lin s.2 (reify atom) unfold follows in tt))

@@ -1,0 +1,116 @@
+-- A single rounded factor is shared by all three force components.
+-- Real targets can include upstream derivative and Jacobian errors.
+from Prim.Native.Nat use ◌^◌
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from Physics use accumulate, product, same, zero
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use mul_good
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌≤◌
+from reals.Field.Size use ≤±-abs, ≤±-mul
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    ℚ, nat, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub Room : Float → Float → Type 0
+Room a b = Q.abs (val a *ᵣ val b) ≤ᵣ nat (2 ^ 1020)
+
+abbrev pub rounding : Float → Float → ℚ
+rounding a b = bit 53 *ᵣ Q.abs (val a *ᵣ val b) +ᵣ bit 1075
+
+abbrev pub target : Float → Float → F.Ref → F.Ref → F.Ref
+target a b p q =
+    (p.0 * q.0, abs (real a) * q.1 + p.1 * abs q.0 + rat (rounding a b))
+
+pub multiply : (a b z : Float) (p q : F.Ref) → F.Tracks a p → F.Tracks b q →
+    Room a b → same z (product a b) → (z ≡ product a b) × F.Tracks z (target a b p q)
+multiply a b z p q A B space post =
+    let (good, exact) = mul_good a b A.0 B.0 space in
+    let word = same_finite z _ good.0 post in
+    let x = val a *ᵣ val b in
+    let near = fl_error binary64 x in
+    let err : Q.abs (val z -ᵣ x) ≤ᵣ rounding a b =
+        rw (word, exact) (abs-≤ ℚ_algebra _ _
+            (S.lin near (reify S.atom) unfold S.follows in tt)
+            (S.lin near (reify S.atom) unfold S.follows in tt)) in
+    let local : abs (real z - real a * real b) ≤ rat (rounding a b) =
+        rw (← rat-mul (val a) (val b)) (E.lift z x _ err) in
+    let facts = of_abs_le _ _ local &
+        ≤±-mul _ _ _ _ (≤±-abs (real a)) (of_abs_le _ _ B.1) &
+        ≤±-mul _ _ _ _ (of_abs_le _ _ A.1) (≤±-abs q.0) in
+    (word, (rw word good, abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                                     (lin facts (reify atom) unfold follows in tt)))
+
+-- The existing field is updated once per atom occurrence. Repeated indices
+-- must supply the previous return as the next incoming word.
+abbrev pub Add : Float → Float → Float → ℚ → F.Ref → F.Ref → Type 0
+Add old dx out m prior delta =
+    (out ≡ accumulate old dx) ×
+    E.State out (E.advance m dx) (prior.0 + delta.0) (prior.1 + delta.1 + rat (E.loss m dx))
+
+abbrev pub Space : Float → Float → Float → ℚ → Type 0
+Space factor j dx m = Room factor j × E.Room m dx
+
+abbrev pub Written : Float → Float → Float → Float → Float → ℚ → F.Ref → F.Ref → F.Ref → Type 0
+Written factor j old dx out m p q prior =
+    (dx ≡ product factor j) × Add old dx out m prior (target factor j p q)
+
+pub component : (factor j old dx out : Float) (m : ℚ) (p q prior : F.Ref) →
+    F.Tracks factor p → F.Tracks j q → E.State old m prior.0 prior.1 →
+    Space factor j dx m → same dx (product factor j) → same out (accumulate old dx) →
+    Written factor j old dx out m p q prior
+component factor j old dx out m p q prior ready slope incoming space times plus =
+    let step = multiply factor j dx p q ready slope space.0 times in
+    let ref = target factor j p q in
+    (step.0, E.preserve old dx out m prior.0 prior.1 ref.0 ref.1 incoming step.1 space.1 plus)
+
+pub write : (w rate jx jy jz gx gy gz : Float) (r : N.strain_write_result)
+    (p t x y z u v a : F.Ref) (mx my mz : ℚ) →
+    F.Tracks w p → F.Tracks rate t → F.Tracks jx x → F.Tracks jy y → F.Tracks jz z →
+    E.State gx mx u.0 u.1 → E.State gy my v.0 v.1 → E.State gz mz a.0 a.1 →
+    Room w rate → Space r.0 jx r.1 mx → Space r.0 jy r.2 my → Space r.0 jz r.3 mz →
+    N.strain_write w rate jx jy jz gx gy gz r →
+    let factor = target w rate p t in
+    (r.0 ≡ product w rate) × F.Tracks r.0 factor ×
+    Written r.0 jx gx r.1 r.4 mx factor x u ×
+    Written r.0 jy gy r.2 r.5 my factor y v ×
+    Written r.0 jz gz r.3 r.6 mz factor z a
+write w rate jx jy jz gx gy gz r p t x y z u v a mx my mz W T X Y Z U V A space sx sy sz post =
+    let first = multiply w rate r.0 p t W T space post.0 in
+    let k = target w rate p t in
+    (first.0, first.1,
+     component r.0 jx gx r.1 r.4 mx k x u first.1 X U sx post.1 post.4,
+     component r.0 jy gy r.2 r.5 my k y v first.1 Y V sy post.2 post.5,
+     component r.0 jz gz r.3 r.6 mz k z a first.1 Z A sz post.3 post.6)
+
+abbrev pub subtotal : E.Events → F.Ref
+subtotal rows = (E.total 𝟘 rows, E.uncertainty Q.𝟘 𝟘 rows)
+
+-- The score receives one weighted term after the ordered active-row fold.
+pub finish : (rows : E.Events) (w old : Float) (r : N.strain_finish_result)
+    (p prior : F.Ref) (m : ℚ) →
+    E.Calls zero rows → E.Local rows → E.Fits Q.𝟘 rows →
+    F.Tracks w p → E.State old m prior.0 prior.1 →
+    Room w (E.final zero rows) → E.Room m r.0 →
+    N.strain_finish old w (E.final zero rows) r →
+    (r.0 ≡ product w (E.final zero rows)) ×
+    Add old r.0 r.1 m prior (target w (E.final zero rows) p (subtotal rows))
+finish rows w old r p prior m calls local fits W incoming space room post =
+    let sum_state = (E.from_zero rows calls local fits).1 in
+    let sum = E.final zero rows in
+    let step = multiply w sum r.0 p (subtotal rows) W (sum_state.0.0, sum_state.1) space post.0 in
+    let ref = target w sum p (subtotal rows) in
+    (step.0, E.preserve old r.0 r.1 m prior.0 prior.1 ref.0 ref.1 incoming step.1 room post.1)

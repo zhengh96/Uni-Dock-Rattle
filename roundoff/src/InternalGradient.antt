@@ -1,0 +1,125 @@
+-- One intramolecular pair at the supplied gap, radius and displacement.
+-- The geometry assumptions do not derive those inputs from coordinates.
+-- There is no charge term or angular update in this path.
+use DockRoundoff.CappedPairTransfer as T
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.InternalGradientCap as Cap
+use DockRoundoff.InternalGradientScale as Scale
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RadialProjection as R
+from DockRoundoff.RadialProjectionBounds use positive
+use DockRoundoff.SearchRadialGradient as S
+from Physics use intra_product, unit, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use computes, inv, nat, ◌*◌ as ◌*ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = C.Result × Scale.Result × Cap.Result × R.Result
+
+-- 23 contact clauses, two products, three curl outputs, four projection
+-- outputs. The projection consumes the returned capped radial partial.
+abbrev pub Contract : Float → Float → Float → Float → Float → Float → Bool → Bool → Bool →
+    Float → Float → Float → Float → Float → Result → Type 0
+Contract d a b w h k hydro aromatic bond intra r dx dy dz result =
+    C.Contract d a b w h zero k unit hydro aromatic bond result.0 ×
+    Scale.Contract intra result.0 result.1 × Cap.Contract result.1 result.2 ×
+    R.Contract r result.2.1 dx dy dz result.3
+
+-- Same tail as the binary64 regression for E=20, S=8, intra=1/2.
+pub projection_edges :
+    let half = fin false 1 (negsuc 0) in
+    let e = intra_product half (fin false 5 (pos 2)) in
+    let g = intra_product half (fin false 1 (pos 3)) in
+    let r = fin false 1 (pos 1) in
+    let dy = fin true 1 (pos 1) in
+    Cap.Contract (e, g) (fin false 5 (pos 0), unit, zero) ×
+    R.Contract r unit unit dy zero (half, half, fin true 1 (pos 0), zero) ×
+    R.Contract (fin true 0 (pos 0)) unit unit dy zero (zero, zero, zero, zero)
+projection_edges = ((refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl))
+
+abbrev pub Axis : Float → ℝ → Float → Float → Type 0
+Axis r slope delta actual =
+    abs (real actual - slope * real delta * rat (inv (val r))) ≤ rat (bit 28)
+
+abbrev pub Components : Float → ℝ → Float → Float → Float → R.Result → Type 0
+Components r slope dx dy dz axes =
+    Axis r slope dx axes.1 × Axis r slope dy axes.2 × Axis r slope dz axes.3
+
+-- The quotient g/r alone need not have small absolute error. Keep the
+-- factor delta/r together, bounded by 2 even at the least allowed radius.
+component : (r g delta actual : Float) (slope : ℝ)
+    → E.Radius r → Bounded delta (nat 2 *ᵣ val r)
+    → real r * rat (inv (val r)) ≡ 𝟙 → R.Axis r g delta actual
+    → abs (real g - slope) ≤ Cap.radial_error → Axis r slope delta actual
+component r g delta actual slope radius U identity local upstream =
+    let v = rat {R = ℝ} (inv (val r)) in
+    let nonneg = rat_mono _ _ radius.1 in
+    let eqn = of_≡ identity in
+    let pos : 𝟘 ≤ v = lin (multiple v eqn & nonneg ✕ square v) (reify atom) unfold follows in tt in
+    let span : abs (real delta) ≤ rat (nat 2) * real r =
+        rw (← rat-mul (nat 2) (val r)) (size delta _ U) in
+    let sides = of_abs_le _ _ span in
+    let facts = sides.0 ✕ pos & sides.1 ✕ pos & eqn in
+    let ratio : abs (real delta * v) ≤ rat (nat 2) =
+        abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                   (lin facts (reify atom) unfold follows in tt) in
+    let propagated = product _ _ _ _ upstream ratio in
+    let errors = of_abs_le _ _ propagated & of_abs_le _ _ local in
+    abs_le _ _ (lin errors (reify atom) unfold follows in tt)
+               (lin errors (reify atom) unfold follows in tt)
+
+axes_error : (r g dx dy dz : Float) (axes : R.Result) (slope : ℝ)
+    → E.Radius r → S.Geometry r dx dy dz → R.Guarantees r g dx dy dz axes
+    → abs (real g - slope) ≤ Cap.radial_error
+    → bit 537 ≤ᵣ val r → Components r slope dx dy dz axes
+axes_error r g dx dy dz axes slope radius (inl at_zero) proj incoming low =
+    absurd (positive (val r) low (rw at_zero (unfold computes in tt)))
+axes_error r g dx dy dz axes slope radius (inr regular) proj incoming low =
+    let local = proj.2 low in
+    (component r g dx axes.1 slope radius regular.1 local.0 local.2 incoming,
+     component r g dy axes.2 slope radius regular.2 local.0 local.3 incoming,
+     component r g dz axes.3 slope radius regular.3 local.0 local.4 incoming)
+
+-- Cap.Estimate includes the bit-exact +0 angular partial. R.Guarantees
+-- includes the bit-exact +0 factor and components for either signed zero
+-- radius. The real quotient is used only on the regular branch.
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Bool → Bool → Bool →
+    Float → Float → Float → Float → Float → Result → Type 1
+Guarantees d a b w h k hydro aromatic bond intra r dx dy dz result =
+    let e = real intra * C.energy d a b w h zero k unit hydro aromatic bond in
+    let s = real intra * C.radial d a b w h zero k unit hydro aromatic bond in
+    C.Guarantees d a b w h zero k unit hydro aromatic bond result.0 ×
+    Bounded result.0.2.4 (nat 256) × Bounded result.0.2.5 (nat 1024) ×
+    Scale.Estimate intra result.0 result.1 e s × Cap.Estimate result.2 e s ×
+    R.Guarantees r result.2.1 dx dy dz result.3 ×
+    (bit 537 ≤ᵣ val r → Components r (T.partial e s) dx dy dz result.3)
+
+pub internal_gradient_error : (d a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra r dx dy dz : Float) (result : Result)
+    → C.Domain d a b w h zero k unit → Bounded intra (nat 1) → E.Radius r
+    → S.Geometry r dx dy dz
+    → Contract d a b w h k hydro aromatic bond intra r dx dy dz result
+    → Guarantees d a b w h k hydro aromatic bond intra r dx dy dz result
+internal_gradient_error d a b w h k hydro aromatic bond intra r dx dy dz result domain I radius geometry c =
+    let (contacts, scaled, capped, axes) = result in
+    let (first, U, V, p) = Scale.scaled_contacts d a b w h k hydro aromatic bond intra contacts scaled
+        domain I c.0 c.1 in
+    let target = real intra * C.energy d a b w h zero k unit hydro aromatic bond in
+    let slope = real intra * C.radial d a b w h zero k unit hydro aromatic bond in
+    let cap = Cap.capped_scaled scaled capped target slope p.0 p.1 p.4 p.5 c.2 in
+    let proj = R.radial_projection_error r capped.1 dx dy dz axes (radius.0, cap.1, geometry) c.3 in
+    (first, U, V, p, cap, proj,
+     axes_error r capped.1 dx dy dz axes (T.partial target slope) radius geometry proj cap.4)

@@ -1,0 +1,192 @@
+-- Combine the 23 contact and eight charge clauses of pair_interaction.
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairInteractionBounds use after_bond
+from DockRoundoff.PairResult use same_finite
+from Physics use
+    bond_on, charge_on, choose, elec_amplitude, elec_component, elec_decay, elec_energy,
+    elec_hi, elec_lo, elec_radial, elec_radius, response, same, slope, zero
+from RattleFloats.Ieee use Float, eq, fin
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat_mono
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, inv, nat, ℚ, ◌//◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, false, false≢true, not, true, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = C.Result × E.Result
+
+abbrev Slots : Bool → Float → Float → Float → Float → Float → E.Result → Type 0
+Slots on r f q e s z =
+    same z.0 (choose on (response r elec_lo elec_hi) zero) ×
+    same z.1 (choose on (slope r elec_lo elec_hi) zero) ×
+    same z.2 (choose on (elec_radius r) zero) ×
+    same z.3 (choose on (elec_amplitude f q z.2) zero) ×
+    same z.4 (choose on (elec_decay r z.0 z.2) zero) ×
+    same z.5 (choose on (elec_component z.3 z.0) zero) ×
+    same z.6 (choose on (elec_energy e z.5) e) ×
+    same z.7 (choose on (elec_radial s z.3 z.1 z.4) s)
+
+abbrev pub Charges : Float → Float → Float → Float → Float → E.Result → Type 0
+Charges r f q e s z = Slots (charge_on f q) r f q e s z
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Result → Type 0
+Contract d a b w h t k direction hydro aromatic bond r f q result =
+    C.Contract d a b w h t k direction hydro aromatic bond result.0 ×
+    Charges r f q result.0.2.4 result.0.2.5 result.1
+
+pub charge_edges :
+    let minus_zero = fin true 0 (pos 0) in
+    let tiny = fin true 1 (negsuc 1073) in
+    let one = fin false 1 (pos 0) in
+    (charge_on minus_zero one ≡ false) × (charge_on one minus_zero ≡ false) ×
+    (charge_on one zero ≡ false) × (charge_on zero one ≡ false) ×
+    (charge_on tiny one ≡ true) × (charge_on one tiny ≡ true) ×
+    Charges one minus_zero one minus_zero one (zero, zero, zero, zero, zero, zero, minus_zero, one) ×
+    Charges one one minus_zero one minus_zero (zero, zero, zero, zero, zero, zero, one, minus_zero)
+charge_edges =
+    (refl, refl, refl, refl, refl, refl,
+     (refl, refl, refl, refl, refl, refl, refl, refl),
+     (refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- No charge flag in the analytic reference. It varies continuously in
+-- f and q through zero. The supplied d and r are independent inputs.
+abbrev pub amplitude : Float → Float → Float → ℝ
+amplitude r f q =
+    let k : ℝ = rat (inv (E.clamped (val r))) in
+    rat (83 // 1) * real f * real q * (k * k)
+
+abbrev pub potential : Float → Float → Float → ℝ
+potential r f q = amplitude r f q * rat (E.value (val r))
+
+abbrev pub rate : Float → Float → Float → ℝ
+rate r f q =
+    let k : ℝ = rat (inv (E.clamped (val r))) in
+    let z = rat (2 // 1) * rat (E.applied (val r)) * k in
+    amplitude r f q * (rat (E.gradient (val r)) - z)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Result → Type 0
+Errors d a b w h t k direction hydro aromatic bond r f q result =
+    let e = C.energy d a b w h t k direction hydro aromatic bond in
+    let s = C.radial d a b w h t k direction hydro aromatic bond in
+    (abs (real result.1.6 - (e + potential r f q))
+       ≤ rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41) + rat (bit 31)) ×
+    (abs (real result.1.7 - (s + rate r f q))
+       ≤ rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41) + rat (bit 29)) ×
+    (abs (real result.0.2.2 - C.directional d k bond) ≤ rat (bit 41))
+
+-- IEEE equality identifies both signs of zero. Convert that fact to
+-- a zero physical amplitude without equating the Float encodings.
+zero_real : (x : Float) → Good x → eq x zero ≡ true → real x ≡ 𝟘
+unfolding tests val computes
+zero_real x X p = ap (rat {R = ℝ}) ((eq_iff x zero X.0 tt).0 (T_of_true _ p))
+
+zero_amplitude : (r f q : Float) (a b : Bool) → Good f → Good q
+    → eq f zero ≡ a → eq q zero ≡ b → (not a && not b) ≡ false → amplitude r f q ≡ 𝟘
+zero_amplitude r f q true b F Q x y off =
+    rw (zero_real f F x) (ring (reify atom) unfold alike in tt)
+zero_amplitude r f q false true F Q x y off =
+    rw (zero_real q Q y) (ring (reify atom) unfold alike in tt)
+zero_amplitude r f q false false F Q x y off = absurd (false≢true (sym off))
+
+abbrev pub Finite : E.Result → Type 0
+Finite z = Good z.0 × Good z.1 × Good z.2 × Good z.3 × Good z.4 × Good z.5 × Good z.6 × Good z.7
+
+abbrev pub Skipped : Float → Float → E.Result → Type 0
+Skipped e s z =
+    (z.0 ≡ zero) × (z.1 ≡ zero) × (z.2 ≡ zero) × (z.3 ≡ zero) ×
+    (z.4 ≡ zero) × (z.5 ≡ zero) × (z.6 ≡ e) × (z.7 ≡ s)
+
+abbrev pub Accumulated : Float → Float → Float → Float → Float → E.Result → Type 1
+Accumulated r f q e s z =
+    Finite z ×
+    (charge_on f q ≡ false → Skipped e s z) ×
+    (charge_on f q ≡ true → E.Exact r f q e s z × E.Errors r f q e s z) ×
+    (abs (real z.6 - (real e + potential r f q)) ≤ rat (bit 31)) ×
+    (abs (real z.7 - (real s + rate r f q)) ≤ rat (bit 29))
+
+keep : (x y : Float) → Good x → same y x → Good y × (y ≡ x)
+keep x y X h =
+    let p = same_finite y x X.0 h in
+    (subst Good (sym p) X, p)
+
+unchanged : (x v : ℝ) (bound : ℚ) → Q.𝟘 ≤ᵣ bound → abs (x - (x + 𝟘 * v)) ≤ rat bound
+unchanged x v bound h =
+    let p = rat_mono Q.𝟘 bound h in
+    abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt)
+
+accumulate : (r f q e s : Float) (z : E.Result) (on : Bool)
+    → E.Radius r → Bounded f (nat 1) → Bounded q (nat 16)
+    → Bounded e (nat 256) → Bounded s (nat 1024)
+    → charge_on f q ≡ on → Slots on r f q e s z → Accumulated r f q e s z
+unfolding tests computes
+accumulate r f q e s z true R F Q E₀ S enabled c =
+    let (exact, local) = E.electrostatic_return r f q e s z R F Q E₀ S c in
+    ((exact.0, exact.1, exact.2, exact.3, exact.4, exact.5, exact.6, exact.7),
+     (λ off. absurd (false≢true (sym off ∙ enabled))),
+     (λ _. (exact, local)), local.6, local.7)
+accumulate r f q e s z false R F Q E₀ S disabled c =
+    let Z : Good zero = (tt, tt) in
+    let (V, v) = keep zero z.0 Z c.0 in
+    let (G, g) = keep zero z.1 Z c.1 in
+    let (D, d) = keep zero z.2 Z c.2 in
+    let (A, a) = keep zero z.3 Z c.3 in
+    let (B, b) = keep zero z.4 Z c.4 in
+    let (T, t) = keep zero z.5 Z c.5 in
+    let (U, u) = keep e z.6 E₀.0 c.6 in
+    let (P, p) = keep s z.7 S.0 c.7 in
+    let null = zero_amplitude r f q _ _ F.0 Q.0 refl refl disabled in
+    ((V, G, D, A, B, T, U, P), (λ _. (v, g, d, a, b, t, u, p)),
+     (λ on. absurd (false≢true (sym disabled ∙ on))),
+     rw (u, null) (unchanged (real e) _ (bit 31) tt),
+     rw (p, null) (unchanged (real s) _ (bit 29) tt))
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Result → Type 1
+Guarantees d a b w h t k direction hydro aromatic bond r f q result =
+    C.Guarantees d a b w h t k direction hydro aromatic bond result.0 ×
+    Bounded result.0.2.4 (nat 256) × Bounded result.0.2.5 (nat 1024) ×
+    Accumulated r f q result.0.2.4 result.0.2.5 result.1 ×
+    Errors d a b w h t k direction hydro aromatic bond r f q result
+
+combine : (x y base correction initial local : ℝ)
+    → abs (x - base) ≤ initial → abs (y - (x + correction)) ≤ local
+    → abs (y - (base + correction)) ≤ initial + local
+combine x y base correction initial local p q =
+    let h = of_abs_le _ _ p & of_abs_le _ _ q in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+pub pair_interaction_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f q : Float) (result : Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → Bounded q (nat 16)
+    → Contract d a b w h t k direction hydro aromatic bond r f q result
+    → Guarantees d a b w h t k direction hydro aromatic bond r f q result
+pair_interaction_error d a b w h t k direction hydro aromatic bond r f q result domain R F Q c =
+    let (contacts, z) = result in
+    let first = C.pair_contacts_error d a b w h t k direction hydro aromatic bond contacts domain c.0 in
+    let (U, V) = after_bond d k direction (bond_on bond d) contacts.1.4 contacts.1.5 contacts.2
+        domain.0 domain.6 domain.7 first.4 first.5 c.0.2 in
+    let e = contacts.2.4 in
+    let s = contacts.2.5 in
+    let final = accumulate r f q e s z (charge_on f q) R F Q U V refl c.1 in
+    let energy = combine (real e) (real z.6) (C.energy d a b w h t k direction hydro aromatic bond)
+        (potential r f q) (rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41))
+        (rat (bit 31)) first.7.0 final.3 in
+    let radial = combine (real s) (real z.7) (C.radial d a b w h t k direction hydro aromatic bond)
+        (rate r f q) (rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41))
+        (rat (bit 29)) first.7.1 final.4 in
+    (first, U, V, final, (energy, radial, first.7.2))

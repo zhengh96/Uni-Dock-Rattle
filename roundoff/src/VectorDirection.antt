@@ -1,0 +1,93 @@
+-- Error from two represented vectors through the explicit direction switch.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.ExplicitAngle use AngleContract, explicit_angle_error, threshold
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.Switch as Switch
+from Physics use dot3, same
+from RattleFloats.Code use add, done, mul
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from reals.Solver.Poly use Expr, var, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+abbrev pub dot_budget : ℚ
+dot_budget = 1 // (2 ^ 46)
+
+abbrev setting : Setting
+setting = record { ranges = []; rules = []; rounds = 0; given = 6; small = 1 // (2 ^ 100) }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 2), limit (nat 2), limit (nat 2), limit (nat 2), limit (nat 2), limit (nat 2) ]
+
+abbrev args : List Expr
+args = [ var 0, var 1, var 2, var 3, var 4, var 5 ]
+
+abbrev code : List Step
+code = (mul 0 3 λ u. mul 1 4 λ v. add u v λ uv. mul 2 5 λ w. add uv w λ _. done) 6
+
+abbrev exact_poly : Expr
+exact_poly = (var 0 ⊗ var 3 ⊕ var 1 ⊗ var 4) ⊕ var 2 ⊗ var 5
+
+abbrev claims : List Claim
+claims = [ record { computed = var 10; wanted = exact_poly; most = dot_budget; powers = [] } ]
+
+dot_certificate : T (accepts setting atoms args code claims)
+unfolding tests
+dot_certificate = tt
+
+abbrev pub exact : Float → Float → Float → Float → Float → Float → ℚ
+exact a b c x y z = (val a * val x + val b * val y) + val c * val z
+
+abbrev pub Component : Float → Type 0
+Component f = Bounded f (nat 2)
+
+pub ordered_dot_error : (a b c x y z : Float)
+    → Component a → Component b → Component c → Component x → Component y → Component z
+    → Within (dot3 a b c x y z) (exact a b c x y z) dot_budget
+unfolding tests eval
+ordered_dot_error a b c x y z A B C X Y Z =
+    let xs = [ a, b, c, x, y, z ] in
+    let pos : 𝟘 ≤ nat 2 = unfold computes in tt in
+    let (good, holds) = accurate setting atoms args code claims dot_certificate []
+        [ val a, val b, val c, val x, val y, val z ] xs tt refl
+        (size (nat 2) (val a) pos A.1, (size (nat 2) (val b) pos B.1,
+          (size (nat 2) (val c) pos C.1,
+          (size (nat 2) (val x) pos X.1, (size (nat 2) (val y) pos Y.1,
+          (size (nat 2) (val z) pos Z.1, tt)))))) tt
+        ((A.0, refl), ((B.0, refl), ((C.0, refl), ((X.0, refl), ((Y.0, refl), ((Z.0, refl), tt)))))) tt in
+    (good_at (run code xs) 10 good, holds.0)
+
+pub cosine_domain : (cosine : Float) (real_dot : ℚ)
+    → Within cosine real_dot dot_budget → abs real_dot ≤ 3 // 2 → Component cosine
+cosine_domain cosine real_dot bound small =
+    let delta = val cosine - real_dot in
+    let limits = bound.1 & ≤-abs ℚ_algebra delta & neg-≤-abs ℚ_algebra delta &
+                 small & ≤-abs ℚ_algebra real_dot & neg-≤-abs ℚ_algebra real_dot in
+    (bound.0, abs-≤ ℚ_algebra _ _ (lin limits (reify atom) unfold follows in tt)
+                                   (lin limits (reify atom) unfold follows in tt))
+
+pub vector_direction : (a b c x y z cosine weight partial : Float)
+    → Component a → Component b → Component c → Component x → Component y → Component z
+    → abs (exact a b c x y z) ≤ 3 // 2
+    → same cosine (dot3 a b c x y z) → AngleContract cosine weight partial
+    → Within cosine (exact a b c x y z) dot_budget × Component cosine ×
+      Switch.Specification (val cosine) threshold 𝟘 weight partial
+vector_direction a b c x y z cosine weight partial A B C X Y Z small first switch =
+    let dot = ordered_dot_error a b c x y z A B C X Y Z in
+    let v = dot3 a b c x y z in
+    let eq = same_finite cosine v dot.0.0 first in
+    let out : Within cosine (exact a b c x y z) dot_budget = rw eq dot in
+    let dom = cosine_domain cosine _ out small in
+    (out, dom, explicit_angle_error cosine weight partial dom switch)

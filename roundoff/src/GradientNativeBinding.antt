@@ -1,0 +1,92 @@
+-- Each public implication has only the ordered native postconditions
+-- as its premise. Domain checks belong to the subsequent error theorems.
+use DockRoundoff.GeometryOutputs as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientUpdate as U
+use DockRoundoff.InternalGradient as I
+use DockRoundoff.SearchRadialGradient as S
+from Physics use choose, diff, same
+from RattleFloats.Ieee use Float
+from std.Bool use Bool, true
+
+pub displacement_contract : (a b c u v w : Float) (result : N.displacement2_result)
+    → N.displacement2 a b c u v w result
+    → G.DisplacementContract a b c u v w result
+displacement_contract a b c u v w result post =
+    (post.0, post.1, post.2, post.3)
+
+pub surface_contract : (s p q : Float) (result : N.contact_surface_result)
+    → N.contact_surface s p q result
+    → G.SurfaceContract s p q result
+surface_contract s p q result post =
+    (post.0, post.1, post.2)
+
+-- The native return is (search_pair, projection). Within search_pair,
+-- split the charge, contact, electrostatic and curl clauses in order.
+pub search_contract : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (dx dy dz : Float) (result : N.search_gradient_result)
+    → N.search_gradient d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz result
+    → S.Contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz result.0 result.1
+search_contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz result post =
+    ((post.0, post.1),
+     (((post.2, post.3, post.4, post.5, post.6, post.7, post.8, post.9, post.10, post.11, post.12),
+       (post.13, post.14, post.15, post.16, post.17, post.18),
+       (post.19, post.20, post.21, post.22, post.23, post.24)),
+      (post.25, post.26, post.27, post.28, post.29, post.30, post.31, post.32)),
+     (post.33, post.34, post.35),
+     (post.36, post.37, post.38, post.39))
+
+-- The native flag is last. GradientUpdate.Contract places it first.
+pub update_contract : (old radial angular derivative : Float) (has_radial : Bool)
+    (result : N.gradient_update_result)
+    → N.gradient_update old radial angular derivative has_radial result
+    → U.Contract has_radial old radial angular derivative result
+update_contract old radial angular derivative has_radial result post =
+    (post.0, post.1, post.2)
+
+pub internal_contract : (d a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra r dx dy dz : Float) (result : N.internal_gradient_result)
+    → N.internal_gradient d a b w h k hydro aromatic bond intra r dx dy dz result
+    → I.Contract d a b w h k hydro aromatic bond intra r dx dy dz result
+internal_contract d a b w h k hydro aromatic bond intra r dx dy dz result post =
+    (((post.0, post.1, post.2, post.3, post.4, post.5, post.6, post.7, post.8, post.9, post.10),
+      (post.11, post.12, post.13, post.14, post.15, post.16),
+      (post.17, post.18, post.19, post.20, post.21, post.22)),
+     (post.23, post.24),
+     (post.25, post.26, post.27),
+     (post.28, post.29, post.30, post.31))
+
+-- No new radial vector or angular scalar enters this implication.
+pub step_contract : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool)
+    (lx ly lz rx ry rz old_x old_y old_z tangent_x tangent_y tangent_z : Float) (result : N.cartesian_step_result)
+    → N.cartesian_step d a b w h t k direction hydro aromatic bond r f x y scale charged lx ly lz rx ry rz old_x old_y old_z tangent_x tangent_y tangent_z result
+    → N.search_gradient d a b w h t k direction hydro aromatic bond r f x y scale charged (diff lx rx) (diff ly ry) (diff lz rz) result.0 ×
+      N.gradient_update old_x result.0.1.1 result.0.0.2.2 tangent_x true result.1 ×
+      N.gradient_update old_y result.0.1.2 result.0.0.2.2 tangent_y true result.2 ×
+      N.gradient_update old_z result.0.1.3 result.0.0.2.2 tangent_z true result.3
+step_contract d a b w h t k direction hydro aromatic bond r f x y scale charged lx ly lz rx ry rz old_x old_y old_z tangent_x tangent_y tangent_z result post =
+    ((post.0, post.1, post.2, post.3, post.4, post.5, post.6, post.7, post.8, post.9,
+      post.10, post.11, post.12, post.13, post.14, post.15, post.16, post.17, post.18, post.19,
+      post.20, post.21, post.22, post.23, post.24, post.25, post.26, post.27, post.28, post.29,
+      post.30, post.31, post.32, post.33, post.34, post.35, post.36, post.37, post.38, post.39),
+     (post.40, post.41, post.42), (post.43, post.44, post.45), (post.46, post.47, post.48))
+
+pub internal_step_contract : (d a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra r lx ly lz rx ry rz prior ix iy iz jx jy jz : Float) (same_site : Bool)
+    (result : N.internal_step_result)
+    → N.internal_step d a b w h k hydro aromatic bond intra r lx ly lz rx ry rz prior ix iy iz jx jy jz same_site result
+    → N.internal_gradient d a b w h k hydro aromatic bond intra r (diff lx rx) (diff ly ry) (diff lz rz) result.0 ×
+      N.accumulate prior result.0.2.0 result.1 ×
+      N.accumulate ix result.0.3.1 result.2.0 ×
+      N.accumulate iy result.0.3.2 result.2.1 ×
+      N.accumulate iz result.0.3.3 result.2.2 ×
+      same result.3.0 (diff (choose same_site result.2.0 jx) result.0.3.1) ×
+      same result.3.1 (diff (choose same_site result.2.1 jy) result.0.3.2) ×
+      same result.3.2 (diff (choose same_site result.2.2 jz) result.0.3.3)
+internal_step_contract d a b w h k hydro aromatic bond intra r lx ly lz rx ry rz prior ix iy iz jx jy jz same_site result post =
+    ((post.0, post.1, post.2, post.3, post.4, post.5, post.6, post.7, post.8, post.9,
+      post.10, post.11, post.12, post.13, post.14, post.15, post.16, post.17, post.18, post.19,
+      post.20, post.21, post.22, post.23, post.24, post.25, post.26, post.27, post.28, post.29,
+      post.30, post.31),
+     post.32, post.33, post.34, post.35, post.36, post.37, post.38)

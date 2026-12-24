@@ -1,0 +1,83 @@
+-- A binary64 cutoff in the same squared-Angstrom units as the distance sum.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Reduction use tolerance
+from Physics use accumulate, below, limit2, square
+from RattleFloats.Code use done, mul
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use Gives, Made, add_made, lt_iff, mul_gives, round_gives
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use neg-≤-abs, square_nonneg, ≤-abs
+from reals.Solver.Poly use var, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use refl, subst, subst₂, sym, ◌≡◌
+
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 2; small = 1 // 1099511627776 }
+
+abbrev bounds : List Atom
+bounds = [ limit (nat 8), limit (nat 8192) ]
+
+abbrev steps : List Step
+steps = (mul 0 0 λ s. mul s 1 λ _. done) 2
+
+abbrev claims : List Claim
+claims = [ record { computed = var 3; wanted = var 0 ⊗ var 0 ⊗ var 1; most = tolerance; powers = [] } ]
+
+limit_checked : T (accepts settings bounds [ var 0, var 1 ] steps claims)
+unfolding tests
+limit_checked = tt
+
+pub radius_error : (r n : Float) → Bounded r (nat 8) → Bounded n (nat 8192)
+    → Within (limit2 r n) (val r * val r * val n) tolerance
+unfolding tests eval
+radius_error r n R N =
+    let xs = [ r, n ] in
+    let (good, holds) = accurate settings bounds [ var 0, var 1 ] steps claims limit_checked
+        [] [ val r, val n ] xs tt refl
+        (size _ (val r) (unfold computes in tt) R.1, (size _ (val n) (unfold computes in tt) N.1, tt))
+        tt ((R.0, refl), ((N.0, refl), tt)) tt in
+    (good_at (run steps xs) 3 good, holds.0)
+
+pub nonnegative_square : (x : Float) → Good x → Good (square x) → 𝟘 ≤ val (square x)
+nonnegative_square x X S =
+    let rounded = mul_gives binary64 x x X.0 X.0 (inr S.0) in
+    subst (λ q. 𝟘 ≤ q) (sym rounded.1)
+        (fl_nonneg binary64 _ (square_nonneg ℚ_algebra (val x)))
+
+pub rounding : (x : Float) (q : ℚ) → Made binary64 x q → Gives binary64 x q
+rounding x q (s, a, c, pos, output, eq) =
+    subst₂ (Gives binary64) (sym output) (sym eq) (round_gives binary64 s a c pos)
+
+pub nonnegative_add : (x y : Float) → Good x → Good y → Good (accumulate x y)
+    → 𝟘 ≤ val x → 𝟘 ≤ val y → 𝟘 ≤ val (accumulate x y)
+nonnegative_add x y X Y S p q =
+    let rounded = rounding _ _ (add_made binary64 x y X.0 Y.0) (inr S.0) in
+    subst (λ z. 𝟘 ≤ z) (sym rounded.1)
+        (fl_nonneg binary64 _ (lin (p & q) (reify atom) unfold follows in tt))
+
+abbrev pub Decision : Bool → ℚ → ℚ → ℚ → Type 0
+Decision b s t e = (s + e < t → b ≡ true) × (t + e ≤ s → ¬ (b ≡ true))
+
+pub decide : (x y : Float) (s t e f : ℚ)
+    → Within x s e → Within y t f → Decision (below x y) s t (e + f)
+decide x y s t e f X Y =
+    let hi = ≤-abs ℚ_algebra (val x - s) & neg-≤-abs ℚ_algebra (val y - t) in
+    let lo = ≤-abs ℚ_algebra (val y - t) & neg-≤-abs ℚ_algebra (val x - s) in
+    ((λ gap. true_of_T _ ((lt_iff x y X.0.0 Y.0.0).1
+        (lin (gap & hi & X.1 & Y.1) (reify atom) unfold follows in tt))),
+     (λ gap yes. lin (gap & lo & X.1 & Y.1 & val_strict x y X.0.0 Y.0.0 yes)
+        (reify atom) unfold follows in tt))

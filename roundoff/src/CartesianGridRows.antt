@@ -1,0 +1,106 @@
+-- Stable receptor rows for the fine grid and the full-scan fallback.
+-- A successful row uses the same stored origin as every receptor tick.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌-◌ as ◌-ₙ◌
+use Contact as C
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+from native.Bool use leb
+from std.Bool use Bool, cond, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub window : ℕ → ℕ → Bool
+window x y = leb (C.fine x -ₙ 4) (C.fine y) && leb (C.fine y) (C.fine x +ₙ 4)
+
+pub window_miss : (x y : ℕ) → window x y ≡ false → ¬ C.nearby x y
+window_miss x y off near =
+    let on : window x y ≡ true = grind_qf only (near.0, near.1) in
+    false≢true (sym off ∙ on)
+
+abbrev pub raster : C.Point → C.Point → Bool
+raster x y = C.padded (C.separation x.0 (C.fine y.0))
+                      (C.separation x.1 (C.fine y.1))
+                      (C.separation x.2 (C.fine y.2))
+
+abbrev pub indexed : C.Point → C.Point → R.Choice
+indexed x y =
+    cond (window x.0 y.0)
+        (cond (window x.1 y.1)
+            (cond (window x.2 y.2)
+                (cond (raster x y) R.visit (G.skip x y))
+                (G.dropped G.along_z))
+            (G.dropped G.along_y))
+        (G.dropped G.along_x)
+
+screen : (p : T.Prepared) (o : G.Origin) (x y : C.Point) (b : Bool)
+    → G.GridInput p o x y → raster x y ≡ b → R.Safe p (cond b R.visit (G.skip x y))
+screen p o x y true h eq = tt
+screen p o x y false h eq = G.raster_safe p o x y h eq
+
+axis : (p : T.Prepared) (o : G.Origin) (x y : C.Point) (f : G.Face) (b : Bool) (rest : R.Choice)
+    → G.GridInput p o x y → (b ≡ false → G.Outside x y f) → R.Safe p rest
+    → R.Safe p (cond b rest (G.dropped f))
+axis p o x y f true rest h reject tail = tail
+axis p o x y f false rest h reject tail = G.window_safe p o x y f h (reject refl)
+
+pub indexed_safe : (p : T.Prepared) (o : G.Origin) (x y : C.Point)
+    → G.GridInput p o x y → R.Safe p (indexed x y)
+indexed_safe p o x y h =
+    let last = cond (raster x y) R.visit (G.skip x y) in
+    let z = cond (window x.2 y.2) last (G.dropped G.along_z) in
+    let yz = cond (window x.1 y.1) z (G.dropped G.along_y) in
+    let r = screen p o x y (raster x y) h refl in
+    let third = axis p o x y G.along_z (window x.2 y.2) last h (window_miss x.2 y.2) r in
+    let second = axis p o x y G.along_y (window x.1 y.1) z h (window_miss x.1 y.1) third in
+    axis p o x y G.along_x (window x.0 y.0) yz h (window_miss x.0 y.0) second
+
+pub record Layout : Type 0 where
+  pub origin : G.Origin
+  pub receptor : ℕ → C.Point
+  pub ligand : ℕ → C.Point
+  pub found : ℕ → Bool
+
+-- A failed lookup visits all statically retained receptor atoms. It
+-- needs no conversion, range or even finiteness premise on unused ticks.
+abbrev pub choose : Layout → R.Grid
+choose d k = cond (d.found k.0) (indexed (d.receptor k.1) (d.ligand k.0)) R.visit
+
+lookup_safe : (p : T.Prepared) (o : G.Origin) (x y : C.Point) (b : Bool)
+    → (b ≡ true → G.GridInput p o x y) → R.Safe p (cond b (indexed x y) R.visit)
+lookup_safe p o x y true input = indexed_safe p o x y (input refl)
+lookup_safe p o x y false input = tt
+
+abbrev pub Inputs : R.Model → Layout → List I.Key → Type 0
+Inputs m d [] = Unit
+Inputs m d (k ∷ ks) =
+    (d.found k.0 ≡ true → G.GridInput (R.prepare m k) d.origin (d.receptor k.1) (d.ligand k.0))
+    × Inputs m d ks
+
+pub safe_list : (m : R.Model) (d : Layout) (ks : List I.Key)
+    → Inputs m d ks → R.SafeList m (choose d) ks
+safe_list m d [] h = tt
+safe_list m d (k ∷ ks) h =
+    (lookup_safe (R.prepare m k) d.origin (d.receptor k.1) (d.ligand k.0) (d.found k.0) h.0,
+     safe_list m d ks h.1)
+
+abbrev pub Runs : (m : R.Model) (d : Layout) (xs ys : List ℕ) → R.Logs m (choose d) xs ys → Type 0
+Runs m d [] ys logs = Unit
+Runs m d (i ∷ xs) ys logs =
+    (Inputs m d (I.row i ys) × T.Run logs.0.0 (R.batch m (choose d) (I.row i ys)) logs.0.1)
+    × Runs m d xs ys logs.1
+
+pub grid_valid : (m : R.Model) (d : Layout) (xs ys : List ℕ) (logs : R.Logs m (choose d) xs ys)
+    → Runs m d xs ys logs → R.Valid m (choose d) xs ys logs
+grid_valid m d [] ys logs h = tt
+grid_valid m d (i ∷ xs) ys logs h =
+    ((safe_list m d (I.row i ys) h.0.0, h.0.1), grid_valid m d xs ys logs.1 h.1)
+
+pub grid_coverage : (m : R.Model) (d : Layout) (ls rs : List Bool)
+    (logs : R.Logs m (choose d) (I.indices 0 ls) (I.indices 0 rs))
+    → Runs m d (I.indices 0 ls) (I.indices 0 rs) logs
+    → let ids = R.recorded m (choose d) (I.indices 0 ls) (I.indices 0 rs) logs in
+      (ids ≡ R.reference m ls rs) × R.Exactly m ls rs ids
+grid_coverage m d ls rs logs h =
+    R.coverage m (choose d) ls rs logs (grid_valid m d (I.indices 0 ls) (I.indices 0 rs) logs h)

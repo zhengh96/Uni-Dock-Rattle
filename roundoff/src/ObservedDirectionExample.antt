@@ -1,0 +1,44 @@
+-- Disentangle output sign, ownership, strict selection and the cone guard.
+from DockRoundoff.ObservedDirection use forward, permits, reverse, rotor, signal
+from DockRoundoff.ObservedRow use Point, absent, attached
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, binary64, neg, of_bits
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev origin : Point
+origin = (zero, zero, zero)
+
+abbrev d : Point
+d = (unit, zero, zero)
+
+abbrev two : Float
+two = of_bits binary64 4611686018427387904
+
+abbrev a : Point
+a = (neg unit, two, zero)
+
+abbrev weight : Float
+weight = of_bits binary64 4603433585449083851
+
+pub forward_tie :
+    signal (forward ((5, origin) ∷ (3, origin) ∷ [])) d a ≡
+    (weight, (neg zero, of_bits binary64 13831309221931230154, neg zero),
+     attached 5 (of_bits binary64 4602085005363997816, of_bits binary64 4608988858257215833, zero))
+forward_tie = refl
+
+pub reverse_input :
+    signal (reverse ((8, origin) ∷ [])) a d ≡
+    (weight, (of_bits binary64 13825457042218773624, of_bits binary64 13820953442591403127, neg zero),
+     absent)
+reverse_input = refl
+
+pub zero_tie :
+    signal (forward ((6, origin) ∷ [])) d (two, zero, zero) ≡ (zero, origin, absent)
+zero_tie = refl
+
+pub cone_guard :
+    permits (rotor (7, d)) true true false origin (neg unit, of_bits binary64 4613555012272746660, zero)
+    ≡ true
+cone_guard = refl

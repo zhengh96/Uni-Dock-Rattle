@@ -1,0 +1,135 @@
+-- Derive the two input limits of an ordered gradient update. Limit the
+-- Cartesian component rather than the unscaled quotient, which may be huge.
+use DockRoundoff.CappedPair as Cap
+from DockRoundoff.CappedPairBounds use Inputs
+from DockRoundoff.CappedPairRoundoff use returned
+from DockRoundoff.CappedPairTransfer use unit
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.GradientUpdate as U
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+use DockRoundoff.RadialProjection as R
+from DockRoundoff.RadialProjectionBounds use positive
+use DockRoundoff.SearchRadialGradient as S
+from Physics use zero
+from RattleFloats.Ieee use Float, eq, fin
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, square, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, inv, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+pub quotient_example :
+    let r = fin false 1 (negsuc 536) in
+    let g = fin false 1 (pos 12) in
+    let u = fin false 1 (negsuc 535) in
+    let factor = fin false 1 (pos 549) in
+    let component = fin false 1 (pos 13) in
+    Bounded g (nat 4096) × R.Regular r u zero zero ×
+    R.Contract r g u zero zero (factor, component, zero, zero) ×
+    ¬ (Bounded factor (nat 8193)) × Bounded component (nat 8193)
+unfolding tests val computes
+quotient_example =
+    (((tt, tt), tt), (tt, ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt)),
+     (refl, refl, refl, refl), λ bad. bad.1, ((tt, tt), tt))
+
+bounded : (x : Float) (m : ℚ) → Good x → abs (real x) ≤ rat m → Bounded x m
+bounded x m X h = (X, rat_reflects (Q.abs (val x)) m (rw (rat-abs ℝ_algebra (val x)) h))
+
+-- Use the represented pre-cap partial and the unit bound on the real
+-- scale. The cap contract is needed to establish this for the output.
+pub angular_input : (z : I.Result) (out : Cap.Result) → Inputs z → Cap.Curl z out
+    → Bounded out.2 (nat 3)
+angular_input z out inputs c =
+    let g = z.0.2.2 in
+    let room : Bounded g (nat 8192) =
+        (inputs.2.0, ≤_trans (Q.abs (val g)) (nat 2) (nat 8192) inputs.2.1 (unfold computes in tt)) in
+    let local = returned z.1.6 g out.0 out.2 inputs.0 room c.0 c.2 in
+    let t = unit (real z.1.6) in
+    let value = product _ _ _ _ (size g _ inputs.2) (product _ _ _ _ t t) in
+    let h = of_abs_le _ _ value & of_abs_le _ _ local.3 in
+    bounded out.2 _ local.1 (abs_le _ _ (lin h (reify atom) unfold follows in tt)
+                                        (lin h (reify atom) unfold follows in tt))
+
+-- Bound u/r using the reciprocal identity returned by the projection.
+-- No separate uniform bound on the reciprocal is necessary.
+normalized : (r u v : ℝ) → 𝟘 ≤ r → r * v ≡ 𝟙 → abs u ≤ rat (nat 2) * r
+    → abs (u * v) ≤ rat (nat 2)
+normalized r u v nonnegative identity span =
+    let eqn = of_≡ identity in
+    let pos : 𝟘 ≤ v = lin (multiple v eqn & nonnegative ✕ square v)
+        (reify atom) unfold follows in tt in
+    let sides = of_abs_le _ _ span in
+    let h = sides.0 ✕ pos & sides.1 ✕ pos & eqn in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+abbrev pub projected : Float → ℝ → Float → ℝ
+projected r slope u = cond (eq r zero) 𝟘 (slope * real u * rat (inv (val r)))
+
+abbrev pub Axis : Float → ℝ → Float → Float → Type 0
+Axis r slope u component =
+    Bounded component (nat 8193) ×
+    (abs (real component - projected r slope u) ≤ U.radial_error)
+
+abbrev pub Axes : Float → ℝ → Float → Float → Float → R.Result → Type 0
+Axes r slope dx dy dz axes =
+    Axis r slope dx axes.1 × Axis r slope dy axes.2 × Axis r slope dz axes.3
+
+regular_axis : (r g u x : Float) (slope : ℝ)
+    → E.Radius r → Bounded g (nat 4096) → Bounded u (nat 2 *ᵣ val r) → Good x
+    → eq r zero ≡ false → real r * rat (inv (val r)) ≡ 𝟙
+    → R.Axis r g u x → S.Axis r slope u x → Axis r slope u x
+regular_axis r g u x slope radius G U₀ X active identity local upstream =
+    let span : abs (real u) ≤ rat (nat 2) * real r = rw (← rat-mul (nat 2) (val r)) (size u _ U₀) in
+    let ratio = normalized _ _ _ (rat_mono _ _ radius.1) identity span in
+    let value = product _ _ _ _ (size g _ G) ratio in
+    let h = of_abs_le _ _ value & of_abs_le _ _ local in
+    let limit = abs_le (real x) (rat (nat 8193)) (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) in
+    (bounded x _ X limit, rw active upstream)
+
+zero_axis : (r u x : Float) (slope : ℝ) → eq r zero ≡ true → x ≡ zero → Axis r slope u x
+zero_axis r u x slope hit at_zero =
+    let h = rat_mono Q.𝟘 (bit 20) (unfold computes in tt) in
+    let exact = abs_le (𝟘 - 𝟘) U.radial_error (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) in
+    rw (hit, at_zero) (unfold tests val computes in (((tt, tt), tt), exact))
+
+pub apart : (r : Float) (hit : Bool) → Good r → bit 537 ≤ᵣ val r → eq r zero ≡ hit → hit ≡ false
+unfolding tests val
+apart r true R low h = absurd (positive (val r) low
+    (rw ((eq_iff r zero R.0 tt).0 (T_of_true _ h)) (unfold computes in tt)))
+apart r false R low h = refl
+
+pub radial_inputs : (r g dx dy dz : Float) (axes : R.Result) (slope : ℝ)
+    → E.Radius r → Bounded g (nat 4096) → S.Geometry r dx dy dz
+    → R.Guarantees r g dx dy dz axes
+    → (bit 537 ≤ᵣ val r → S.Components r slope dx dy dz axes)
+    → Axes r slope dx dy dz axes
+radial_inputs r g dx dy dz axes slope radius G (inl h) proj upstream =
+    let hit = true_of_T _ ((eq_iff r zero radius.0.0.0 (unfold tests in tt)).1 (unfold val in h)) in
+    let zeroes = proj.1 h in
+    (zero_axis r dx axes.1 slope hit zeroes.1, zero_axis r dy axes.2 slope hit zeroes.2,
+     zero_axis r dz axes.3 slope hit zeroes.3)
+radial_inputs r g dx dy dz axes slope radius G (inr geometry) proj upstream =
+    let active = apart r _ radius.0.0 geometry.0 refl in
+    let errors = proj.2 geometry.0 in
+    let targets = upstream geometry.0 in
+    (regular_axis r g dx axes.1 slope radius G geometry.1 proj.0.1 active errors.0 errors.2 targets.0,
+     regular_axis r g dy axes.2 slope radius G geometry.2 proj.0.2 active errors.0 errors.3 targets.1,
+     regular_axis r g dz axes.3 slope radius G geometry.3 proj.0.3 active errors.0 errors.4 targets.2)

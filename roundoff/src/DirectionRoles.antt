@@ -1,0 +1,184 @@
+-- Ordered ligand and receptor roles. The reverse response is a
+-- counterfactual bound when the native loop short-circuits at one.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.GradientNative as N
+from Physics use unit
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool, So, and-eq-true_iff, false, false≢true, true, ◌&&◌
+from std.List use List, ◌∷◌
+from std.Logic use ◌↔◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The eligibility for a reverse call is stronger than chemical eligibility.
+pub roles : (l r : C.Marks) (best : Float) (a b : Bool) →
+    IsFinite best → N.forward_donor l.donor r.acceptor a →
+    N.reverse_donor r.donor l.acceptor best b →
+    (So a ↔ C.Donates l r) × (So b ↔ (C.Donates r l × (val best < val unit)))
+roles l r best a b finite fwd rev =
+    let first = and-eq-true_iff l.donor r.acceptor in
+    let other = and-eq-true_iff r.donor l.acceptor in
+    let attempt = and-eq-true_iff (r.donor && l.acceptor) (lt best unit) in
+    ((λ yes₀. first.0 (sym fwd ∙ yes₀), λ p. fwd ∙ first.1 p),
+     (λ yes₀.
+        let pair = attempt.0 (sym rev ∙ yes₀) in
+        (other.0 pair.0, val_strict best unit finite tt pair.1),
+      λ p. rev ∙ attempt.1 (other.1 p.0, true_of_T _ ((lt_iff best unit finite tt).1 p.1))))
+
+abbrev pub start : Bool → F.Result → F.Result
+start true l = l
+start false l = F.seed
+
+pub data Route : Type 0 where
+  stop : Route
+  compare : Bool → Route
+
+abbrev pub asked : Route → Bool
+asked stop = false
+asked (compare b) = true
+
+abbrev pub replace : Route → Bool
+replace stop = false
+replace (compare b) = b
+
+abbrev pub Compared : F.Result → F.Result → Route → Type 0
+Compared p r stop = Unit
+Compared p r (compare b) =
+    IsFinite r.0.weight × N.prefer_direction p.0.weight r.0.weight b
+
+abbrev pub Better : C.Marks → C.Marks → F.Result → F.Result → Type 0
+Better l r p y = C.Donates r l × (F.score p < F.score y)
+
+-- An upper bound is needed only for an eligible skipped role.
+abbrev pub Safe : C.Marks → C.Marks → F.Result → Route → Type 0
+Safe l r y stop = C.Donates r l → F.score y ≤ val unit
+Safe l r y (compare b) = Unit
+
+pub early : (l r : C.Marks) (p y : F.Result) →
+    (So false ↔ (C.Donates r l × (F.score p < val unit))) →
+    Safe l r y stop → ¬ Better l r p y
+early l r p y gate bound better =
+    let strict : F.score p < val unit =
+        λ ge. better.1 (≤_trans _ (val unit) _ (bound better.0) ge) in
+    false≢true (gate.1 (better.0, strict))
+
+-- Keep the movable site’s weight, angle derivative and attachment together.
+abbrev pub Contact : Type 0
+Contact = Float × W.Point × Option (ℕ × W.Point)
+
+abbrev attachment : Option ℕ → W.Point → Option (ℕ × W.Point)
+attachment none g = none
+attachment (some i) g = some (i, g)
+
+abbrev pub ligand : F.Result → Contact
+ligand p = (p.0.weight, p.0.donor, attachment p.1 p.0.hydrogen)
+
+abbrev pub receptor : F.Result → Contact
+receptor y = (y.0.weight, y.0.acceptor, none)
+
+abbrev pub output : F.Result → F.Result → Route → Contact
+output p y stop = ligand p
+output p y (compare false) = ligand p
+output p y (compare true) = receptor y
+
+abbrev pub Selected : C.Marks → C.Marks → F.Result → F.Result → Route → Contact → Type 0
+Selected l r p y path z =
+    (So (replace path) ↔ Better l r p y) ×
+    ((¬ Better l r p y) → z ≡ (p.0.weight, p.0.donor, attachment p.1 p.0.hydrogen)) ×
+    (Better l r p y → z ≡ (y.0.weight, y.0.acceptor, none))
+
+pub first_maximum : (l r : C.Marks) (p y : F.Result) (path : Route) →
+    IsFinite p.0.weight →
+    (So (asked path) ↔ (C.Donates r l × (F.score p < val unit))) →
+    Compared p y path → Safe l r y path →
+    Selected l r p y path (output p y path)
+first_maximum l r p y stop finite gate check bound =
+    let no = early l r p y gate bound in
+    ((λ h. absurd (false≢true h), λ h. absurd (no h)), λ _. refl, λ h. absurd (no h))
+first_maximum l r p y (compare false) finite gate check bound =
+    let le = (F.prefer p.0.weight y.0.weight false finite check.0 check.1).1.0 refl in
+    let no : ¬ Better l r p y = λ h. h.1 le in
+    ((λ h. absurd (false≢true h), λ h. absurd (no h)), λ _. refl, λ h. absurd (no h))
+first_maximum l r p y (compare true) finite gate check bound =
+    let gt = (F.prefer p.0.weight y.0.weight true finite check.0 check.1).0.0 refl in
+    let better : Better l r p y = ((gate.0 refl).0, gt) in
+    ((λ _. better, λ _. refl), λ no. absurd (no better), λ _. refl)
+
+-- Projecting the write receipt erases only whether the angular update ran.
+abbrev pub side : W.Side → Option (ℕ × W.Point)
+side W.absent = none
+side (W.skipped k d) = some (k, d)
+side (W.called k d values) = some (k, d)
+
+abbrev pub packet : A.Operand → Contact
+packet op = (op.0, op.1, side op.2)
+
+-- The caller records the copy from the chosen ContactAngle to the
+-- evaluated gate reply. The gate theorem already related that reply to
+-- the weight and gradient arguments in the actual hit.
+pub forwarded : (P : Type 0) (reply : A.Reply) (used : A.Operand)
+    (l r : C.Marks) (p y : F.Result) (path : Route) →
+    P → A.Choice P reply used →
+    packet (A.selected reply) ≡ output p y path →
+    Selected l r p y path (output p y path) →
+    Selected l r p y path (used.0, used.1, side used.2)
+forwarded P reply used l r p y path active gate copied chosen =
+    let row = gate.1 active in
+    let eq : used ≡ A.selected reply = row.2 ∙ sym (ap A.selected row.1) in
+    subst (Selected l r p y path) (sym (ap packet eq ∙ copied)) chosen
+
+abbrev pub Receipts : C.Marks → C.Marks → F.Result → F.Result → Bool → Route → Type 0
+Receipts l r x y a path =
+    let p = start a x in
+    N.forward_donor l.donor r.acceptor a ×
+    N.reverse_donor r.donor l.acceptor p.0.weight (asked path) ×
+    Compared p y path
+
+finite_start : (a : Bool) (x : F.Result) → IsFinite x.0.weight → IsFinite (start a x).0.weight
+finite_start true x f = f
+finite_start false x f = tt
+
+pub joined : (P : Type 0) (reply : A.Reply) (used : A.Operand)
+    (l r : C.Marks) (x y : F.Result) (a : Bool) (path : Route) →
+    IsFinite x.0.weight → Receipts l r x y a path → Safe l r y path →
+    P → A.Choice P reply used →
+    let p = start a x in
+    packet (A.selected reply) ≡ output p y path →
+    (So a ↔ C.Donates l r) ×
+    (So (asked path) ↔ (C.Donates r l × (F.score p < val unit))) ×
+    Selected l r p y path (packet used)
+joined P reply used l r x y a path finite receipts bound active gate copied =
+    let p = start a x in
+    let f = finite_start a x finite in
+    let gates = roles l r p.0.weight a (asked path) f receipts.0 receipts.1 in
+    let choice = first_maximum l r p y path f gates.1 receipts.2 bound in
+    (gates.0, gates.1, forwarded P reply used l r p y path active gate copied choice)
+
+-- The host supplies the list only on an explicit non-rotatable path.
+-- The tie proof and selected contact concern the very same fold result.
+pub explicit_ligand : (P : Type 0) (reply : A.Reply) (used : A.Operand)
+    (l r : C.Marks) (h : F.Candidate) (tail : List F.Candidate)
+    (answers : F.Replies (h ∷ tail))
+    (y : F.Result) (path : Route) →
+    let ps = h ∷ tail in
+    F.Finite ps → F.Calls F.seed ps answers →
+    let x = F.winner F.seed ps answers in
+    Receipts l r x y true path → Safe l r y path →
+    P → A.Choice P reply used → packet (A.selected reply) ≡ output x y path →
+    F.Maximum F.seed ps x × ((x ≡ F.seed) ↔ F.Upper F.seed ps) ×
+    C.Donates l r × Selected l r x y path (packet used)
+explicit_ligand P reply used l r h tail answers y path finite calls receipts bound active gate copied =
+    let ps = h ∷ tail in
+    let x = F.winner F.seed ps answers in
+    let first = F.explicit ps answers finite calls in
+    let end₀ = joined P reply used l r x y true path first.0.0 receipts bound active gate copied in
+    (first.0, first.1, end₀.0.0 refl, end₀.2)

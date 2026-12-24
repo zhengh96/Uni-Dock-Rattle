@@ -1,0 +1,168 @@
+-- Center rows of the dihedral Jacobian, in rad/Å. Both reference
+-- endpoints and both axial ratios refer to the same stored coordinates.
+from DockRoundoff.Cap use Within
+from DockRoundoff.CartesianEnergy use lift
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralCenterBounds as R
+use DockRoundoff.DihedralEnds as E
+use DockRoundoff.DihedralGains as G
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.Exponential use lift_error, product, size
+use DockRoundoff.GradientNative as N
+use DockRoundoff.JacobianBalance as B
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_nonneg, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use sqrt, sqrt_nonneg, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, neg, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    inv, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Solver.Order use abs-neg, abs_of_nonneg, ≤_of_squares
+from reals.Solver.Ring use rat-neg
+
+abbrev pub Estimate : Float → ℝ → Type 0
+Estimate j reference = Good j × (abs (real j - reference) ≤ rat (bit 31))
+
+abbrev pub Axis : Float → Float → ℚ → ℚ → ℝ → ℝ → Type 0
+Axis b c u v x y =
+    Estimate b (neg (x + (rat u * x - rat v * y))) ×
+    Estimate c (rat u * x - rat v * y - y)
+
+length_bound : (q : ℚ) → Q.𝟙 ≤ᵣ q → q ≤ᵣ nat 4 →
+    abs (sqrt (rat {R = ℝ} q)) ≤ rat (nat 2)
+length_bound q low high =
+    let nn : Q.𝟘 ≤ᵣ q = S.lin low (reify S.atom) unfold S.follows in tt in
+    let r = rat {R = ℝ} q in
+    let square = of_≡ (sqrt-mul-sqrt_of_nonneg r (rat_nonneg _ nn)) in
+    rw (abs_of_nonneg ℝ_algebra (sqrt r) (sqrt_nonneg r))
+        (≤_of_squares ℝ_algebra _ _ (lin (sqrt_nonneg r) (reify atom) unfold follows in tt)
+            (lin (square & rat_mono _ _ high) (reify atom) unfold follows in tt))
+
+amplitude : (t : ℝ) (n q : ℚ) → abs t ≤ rat (nat 2) → bit 2 ≤ᵣ q → n *ᵣ n ≤ᵣ q →
+    abs (E.target t n q) ≤ rat (nat 4)
+amplitude t n q small low part =
+    let p = n *ᵣ inv q in
+    let bound : abs (rat {R = ℝ} p) ≤ rat (nat 2) =
+        rw (← rat-abs ℝ_algebra p) (rat_mono _ _ (E.fraction n q low part).0) in
+    lin (product _ _ _ _ small bound) (reify atom) unfold follows in tt
+
+-- x is the unrounded product of a stored gain and normal. It is the
+-- reference in JacobianBalance, not the geometric endpoint X. Bridge
+-- the two through the same returned word a, including its last rounding.
+weighted : (i a : Float) (u x : ℚ) (X : ℝ) →
+    R.Projection i u → Within a x (bit 42) → abs (real a - X) ≤ rat (bit 36) →
+    abs X ≤ rat (nat 4) →
+    (abs (rat x - X) ≤ rat (bit 35)) ×
+    (abs (real i * rat x - rat u * X) ≤ rat (nat 13 *ᵣ bit 36))
+weighted i a u x X ratio op endpoint small =
+    let facts = of_abs_le _ _ (lift_error a x _ op) & of_abs_le _ _ endpoint in
+    let e = rat {R = ℝ} (bit 36) + rat (bit 42) in
+    let delta = abs_le (rat x - X) e (lin facts (reify atom) unfold follows in tt)
+                                      (lin facts (reify atom) unfold follows in tt) in
+    let first = product _ _ _ _ (size i (nat 8) (ratio.0, ratio.2)) delta in
+    let second = product _ _ _ _ (lift i u _ ratio.1) small in
+    let limits = of_abs_le _ _ first & of_abs_le _ _ second in
+    (lin delta (reify atom) unfold follows in tt,
+     abs_le _ _ (lin limits (reify atom) unfold follows in tt)
+                (lin limits (reify atom) unfold follows in tt))
+
+middle : (a b c d k i j : Float) (u v x y : ℚ) (X Y : ℝ) →
+    R.Projection i u → R.Projection j v →
+    abs (real a - X) ≤ rat (bit 36) → abs (real d - Y) ≤ rat (bit 36) →
+    abs X ≤ rat (nat 4) → abs Y ≤ rat (nat 4) →
+    B.Near a b c d k x y (val i *ᵣ x -ᵣ val j *ᵣ y) → Axis b c u v X Y
+middle a b c d k i j u v x y X Y U V A0 D0 small_x small_y stored =
+    let z = val i *ᵣ x -ᵣ val j *ᵣ y in
+    let delta = real i * rat x - real j * rat y in
+    let left : abs (real b - neg (rat x + delta)) ≤ rat (bit 34) =
+        rw (← rat-mul (val i) x, ← rat-mul (val j) y,
+            ← rat-sub (val i *ᵣ x) (val j *ᵣ y), ← rat-add x z, ← rat-neg ℝ_algebra (x +ᵣ z))
+            (lift_error b _ _ stored.3) in
+    let right : abs (real c - (delta - rat y)) ≤ rat (bit 34) =
+        rw (← rat-mul (val i) x, ← rat-mul (val j) y,
+            ← rat-sub (val i *ᵣ x) (val j *ᵣ y), ← rat-sub z y)
+            (lift_error c _ _ stored.4) in
+    let p = weighted i a u x X U stored.0 A0 small_x in
+    let q = weighted j d v y Y V stored.1 D0 small_y in
+    let shared = of_abs_le _ _ p.1 & of_abs_le _ _ q.1 in
+    let row_b = shared & of_abs_le _ _ p.0 & of_abs_le _ _ left in
+    let row_c = shared & of_abs_le _ _ q.0 & of_abs_le _ _ right in
+    ((stored.3.0, abs_le _ _ (lin row_b (reify atom) unfold follows in tt)
+                             (lin row_b (reify atom) unfold follows in tt)),
+     (stored.4.0, abs_le _ _ (lin row_c (reify atom) unfold follows in tt)
+                             (lin row_c (reify atom) unfold follows in tt)))
+
+abbrev pub endpoint : ℝ → T.Vector → ℝ × ℝ × ℝ
+endpoint t n =
+    let q = T.square n in
+    (E.target t n.0 q, E.target t n.1 q, E.target t n.2 q)
+
+sizes : (t : ℝ) (n : T.Vector) → abs t ≤ rat (nat 2) → bit 2 ≤ᵣ T.square n →
+    let e = endpoint t n in
+    (abs e.0 ≤ rat (nat 4)) × (abs e.1 ≤ rat (nat 4)) × (abs e.2 ≤ rat (nat 4))
+sizes t n small low =
+    let facts = S.square n.0 &ᵣ S.square n.1 &ᵣ S.square n.2 in
+    (amplitude t n.0 (T.square n) small low (S.lin facts (reify S.atom) unfold S.follows in tt),
+     amplitude t n.1 (T.square n) small low (S.lin facts (reify S.atom) unfold S.follows in tt),
+     amplitude t n.2 (T.square n) small low (S.lin facts (reify S.atom) unfold S.follows in tt))
+
+abbrev pub Result : D.Points → D.Frame → N.dihedral_jacobian_result → Type 0
+Result x f J =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let u = T.delta a b in let v = T.delta b c in let w = T.delta c d in
+    let alpha = R.ratio u v in let beta = R.ratio w v in
+    let L = sqrt (rat {R = ℝ} (T.square v)) in
+    let X = endpoint (neg L) (T.left_normal x f) in
+    let Y = endpoint L (T.right_normal x f) in
+    Axis J.8.0 J.9.0 alpha beta X.0 Y.0 ×
+    Axis J.8.1 J.9.1 alpha beta X.1 Y.1 ×
+    Axis J.8.2 J.9.2 alpha beta X.2 Y.2
+
+pub center : (x : D.Points) (f : D.Frame) (uDot wDot : Float) (J : N.dihedral_jacobian_result) →
+    T.Domain x f → D.Native x f →
+    A.ordered f.result.0 f.result.1 uDot → A.ordered f.result.2 f.result.1 wDot →
+    A.Jacobian f uDot wDot J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    Result x f J
+center x f uDot wDot J h post U W jac lo hi left right =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let u = T.delta a b in let v = T.delta b c in let w = T.delta c d in
+    let alpha = R.ratio u v in let beta = R.ratio w v in
+    let lo4 : bit 2 ≤ᵣ T.square v = S.lin lo (reify S.atom) unfold S.follows in tt in
+    let axial = A.axial x f uDot wDot J h post U W jac in
+    let i = J.3 in let j = J.4 in
+    let p = R.projection i u v h.7 lo (axial.0.1 lo4) in
+    let q = R.projection j w v h.9 lo (axial.1.1 lo4) in
+    let gains = G.gains x f uDot wDot J h post jac lo hi left right in
+    let ends = E.ends x f uDot wDot J h post jac lo hi left right in
+    let r = f.result.3 in let s = f.result.4 in let squares = f.result.5 in
+    let minors = T.normals x f h post in
+    let m = T.left_normal x f in let n = T.right_normal x f in
+    let P = R.normals r m minors.0 (R.area u v h.7 hi).0 in
+    let Qn = R.normals s n minors.1 (R.area w v h.9 hi).1 in
+    let balance = B.four_sites squares.0 squares.1 squares.2 uDot wDot r.0 r.1 r.2 s.0 s.1 s.2 J jac
+        gains.0.0 gains.1.0 (R.operand i alpha p) (R.operand j beta q)
+        P.0 P.1 P.2 Qn.0 Qn.1 Qn.2 in
+    let L = sqrt (rat {R = ℝ} (T.square v)) in
+    let X = endpoint (neg L) m in let Y = endpoint L n in
+    let bound = length_bound (T.square v) lo hi in
+    let first = sizes (neg L) m (rw (abs-neg ℝ_algebra L) bound) left in
+    let last = sizes L n bound right in
+    (middle J.5.0 J.8.0 J.9.0 J.6.0 J.7.0 i j alpha beta _ _ X.0 Y.0 p q
+        ends.0.0.1 ends.1.0.1 first.0 last.0 balance.0.0,
+     middle J.5.1 J.8.1 J.9.1 J.6.1 J.7.1 i j alpha beta _ _ X.1 Y.1 p q
+        ends.0.1.1 ends.1.1.1 first.1 last.1 balance.1.0,
+     middle J.5.2 J.8.2 J.9.2 J.6.2 J.7.2 i j alpha beta _ _ X.2 Y.2 p q
+        ends.0.2.1 ends.1.2.1 first.2 last.2 balance.2.0)

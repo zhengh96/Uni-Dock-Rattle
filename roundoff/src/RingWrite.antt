@@ -1,0 +1,178 @@
+-- One axis of g[i] += shared + cross(tangent, chord).
+-- All scales come from the represented operands, before any products round.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.CartesianEnergy use lift
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from Physics use accumulate, minor, product, same, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Proofs.ErrorFree use add_good, mul_good, sub_good
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as magnitude, rat, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-≤, abs_nonneg
+from std.Bool use false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Float → Result → Type 0
+Contract old shared u v p q z =
+    same z.0 (minor u v p q) ×
+    same z.1 (accumulate shared z.0) ×
+    same z.2 (accumulate old z.1)
+
+abbrev pub scale : Float → Float → Float → Float → Float → Float → ℚ
+scale old shared u v p q =
+    abs (val old) + abs (val shared) + abs (val u * val q) + abs (val v * val p)
+
+abbrev pub Domain : Float → Float → Float → Float → Float → Float → Type 0
+Domain old shared u v p q =
+    Good old × Good shared × Good u × Good v × Good p × Good q ×
+    (scale old shared u v p q ≤ nat (2 ^ 1000))
+
+abbrev pub Exact : Float → Float → Float → Float → Float → Float → Result → Type 0
+Exact old shared u v p q z =
+    Good z.0 × Good z.1 × Good z.2 ×
+    (z.0 ≡ minor u v p q) × (z.1 ≡ accumulate shared z.0) × (z.2 ≡ accumulate old z.1)
+
+pub asymmetric :
+    let old = fin false 7 (pos 0) in
+    let shared = fin true 3 (pos 0) in
+    let u = fin false 1 (pos 1) in let v = fin false 3 (pos 0) in
+    let p = fin false 5 (pos 0) in let q = fin false 11 (pos 0) in
+    Domain old shared u v p q × N.ring_write old shared u v p q (old, fin false 1 (pos 2), q)
+unfolding tests val computes
+asymmetric = (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt),
+              (refl, refl, refl))
+
+pub cancellation :
+    let u = fin false 134217729 (negsuc 26) in
+    let q = fin false 134217727 (negsuc 26) in
+    let t = fin false 3 (pos 0) in let m = fin true 3 (pos 0) in
+    Domain m t u unit unit q × Contract m t u unit unit q (zero, t, zero) ×
+    (val m + val t + (val u * val q - val unit * val unit) ≡ neg (bit 54))
+unfolding tests val computes
+cancellation = (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt),
+                (refl, refl, refl), ≤_antisymm _ _ tt tt)
+
+pub tie :
+    let m = fin true 1 (pos 0) in let h = fin false 1 (negsuc 52) in
+    Contract m unit unit zero zero h (h, unit, zero) ×
+    (accumulate (accumulate m unit) h ≡ h)
+tie = ((refl, refl, refl), refl)
+
+pub underflow :
+    let tiny = fin true 1 (negsuc 1073) in let half = fin false 1 (negsuc 0) in
+    let m = fin true 0 (pos 0) in
+    Domain m m tiny zero zero half × Contract m m tiny zero zero half (m, m, m) ×
+    (val tiny * val half ≡ neg (bit 1075))
+unfolding tests val computes
+underflow = (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt),
+             (refl, refl, refl), ≤_antisymm _ _ tt tt)
+
+abbrev unit_loss : ℚ → ℚ
+unit_loss m = bit 53 * m + bit 1074
+
+abbrev Near : Float → ℚ → ℚ → Type 0
+Near z t e = Good z × (abs (val z - t) ≤ e)
+
+multiply : (x y : Float) (m : ℚ) → Good x → Good y →
+    abs (val x * val y) ≤ m → m ≤ nat (2 ^ 1000) →
+    Near (product x y) (val x * val y) (unit_loss m)
+multiply x y m X Y within room =
+    let op = mul_good x y X Y (lin (within & room) (reify atom) unfold follows in tt) in
+    let h = within & fl_error binary64 (val x * val y) in
+    (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)))
+
+-- The determinant combines two product errors and one subtraction error.
+determinant : (u v p q z : Float) (m : ℚ) → Good u → Good v → Good p → Good q →
+    abs (val u * val q) + abs (val v * val p) ≤ m → m ≤ nat (2 ^ 1000) →
+    same z (minor u v p q) →
+    (z ≡ minor u v p q) × Near z (val u * val q - val v * val p) (nat 4 * unit_loss m)
+determinant u v p q z m U V P Q size room post =
+    let a = val u * val q in let b = val v * val p in
+    let bounds = size & abs_nonneg ℚ_algebra a & abs_nonneg ℚ_algebra b in
+    let A = multiply u q m U Q (lin bounds (reify atom) unfold follows in tt) room in
+    let B = multiply v p m V P (lin bounds (reify atom) unfold follows in tt) room in
+    let x = val (product u q) in let y = val (product v p) in
+    let h = bounds & sides a & sides b & sides (x - a) & A.1 & sides (y - b) & B.1 in
+    let range = abs-≤ ℚ_algebra (x - y) (m + nat 2 * unit_loss m)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let op = sub_good (product u q) (product v p) A.0 B.0
+        (lin (room & range) (reify atom) unfold follows in tt) in
+    let word = same_finite z (minor u v p q) op.0.0 post in
+    let facts = h & range & fl_error binary64 (x - y) in
+    (word, rw word (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))))
+
+-- Either subsequent addition can cost a further two units.
+append : (x y z : Float) (t e m : ℚ) → Good x → Near y t e →
+    abs (val x + t) ≤ m → e ≤ nat 6 * unit_loss m → m ≤ nat (2 ^ 1000) →
+    same z (accumulate x y) →
+    (z ≡ accumulate x y) × Near z (val x + t) (e + nat 2 * unit_loss m)
+append x y z t e m X Y size allowance room post =
+    let a = val x + t in let b = val x + val y in
+    let h = size & sides a & sides (val y - t) & Y.1 & allowance in
+    let range = abs-≤ ℚ_algebra b (m + nat 6 * unit_loss m)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let op = add_good x y X Y.0 (lin (room & range) (reify atom) unfold follows in tt) in
+    let word = same_finite z (accumulate x y) op.0.0 post in
+    let facts = h & range & fl_error binary64 b in
+    (word, rw word (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))))
+
+abbrev pub budget : ℚ → ℚ
+budget m = bit 50 * m + bit 1071
+
+pub component : (old shared u v p q : Float) (z : Result) →
+    Domain old shared u v p q → Contract old shared u v p q z →
+    Exact old shared u v p q z ×
+    (abs (val z.2 - (val old + val shared + (val u * val q - val v * val p)))
+        ≤ budget (scale old shared u v p q))
+component old shared u v p q z domain post =
+    let m = scale old shared u v p q in
+    let a = val u * val q in let b = val v * val p in
+    let h = sides (val old) & sides (val shared) & sides a & sides b in
+    let (D, d) = determinant u v p q z.0 m domain.2 domain.3 domain.4 domain.5
+        (lin h (reify atom) unfold follows in tt) domain.6 post.0 in
+    let range = abs-≤ ℚ_algebra (val shared + (a - b)) m
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let (S, s) = append shared z.0 z.1 (a - b) _ m domain.1 d range
+        (lin h (reify atom) unfold follows in tt) domain.6 post.1 in
+    let range2 = abs-≤ ℚ_algebra (val old + (val shared + (a - b))) m
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let (F, f) = append old z.1 z.2 (val shared + (a - b)) _ m domain.0 s range2
+        (lin h (reify atom) unfold follows in tt) domain.6 post.2 in
+    let facts = f.1 & sides (val z.2 - (val old + (val shared + (a - b)))) in
+    ((d.0, s.0, f.0, D, S, F), abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))
+
+abbrev pub target : Float → Float → Float → Float → Float → Float → ℝ
+target old shared u v p q =
+    real old +ᵣ real shared +ᵣ (real u *ᵣ real q -ᵣ real v *ᵣ real p)
+
+pub ring_write_error : (old shared u v p q : Float) (z : N.ring_write_result) →
+    Domain old shared u v p q → N.ring_write old shared u v p q z →
+    Exact old shared u v p q z ×
+    (magnitude (real z.2 -ᵣ target old shared u v p q) ≤ᵣ rat (budget (scale old shared u v p q)))
+ring_write_error old shared u v p q z domain post =
+    let (exact, bound) = component old shared u v p q z domain post in
+    (exact, rw (← rat-mul (val u) (val q), ← rat-mul (val v) (val p),
+                ← rat-sub (val u * val q) (val v * val p), ← rat-add (val old) (val shared),
+                ← rat-add (val old + val shared) (val u * val q - val v * val p))
+           (lift z.2 _ _ bound))

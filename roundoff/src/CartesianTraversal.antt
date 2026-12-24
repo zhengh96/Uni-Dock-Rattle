@@ -1,0 +1,483 @@
+-- A fixed ordered batch of prepared Cartesian candidates. A reading is
+-- indexed by its input. A rejected contact has no surface or gradient.
+from Prim.Native.Nat use ℕ, suc
+use Contact as C
+use DockRoundoff.Band as Band
+use DockRoundoff.Buffer as Buffer
+use DockRoundoff.Carry as Carry
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianPairs as P
+use DockRoundoff.ChargeProduct as Charge
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+use DockRoundoff.Encoding as Encoding
+use DockRoundoff.Expansion as Expansion
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Pruning use full
+from DockRoundoff.Surface use Atomic
+use DockRoundoff.Words as Words
+from Physics use definite, distance2, excluded, zero
+from RattleFloats.Ieee use Float, fin, finite
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Rounds use bit
+from RattleFloats.Tracking use tests
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘
+from reals.Rational.Rat use computes, leb, nat, ℚ, ◌-◌, ◌<◌
+from reals.Rational.RatLaws use leb→≤, ≤→leb
+from std.Bool use Bool, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The two call sites supply different parameters and different return trees.
+pub data Mode : Type 0 where
+  inter : (direction f x y scale : Float) → Bool → Mode
+  intra : Float → Mode
+
+pub record Prepared : Type 0 where
+  pub left_index : ℕ
+  pub right_index : ℕ
+  pub lx : Float
+  pub ly : Float
+  pub lz : Float
+  pub rx : Float
+  pub ry : Float
+  pub rz : Float
+  pub left_radius : Float
+  pub right_radius : Float
+  pub a : Float
+  pub b : Float
+  pub w : Float
+  pub h : Float
+  pub k : Float
+  pub hydro : Bool
+  pub aromatic : Bool
+  pub bond : Bool
+  pub mode : Mode
+
+abbrev pub Answer : Mode → Type 0
+Answer (inter direction f x y scale charged) = N.search_gradient_result
+Answer (intra factor) = N.internal_gradient_result
+
+abbrev pub Outcome : Mode → Type 0
+Outcome m = Unit ⊎ (N.contact_surface_result × Answer m)
+
+abbrev pub Reading : Prepared → Type 0
+Reading p = N.displacement2_result × Outcome p.mode × Float
+
+-- Exactly one slot per prepared occurrence, even for empty neighborhoods
+-- and for coincident inputs. There is no truncating zip with a second list.
+abbrev pub Journal : List Prepared → Type 0
+Journal [] = Unit
+Journal (p ∷ ps) = Reading p × Journal ps
+
+abbrev pub square : Prepared → ℚ
+square p = exact2 p.lx p.ly p.lz p.rx p.ry p.rz
+
+abbrev pub active : Prepared → Bool
+active p = not (leb (nat 64) (square p))
+
+abbrev pub Coordinates : Prepared → Type 0
+Coordinates p =
+    Coordinate p.lx × Coordinate p.ly × Coordinate p.lz ×
+    Coordinate p.rx × Coordinate p.ry × Coordinate p.rz
+
+abbrev pub Displaced : Prepared → N.displacement2_result → Type 0
+Displaced p d = N.displacement2 p.lx p.ly p.lz p.rx p.ry p.rz d
+
+-- The fast tests use the returned squared separation. The slow sign
+-- comes from the binary64 word expansion of the same six coordinates.
+abbrev pub Hit : Prepared → Float → Type 0
+Hit p s =
+    let bins = Buffer.fixed (Words.pair p.lx p.rx) (Words.pair p.ly p.ry) (Words.pair p.lz p.rz) in
+    Band.choose (definite s) (excluded s) (Carry.Neg (Carry.pass (pos 0) bins))
+
+encoded : (a b : Float) → Good a → Good b
+    → Expansion.Encodes (Words.pair a b) (val a - val b)
+encoded a b A B =
+    subst (λ x. Expansion.Encodes x (val a - val b))
+        (sym (Words.machine_axis a b A B)) (Encoding.axis_encoded a b A B)
+
+pub strict_decision : (p : Prepared) (d : N.displacement2_result)
+    → Coordinates p → Displaced p d
+    → (Hit p d.3 → square p < nat 64) × (square p < nat 64 → Hit p d.3)
+strict_decision p d coords ds =
+    let (A, B, C, U, V, W) = coords in
+    let s = distance2 p.lx p.ly p.lz p.rx p.ry p.rz in
+    let env = distance_envelope p.lx p.ly p.lz p.rx p.ry p.rz A B C U V W in
+    let eq = same_finite d.3 s env.0.0.0 ds.3 in
+    let x = Words.pair p.lx p.rx in
+    let y = Words.pair p.ly p.ry in
+    let z = Words.pair p.lz p.rz in
+    let sign = Buffer.fixed_sign x y z in
+    let exact = Expansion.strict_contact x y z _ _ _
+        (encoded p.lx p.rx A.0 U.0) (encoded p.ly p.ry B.0 V.0) (encoded p.lz p.rz C.0 W.0) in
+    let decision = Band.filter_sound s (square p) (Carry.Neg (Carry.pass (pos 0) (Buffer.fixed x y z)))
+        env.0.0.0 (Band.separate _ _ env.1)
+        (λ h. exact.0 (sign.0 h)) (λ h. sign.1 (exact.1 h)) in
+    subst (λ t. (Hit p t → square p < nat 64) × (square p < nat 64 → Hit p t)) (sym eq) decision
+
+-- The optional call records both the supplied signed bins and the
+-- returned bit. A fast decision must not consume a sign receipt.
+abbrev pub SignRead : Type 0
+SignRead = Option (List ℤ × Bool)
+
+abbrev pub coefficients : Prepared → List ℤ
+coefficients p =
+    let x = Words.pair p.lx p.rx in
+    let y = Words.pair p.ly p.ry in
+    let z = Words.pair p.lz p.rz in
+    Buffer.fixed x y z
+
+abbrev pub SignCall : Bool → List ℤ → SignRead → Type 0
+SignCall false xs r = r ≡ none
+SignCall true xs none = ⊥
+SignCall true xs (some item) = (item.0 ≡ xs) × (item.1 ≡ C.negative item.0)
+
+abbrev pub Gate : Prepared → Float → Bool → Bool → SignRead → Type 0
+Gate p s inner outer r =
+    (inner ≡ definite s) × (outer ≡ excluded s) ×
+    SignCall (not inner && (not outer && finite s)) (coefficients p) r
+
+abbrev slow_bit : SignRead → Bool
+slow_bit none = false
+slow_bit (some item) = item.1
+
+abbrev pub inside : Bool → Bool → Bool → SignRead → Bool
+inside inner outer ok r = inner || (not outer && (ok && slow_bit r))
+
+decision_bit : (i o ok : Bool) (xs : List ℤ) (r : SignRead) →
+    ok ≡ true → SignCall (not i && (not o && ok)) xs r →
+    let h = Band.choose i o (Carry.Neg (Carry.pass (pos 0) xs)) in
+    (inside i o ok r ≡ true → h) × (h → inside i o ok r ≡ true)
+decision_bit true _ _ _ _ _ _ = (λ _. tt, λ _. refl)
+decision_bit false true _ _ _ _ _ = (false≢true, λ h. absurd h)
+decision_bit false false false _ _ eq _ = absurd (false≢true eq)
+decision_bit false false true xs none _ call = absurd call
+decision_bit false false true xs (some item) _ call =
+    let same = call.1 ∙ ap C.negative call.0 in
+    let strict = Carry.negative_iff xs in
+    (λ h. strict.0 (sym same ∙ h), λ h. same ∙ strict.1 h)
+
+pub carry_hit : (p : Prepared) (d : N.displacement2_result) (i o : Bool) (r : SignRead)
+    → Coordinates p → Displaced p d → Gate p d.3 i o r
+    → (inside i o (finite d.3) r ≡ true → Hit p d.3) ×
+      (Hit p d.3 → inside i o (finite d.3) r ≡ true)
+carry_hit p d i o r coords ds log =
+    let (A, B, D, U, V, W) = coords in
+    let s = distance2 p.lx p.ly p.lz p.rx p.ry p.rz in
+    let env = distance_envelope p.lx p.ly p.lz p.rx p.ry p.rz A B D U V W in
+    let ok = ap finite (same_finite d.3 s env.0.0.0 ds.3) ∙ true_of_T (finite s) env.0.0.0 in
+    let result = decision_bit i o (finite d.3) (coefficients p) r ok log.2 in
+    let H : Bool → Bool → Type 0 =
+        λ a b. Band.choose a b (Carry.Neg (Carry.pass (pos 0) (coefficients p))) in
+    let eq = ap (λ a. H a o) log.0 ∙ ap (H (definite d.3)) log.1 in
+    (λ h. subst (λ t. t) eq (result.0 h), λ h. result.1 (subst (λ t. t) (sym eq) h))
+
+pub carry_strict : (p : Prepared) (d : N.displacement2_result) (i o : Bool) (r : SignRead)
+    → Coordinates p → Displaced p d → Gate p d.3 i o r
+    → (inside i o (finite d.3) r ≡ true → square p < nat 64) ×
+      (square p < nat 64 → inside i o (finite d.3) r ≡ true)
+carry_strict p d i o r coords ds log =
+    let observed = carry_hit p d i o r coords ds log in
+    let exact = strict_decision p d coords ds in
+    (λ h. exact.0 (observed.0 h), λ h. observed.1 (exact.1 h))
+
+-- Independent model with no extra call assumptions. The slow branch
+-- uses exactly the sign function named by the Rattle postcondition.
+abbrev modeled_read : Bool → List ℤ → SignRead
+modeled_read false xs = none
+modeled_read true xs = some (xs, C.negative xs)
+
+modeled_call : (needed : Bool) (xs : List ℤ) → SignCall needed xs (modeled_read needed xs)
+modeled_call false _ = refl
+modeled_call true _ = (refl, refl)
+
+abbrev pub modeled_inside : Prepared → Float → Bool
+modeled_inside p s =
+    let required = not (definite s) && (not (excluded s) && finite s) in
+    inside (definite s) (excluded s) (finite s) (modeled_read required (coefficients p))
+
+pub modeled_strict : (p : Prepared) (d : N.displacement2_result) → Coordinates p → Displaced p d →
+    (modeled_inside p d.3 ≡ true → square p < nat 64) ×
+    (square p < nat 64 → modeled_inside p d.3 ≡ true)
+modeled_strict p d coords ds =
+    let required = not (definite d.3) && (not (excluded d.3) && finite d.3) in
+    carry_strict p d (definite d.3) (excluded d.3) (modeled_read required (coefficients p))
+        coords ds (refl, refl, modeled_call required (coefficients p))
+
+-- The readout and its reference are fixed by the prepared mode. A caller
+-- cannot substitute a radial field, an arbitrary target or an error budget.
+abbrev pub word : (m : Mode) → Answer m → Float
+word (inter direction f x y scale charged) out = out.0.2.0
+word (intra factor) out = out.2.0
+
+abbrev pub reference : Prepared → N.contact_surface_result → Mode → ℝ
+reference p r (inter direction f x y scale charged) =
+    P.inter r.2 p.a p.b p.w p.h p.k direction p.hydro p.aromatic p.bond r.0 f x y scale charged
+reference p r (intra factor) =
+    P.intra_target r.2 p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond factor
+
+abbrev pub allowance : Mode → ℝ
+allowance (inter direction f x y scale charged) = rat (bit 30)
+allowance (intra factor) = rat (bit 33)
+
+abbrev pub Inputs : Prepared → Type 0
+Inputs p =
+    Atomic p.left_radius × Atomic p.right_radius ×
+    Bounded p.a (nat 1) × Bounded p.b (nat 1) × Bounded p.w (nat 1) ×
+    Bounded p.h (nat 1) × Bounded p.k (nat 1)
+
+abbrev pub Surface : Prepared → N.displacement2_result → N.contact_surface_result → Type 0
+Surface p d r = N.contact_surface d.3 p.left_radius p.right_radius r
+
+abbrev Native : Prepared → N.displacement2_result → N.contact_surface_result →
+    (m : Mode) → Answer m → Type 0
+Native p d r (inter direction f x y scale charged) out =
+    Bounded direction (nat 1) × Bounded f (nat 1) × Charge.Domain x y scale ×
+    N.search_gradient r.2 p.a p.b p.w p.h zero p.k direction p.hydro p.aromatic p.bond r.0
+        f x y scale charged d.0 d.1 d.2 out
+Native p d r (intra factor) out =
+    Bounded factor (nat 1) × N.internal_gradient r.2 p.a p.b p.w p.h p.k
+        p.hydro p.aromatic p.bond factor r.0 d.0 d.1 d.2 out
+
+pair_error : (p : Prepared) (d : N.displacement2_result) (r : N.contact_surface_result)
+    (m : Mode) (out : Answer m)
+    → Coordinates p → square p < nat 64 → Inputs p → Displaced p d → Surface p d r
+    → Native p d r m out → E.Estimate (word m out) (reference p r m) (allowance m)
+pair_error p d r (inter direction f x y scale charged) out coords near params ds rs kernel =
+    P.search_term p.lx p.ly p.lz p.rx p.ry p.rz p.left_radius p.right_radius d r
+        p.a p.b p.w p.h p.k direction p.hydro p.aromatic p.bond f x y scale charged out
+        coords.0.0 coords.1.0 coords.2.0 coords.3.0 coords.4.0 coords.5.0 near
+        params.0 params.1 params.2 params.3 params.4 params.5 params.6
+        kernel.0 kernel.1 kernel.2 ds rs kernel.3
+pair_error p d r (intra factor) out coords near params ds rs kernel =
+    P.internal_term p.lx p.ly p.lz p.rx p.ry p.rz p.left_radius p.right_radius d r
+        p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond factor out
+        coords.0.0 coords.1.0 coords.2.0 coords.3.0 coords.4.0 coords.5.0 near
+        params.0 params.1 params.2 params.3 params.4 params.5 params.6
+        kernel.0 ds rs kernel.1
+
+-- This relation describes the executed branch, in terms of the fast
+-- predicates and carry sign. It contains no comparison of exact2 to 64,
+-- no error estimate, and no supplied list of energy events.
+abbrev Branch : (s : Float) (p : Prepared) → N.displacement2_result → Outcome p.mode → Float → Type 0
+Branch s p d (inl idle) z = (¬ Hit p d.3) × (z ≡ s)
+Branch s p d (inr (r, out)) z =
+    Hit p d.3 × Inputs p × Surface p d r × Native p d r p.mode out ×
+    N.accumulate s (word p.mode out) z
+
+abbrev pub Run : Float → (ps : List Prepared) → Journal ps → Type 0
+Run s [] log = Unit
+Run s (p ∷ ps) log =
+    Coordinates p × Displaced p log.0.0 × Branch s p log.0.0 log.0.1 log.0.2 ×
+    Run log.0.2 ps log.1
+
+-- Canonical event stream. All positions, including misses, are retained.
+-- The tag preserves the entire input, including both indices and the mode.
+abbrev pub Event : Type 1
+Event = Bool × Float × Float × ℝ × ℝ
+
+pub record Stamped : Type 1 where
+  pub source : Prepared
+  pub fields : Event
+
+abbrev row : (p : Prepared) → Outcome p.mode → Float → Bool → Event
+row p (inl idle) z on = (on, zero, z, 𝟘, 𝟘)
+row p (inr (r, out)) z on = (on, word p.mode out, z, reference p r p.mode, allowance p.mode)
+
+abbrev pub schedule : (ps : List Prepared) → Journal ps → List Stamped
+schedule [] log = []
+schedule (p ∷ ps) log =
+    record { source = p; fields = row p log.0.1 log.0.2 (active p) } ∷ schedule ps log.1
+
+abbrev pub sources : List Stamped → List Prepared
+sources [] = []
+sources (t ∷ ts) = t.source ∷ sources ts
+
+abbrev pub erase : List Stamped → E.Events
+erase [] = []
+erase (t ∷ ts) = t.fields ∷ erase ts
+
+abbrev pub events : (ps : List Prepared) → Journal ps → E.Events
+events ps log = erase (schedule ps log)
+
+abbrev pub length {ℓ} : {A : Type ℓ} → List A → ℕ
+length [] = 0
+length (x ∷ xs) = suc (length xs)
+
+pub all_positions : (ps : List Prepared) (log : Journal ps)
+    → sources (schedule ps log) ≡ ps
+all_positions [] log = refl
+all_positions (p ∷ ps) log = ap (λ tail. p ∷ tail) (all_positions ps log.1)
+
+pub full_length : (ps : List Prepared) (log : Journal ps)
+    → length (events ps log) ≡ length ps
+full_length [] log = refl
+full_length (p ∷ ps) log = ap suc (full_length ps log.1)
+
+abbrev empty : E.Events → Bool
+empty [] = true
+empty (x ∷ xs) = false
+
+pub cannot_erase : (p : Prepared) (ps : List Prepared) (log : Journal (p ∷ ps))
+    → ¬ (events (p ∷ ps) log ≡ [])
+cannot_erase p ps log h = false≢true (ap empty h)
+
+-- An independent description of which prepared inputs ought to reach
+-- the pair kernel, and two projections of the recorded branch outcomes.
+abbrev keep : Prepared → Bool → List Prepared → List Prepared
+keep p true tail = p ∷ tail
+keep p false tail = tail
+
+abbrev pub expected : List Prepared → List Prepared
+expected [] = []
+expected (p ∷ ps) = keep p (active p) (expected ps)
+
+abbrev taken : (p : Prepared) → Outcome p.mode → Bool
+taken p (inl idle) = false
+taken p (inr pair) = true
+
+abbrev pub visited : (ps : List Prepared) → Journal ps → List Prepared
+visited [] log = []
+visited (p ∷ ps) log = keep p (taken p log.0.1) (visited ps log.1)
+
+abbrev push : (p : Prepared) → Outcome p.mode → List Float → List Float
+push p (inl idle) tail = tail
+push p (inr (r, out)) tail = word p.mode out ∷ tail
+
+abbrev pub issued : (ps : List Prepared) → Journal ps → List Float
+issued [] log = []
+issued (p ∷ ps) log = push p log.0.1 (issued ps log.1)
+
+-- Neither side assumes an arbitrary Boolean equals the strict comparison.
+pub accepted : (q : ℚ) (outside : Bool) → leb (nat 64) q ≡ outside
+    → q < nat 64 → true ≡ not outside
+accepted q false h near = refl
+accepted q true h near = absurd (near (leb→≤ _ _ (T_of_true _ h)))
+
+pub rejected : (q : ℚ) (outside : Bool) → leb (nat 64) q ≡ outside
+    → ¬ (q < nat 64) → false ≡ not outside
+rejected q true h far = refl
+rejected q false h far = absurd (far (λ bad. false≢true (sym h ∙ true_of_T _ (≤→leb _ _ bad))))
+
+head_step : (s : Float) (p : Prepared) (d : N.displacement2_result) (o : Outcome p.mode)
+    (z : Float) (rest : E.Events)
+    → Coordinates p → Displaced p d → Branch s p d o z
+    → E.Calls z rest → E.Local rest
+    → (taken p o ≡ active p) ×
+      E.Calls s (row p o z (active p) ∷ rest) × E.Local (row p o z (active p) ∷ rest)
+head_step s p d (inl idle) z rest coords ds branch calls local =
+    let cut = strict_decision p d coords ds in
+    let far : ¬ (square p < nat 64) = λ near. branch.0 (cut.1 near) in
+    let flag = rejected (square p) _ refl far in
+    let paired = P.prepend_candidate p.lx p.ly p.lz p.rx p.ry p.rz s zero z 𝟘 𝟘 rest
+        (λ near. absurd (far near)) (λ _. branch.1) calls local in
+    (flag, paired.0, paired.1)
+head_step s p d (inr (r, out)) z rest coords ds branch calls local =
+    let cut = strict_decision p d coords ds in
+    let near = cut.0 branch.0 in
+    let flag = accepted (square p) _ refl near in
+    let estimate = pair_error p d r p.mode out coords near branch.1 ds branch.2 branch.3 in
+    let paired = P.prepend_candidate p.lx p.ly p.lz p.rx p.ry p.rz s (word p.mode out) z
+        (reference p r p.mode) (allowance p.mode) rest
+        (λ _. (branch.4, estimate)) (λ far. absurd (near far)) calls local in
+    (flag, paired.0, paired.1)
+
+read_word : (p : Prepared) (o : Outcome p.mode) (z : Float) (rest : E.Events)
+    → E.terms (row p o z (taken p o) ∷ rest) ≡ push p o (E.terms rest)
+read_word p (inl idle) z rest = refl
+read_word p (inr (r, out)) z rest = refl
+
+pub derive : (s : Float) (ps : List Prepared) (log : Journal ps) → Run s ps log
+    → (visited ps log ≡ expected ps) × (E.terms (events ps log) ≡ issued ps log) ×
+      E.Calls s (events ps log) × E.Local (events ps log)
+derive s [] log run = (refl, refl, tt, tt)
+derive s (p ∷ ps) log run =
+    let o = log.0.1 in
+    let z = log.0.2 in
+    let rest = events ps log.1 in
+    let tail = derive z ps log.1 run.3 in
+    let step = head_step s p log.0.0 o z rest run.0 run.1 run.2 tail.2 tail.3 in
+    let order = ap (λ on. keep p on (visited ps log.1)) step.0 ∙ ap (keep p (active p)) tail.0 in
+    let sequence = ap (λ on. E.terms (row p o z on ∷ rest)) (sym step.0) ∙
+        read_word p o z rest ∙ ap (push p o) tail.1 in
+    (order, sequence, step.1, step.2)
+
+-- Only the prepared batch and the typed outcomes enter this theorem.
+-- No caller chooses a shorter stream, local estimates, or a reference sum.
+pub traversal : (s : Float) (m : ℚ) (a e : ℝ) (ps : List Prepared) (log : Journal ps)
+    → E.State s m a e → Run s ps log → E.Fits m (events ps log)
+    → let rows = events ps log in
+      (sources (schedule ps log) ≡ ps) × (length rows ≡ length ps) ×
+      (visited ps log ≡ expected ps) × (E.terms rows ≡ issued ps log) ×
+      (E.final s rows ≡ full s (issued ps log)) ×
+      E.State (E.final s rows) (E.magnitude m rows) (E.total a rows) (E.uncertainty m e rows)
+traversal s m a e ps log initial run room =
+    let rows = events ps log in
+    let linked = derive s ps log run in
+    let folded = E.sweep s m a e rows initial linked.2 linked.3 room in
+    (all_positions ps log, full_length ps log, linked.0, linked.1,
+     folded.0 ∙ ap (full s) linked.1, folded.1)
+
+-- Identical y values and different y and z values make an axis swap visible.
+abbrev eight : Float
+eight = fin false 1 (pos 3)
+
+abbrev boundary_pair : Float → Prepared
+boundary_pair x = record {
+    left_index = 0; right_index = 1; lx = x; ly = eight; lz = zero;
+    rx = eight; ry = eight; rz = zero; left_radius = eight; right_radius = eight;
+    a = zero; b = zero; w = zero; h = zero; k = zero;
+    hydro = false; aromatic = false; bond = false; mode = intra zero }
+
+abbrev tied_distance : N.displacement2_result
+tied_distance = (fin true 1 (pos 3), zero, zero, fin false 1 (pos 6))
+
+-- Both returned squared distances are exactly 64. Only one is a contact.
+pub carry_boundary :
+    let p = boundary_pair (fin false 1 (negsuc 1073)) in
+    let t = boundary_pair zero in
+    let d = tied_distance in
+    let a = some (coefficients p, true) in
+    let b = some (coefficients t, false) in
+    Coordinates p × Coordinates t × Displaced p d × Displaced t d ×
+    Gate p d.3 false false a × Gate t d.3 false false b ×
+    (square p < nat 64) × (¬ (square t < nat 64))
+unfolding val computes tests
+carry_boundary =
+    let p = boundary_pair (fin false 1 (negsuc 1073)) in
+    let t = boundary_pair zero in
+    let d = tied_distance in
+    let a = some (coefficients p, true) in
+    let b = some (coefficients t, false) in
+    let P : Coordinates p = (((tt,tt),tt),((tt,tt),tt),((tt,tt),tt),
+        ((tt,tt),tt),((tt,tt),tt),((tt,tt),tt)) in
+    let T : Coordinates t = (((tt,tt),tt),((tt,tt),tt),((tt,tt),tt),
+        ((tt,tt),tt),((tt,tt),tt),((tt,tt),tt)) in
+    let A : Displaced p d = (refl,refl,refl,refl) in
+    let B : Displaced t d = (refl,refl,refl,refl) in
+    let x : Gate p d.3 false false a = (refl,refl,(refl,refl)) in
+    let y : Gate t d.3 false false b = (refl,refl,(refl,refl)) in
+    (P,T,A,B,x,y,
+     (carry_strict p d false false a P A x).0 refl,
+     λ small. false≢true ((carry_strict t d false false b T B y).1 small))
+
+pub carry_shortcuts :
+    let p = boundary_pair eight in
+    let f = boundary_pair (fin true 1 (pos 3)) in
+    let s = fin false 1 (pos 8) in
+    (modeled_inside p zero ≡ true) × (modeled_inside f s ≡ false) ×
+    Gate p zero true false none × Gate f s false true none ×
+    (¬ Gate p zero true false (some ([], false))) ×
+    (¬ Gate (boundary_pair zero) tied_distance.3 false false none)
+carry_shortcuts =
+    (refl, refl, (refl,refl,refl), (refl,refl,refl),
+     λ h. some-ne-none ([], false) h.2, λ h. h.2)

@@ -1,0 +1,235 @@
+use DockRoundoff.Envelope
+use DockRoundoff.Norm
+from DockRoundoff.Cap use Within
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.Pruning as Cut
+use DockRoundoff.Reduction as R
+from DockRoundoff.Sphere use Decision, decide, radius_error
+from DockRoundoff.Spatial use coordinate_axis, spatial
+from Physics use diff, distance2, limit2, scaled, shifted, zero
+use Physics as Ph
+from RattleFloats.Code use add, done, lit, mul, sub
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use val_strict, ◌<ᶠ◌
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good, Sized
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, look, run, tests
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as Real
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg, neg-≤-abs, ≤-abs
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌≡◌
+
+abbrev coordinate : Atom
+coordinate = record { least = 𝟘; most = nat 16384; powers = [] }
+
+abbrev setting : Setting
+setting = record { ranges = []; rules = []; rounds = 0; given = 6; small = 1 // 1099511627776 }
+
+abbrev atoms : List Atom
+atoms = [ coordinate, coordinate, coordinate, coordinate, coordinate, coordinate ]
+
+abbrev args : List Expr
+args = [ var 0, var 1, var 2, var 3, var 4, var 5 ]
+
+abbrev code : List Step
+code = (sub 0 3 λ x. sub 1 4 λ y. sub 2 5 λ z.
+    mul x x λ a. mul y y λ b. add a b λ s. mul z z λ c. add s c λ _. done) 6
+
+abbrev sq : Expr → Expr
+sq x = x ⊗ x
+
+abbrev target : Expr
+target = sq (var 0 ⊕ ⊖ (var 3)) ⊕ sq (var 1 ⊕ ⊖ (var 4)) ⊕ sq (var 2 ⊕ ⊖ (var 5))
+
+abbrev claims : List Claim
+claims = [ record { computed = var 13; wanted = target; most = 1 // 131072; powers = [] } ]
+
+passes : T (accepts setting atoms args code claims)
+unfolding tests
+passes = tt
+
+abbrev pub Coordinate : Float → Type 0
+Coordinate x = Good x × abs (val x) ≤ nat 16384
+
+constants : (𝟘 ≤ 𝟘) × (𝟘 ≤ nat 16384)
+unfolding computes
+constants = (tt, tt)
+
+sized : (x : Float) → Coordinate x → Sized [] coordinate (val x)
+sized x h =
+    let p : 𝟘 ≤ abs (val x) = abs_nonneg ℚ_algebra (val x) in
+    (constants.0, constants.1, lin p (reify atom) unfold follows in tt,
+      lin h.1 (reify atom) unfold follows in tt)
+
+abbrev square : ℚ → ℚ
+square q = q * q
+
+abbrev pub exact2 : Float → Float → Float → Float → Float → Float → ℚ
+exact2 a b c u v w = square (val a - val u) + square (val b - val v) + square (val c - val w)
+
+pub distance_envelope : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → Within (distance2 a b c u v w) (exact2 a b c u v w) (1 // 131072)
+      × Envelope.Envelope (exact2 a b c u v w) (val (distance2 a b c u v w)) (bit 49) (bit 95)
+unfolding run look eval val
+distance_envelope a b c u v w A B C U V W =
+    let xs = [ a, b, c, u, v, w ] in
+    let (good, holds) = accurate setting atoms args code claims passes []
+      [ val a, val b, val c, val u, val v, val w ] xs tt refl
+      (sized a A, (sized b B, (sized c C, (sized u U, (sized v V, (sized w W, tt)))))) tt
+      ((A.0, refl), ((B.0, refl), ((C.0, refl), ((U.0, refl), ((V.0, refl), ((W.0, refl), tt)))))) tt in
+    let rows = run code xs in
+    let x = Ph.square (diff a u) in
+    let y = Ph.square (diff b v) in
+    let z = Ph.square (diff c w) in
+    let X = good_at rows 9 good in
+    let Y = good_at rows 10 good in
+    let XY = good_at rows 11 good in
+    let Z = good_at rows 12 good in
+    let XYZ = good_at rows 13 good in
+    let p = coordinate_axis a u A U (good_at rows 6 good) X in
+    let q = coordinate_axis b v B V (good_at rows 7 good) Y in
+    let r = coordinate_axis c w C W (good_at rows 8 good) Z in
+    ((XYZ, holds.0), spatial _ _ _ x y z X Y Z XY XYZ p q r)
+
+pub distance_error : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → Within (distance2 a b c u v w) (exact2 a b c u v w) (1 // 131072)
+      × (𝟘 ≤ val (distance2 a b c u v w))
+distance_error a b c u v w A B C U V W =
+    let (bound, accuracy) = distance_envelope a b c u v w A B C U V W in
+    (bound, accuracy.1)
+
+pub cartesian_radius : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w ≤ nat 1044484
+    → let y = Ph.radius (distance2 a b c u v w) in
+      Bounded y (nat 1024) × (𝟘 ≤ val y) × Real.◌≤◌
+        (Real.abs (Real.◌-◌ (Real.rat {R = ℝ} (val y)) (sqrt (Real.rat (exact2 a b c u v w)))))
+        (Real.rat (bit 38))
+cartesian_radius a b c u v w A B C U V W h =
+    let (bound, accuracy) = distance_envelope a b c u v w A B C U V W in
+    Norm.norm_error _ _ bound.0 h accuracy
+
+abbrev cutoff : Float
+cutoff = F.of_bits binary64 4634204016564240384
+
+bound : (x d : ℚ) → abs (x - d) ≤ 1 // 131072 * 𝟙
+    → square (8000001 // 1000000) ≤ d → nat 64 ≤ x
+bound x d err large =
+    let p : neg (x - d) ≤ abs (x - d) = neg-≤-abs ℚ_algebra (x - d) in
+    let h : (8000001 // 1000000) * (8000001 // 1000000) ≤ d = large in
+    lin (p & err & h) (reify atom) unfold follows in tt
+
+pub cutoff_safe : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → distance2 a b c u v w <ᶠ cutoff
+    → ¬ (square (8000001 // 1000000) ≤ exact2 a b c u v w)
+unfolding tests
+cutoff_safe a b c u v w A B C U V W hit far =
+    let r = distance2 a b c u v w in
+    let ((good, error), _) = distance_error a b c u v w A B C U V W in
+    val_strict r cutoff good.0 tt hit (bound (val r) (exact2 a b c u v w) error far)
+
+abbrev conversion : List Step
+conversion = (sub 0 1 λ d. lit 4696837146684686336 λ m. mul d m λ x.
+              lit 4602678819172646912 λ half. add x half λ _. done) 2
+
+abbrev setup : Setting
+setup = record { ranges = []; rules = []; rounds = 0; given = 2; small = 1 // 1099511627776 }
+
+abbrev conversion_claim : List Claim
+conversion_claim = [
+  record { computed = var 6; wanted = (var 0 ⊕ ⊖ (var 1)) ⊗ P.lit 1000000 1 ⊕ P.lit 1 2;
+           most = 1 // 65536; powers = [] } ]
+
+converted : T (accepts setup [ coordinate, coordinate ] [ var 0, var 1 ] conversion conversion_claim)
+unfolding tests
+converted = tt
+
+pub conversion_error : (a o : Float) → Coordinate a → Coordinate o
+    → Good (scaled a o) × Good (shifted a o)
+      × abs (val (shifted a o) - ((val a - val o) * (1000000 // 1) + 1 // 2)) ≤ 1 // 65536 * 𝟙
+unfolding tests eval
+conversion_error a o A O =
+    let xs = [ a, o ] in
+    let (good, holds) = accurate setup [ coordinate, coordinate ] [ var 0, var 1 ]
+        conversion conversion_claim converted [] [ val a, val o ] xs tt refl
+        (sized a A, (sized o O, tt)) tt ((A.0, refl), ((O.0, refl), tt)) tt in
+    (good_at (run conversion xs) 4 good, good_at (run conversion xs) 6 good, holds.0)
+
+-- For nonnegative offsets inside the checked u32 range, the integer cast
+-- truncates the shifted result. Both inequalities permit exact integer ties.
+tick_bound : (x ideal t : ℚ) → abs (x - (ideal + 1 // 2)) ≤ 1 // 65536 * 𝟙
+    → t ≤ x → x ≤ t + 𝟙 → (t ≤ ideal + 501 // 1000) × (ideal ≤ t + 501 // 1000)
+tick_bound x ideal t err lo hi =
+    let d = x - (ideal + 1 // 2) in
+    let p : d ≤ abs d = ≤-abs ℚ_algebra d in
+    let q : neg d ≤ abs d = neg-≤-abs ℚ_algebra d in
+    (lin (lo & p & err) (reify atom) unfold follows in tt,
+     lin (hi & q & err) (reify atom) unfold follows in tt)
+
+pub quantization_error : (a o : Float) (t : ℚ) → Coordinate a → Coordinate o
+    → t ≤ val (shifted a o) → val (shifted a o) ≤ t + 𝟙
+    → (t ≤ (val a - val o) * (1000000 // 1) + 501 // 1000)
+      × ((val a - val o) * (1000000 // 1) ≤ t + 501 // 1000)
+quantization_error a o t A O lo hi =
+    tick_bound _ _ t (conversion_error a o A O).2 lo hi
+
+abbrev pub Pairs : Type 0
+Pairs = List (Float × Float × Float × Float × Float × Float)
+
+abbrev pub Inside : Pairs → Type 0
+Inside [] = Unit
+Inside (p ∷ ps) =
+    Coordinate p.0 × Coordinate p.1 × Coordinate p.2 × Coordinate p.3 × Coordinate p.4
+      × Coordinate p.5 × Inside ps
+
+abbrev pub distances : Pairs → R.Terms
+distances [] = []
+distances (p ∷ ps) =
+    (distance2 p.0 p.1 p.2 p.3 p.4 p.5, exact2 p.0 p.1 p.2 p.3 p.4 p.5, 1 // 131072)
+      ∷ distances ps
+
+abbrev pub count : Pairs → ℚ
+count [] = 𝟘
+count (p ∷ ps) = 𝟙 + count ps
+
+certificate : (ps : Pairs) → Inside ps → R.Valid (distances ps) × R.Nonnegative (distances ps)
+certificate [] h = (tt, tt)
+certificate (p ∷ ps) h =
+    let hd = distance_error p.0 p.1 p.2 p.3 p.4 p.5 h.0 h.1 h.2 h.3 h.4 h.5 in
+    let tl = certificate ps h.6 in
+    ((hd.0, tl.0), (hd.1, tl.1))
+
+pub rmsd_decision : (ps : Pairs) (r n : Float)
+    → Inside ps → Bounded r (nat 8) → Bounded n (nat 8192) → val n ≡ count ps
+    → R.budget (distances ps) ≤ nat 1048576
+    → Decision (Cut.early (limit2 r n) zero (R.values (distances ps)))
+        (R.target 𝟘 (distances ps)) (val r * val r * count ps)
+        (R.uncertainty 𝟘 (distances ps) + R.tolerance)
+unfolding tests val computes
+rmsd_decision ps r n H A N c b =
+    let ts = distances ps in
+    let cert = certificate ps H in
+    let bound = R.initial_budget (R.budget ts) b in
+    let sum = R.sum_error zero 𝟘 𝟘 ts ((tt, tt), tt) cert.0 bound in
+    let T = radius_error r n A N in
+    let same = Cut.prune_correct (limit2 r n) zero (R.values ts) T.0 (sum.1 cert.1) in
+    rw (same, sym c)
+        (decide (R.sum zero ts) (limit2 r n) (R.target 𝟘 ts) (val r * val r * val n)
+          (R.uncertainty 𝟘 ts) R.tolerance sum.0 T)

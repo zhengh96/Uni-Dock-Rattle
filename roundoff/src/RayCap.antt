@@ -1,0 +1,33 @@
+-- Change the direction weight of one real pair, keeping its coefficient
+-- and all other contributions fixed. Either energy may cross zero.
+from DockRoundoff.CappedPairTransfer use capped, contraction, partial, sensitivity, unit
+from DockRoundoff.Exponential use product
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ≤_refl
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use ◌//◌
+
+pub unit_partial : (e a : ℝ) → abs (partial e a) ≤ abs a
+unit_partial e a =
+    let squared = product _ _ _ _ (unit e) (unit e) in
+    let bound = product _ _ _ _ (≤_refl (abs a)) squared in
+    lin bound (reify atom) unfold follows in tt
+
+pub variation : (e a w v : ℝ) → abs (w - v) ≤ rat (bit 32) →
+    let next = e + a * (v - w) in
+    (abs (capped e - capped next) ≤ abs a * rat (bit 32)) ×
+    (abs (partial e a - partial next a) ≤ abs a * (rat (1 // 5) * (abs a * rat (bit 32))))
+variation e a w v close =
+    let next = e + a * (v - w) in
+    let bound = ≤_refl (abs a) in
+    let move = of_abs_le _ _ (product _ _ _ _ bound close) in
+    let step = abs_le (e - next) (abs a * rat (bit 32))
+        (lin move (reify atom) unfold follows in tt)
+        (lin move (reify atom) unfold follows in tt) in
+    let drift = of_abs_le _ _ (product _ _ _ _ bound (sensitivity e next _ step)) in
+    (contraction e next _ step,
+     abs_le _ _ (lin drift (reify atom) unfold follows in tt)
+                (lin drift (reify atom) unfold follows in tt))

@@ -1,0 +1,102 @@
+-- Conditions for omissions from a successful grid query. The lattice point
+-- x belongs to the receptor, y to the ligand, as in grid.rs.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌*◌ as ◌*ₙ◌, ◌≤◌ as ◌≤ₙ◌
+use Contact as C
+use DockRoundoff.CartesianGridAxis as A
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+from DockRoundoff.Distance use Coordinate
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Value use val
+from native.Bool use ltb-eq-false_iff
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use nat-add, nat-mul, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs_nonneg
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev pub Origin : Type 0
+Origin = Float × Float × Float
+
+abbrev pub Link : Float → Float → Float → ℕ → ℕ → Type 0
+Link r l o x y = Coordinate o × A.Tick r o x × A.Tick l o y
+
+abbrev pub GridInput : T.Prepared → Origin → C.Point → C.Point → Type 0
+GridInput p o x y =
+    Coordinate p.lx × Coordinate p.ly × Coordinate p.lz ×
+    Coordinate p.rx × Coordinate p.ry × Coordinate p.rz ×
+    Link p.rx p.lx o.0 x.0 y.0 × Link p.ry p.ly o.1 x.1 y.1 × Link p.rz p.lz o.2 x.2 y.2
+
+pub outside_bound : (r l o : Float) (x y : ℕ) → Coordinate r → Coordinate l
+    → Link r l o x y → ¬ C.nearby x y → nat 8 ≤ abs (val l - val r)
+outside_bound r l o x y Rr Ll link miss =
+    let far : ¬ (C.gap x y ≤ₙ 8000002) = λ near. miss (C.fine_range x y near) in
+    let h = A.axis_lower r l o x y 8000000 Rr Ll link.0 link.1 link.2 omega in
+    lin h.1 (reify atom) unfold follows in tt
+
+pub data Face : Type 0 where
+  along_x : Face
+  along_y : Face
+  along_z : Face
+
+abbrev pub Outside : C.Point → C.Point → Face → Type 0
+Outside x y along_x = ¬ C.nearby x.0 y.0
+Outside x y along_y = ¬ C.nearby x.1 y.1
+Outside x y along_z = ¬ C.nearby x.2 y.2
+
+abbrev pub dropped : Face → R.Choice
+dropped along_x = R.prune (nat 8) 𝟘 𝟘
+dropped along_y = R.prune 𝟘 (nat 8) 𝟘
+dropped along_z = R.prune 𝟘 𝟘 (nat 8)
+
+zero_axis : (v : ℚ) → (𝟘 ≤ 𝟘) × (𝟘 ≤ abs v)
+unfolding computes
+zero_axis v = (tt, abs_nonneg ℚ_algebra v)
+
+pub window_safe : (p : T.Prepared) (o : Origin) (x y : C.Point) (axis : Face)
+    → GridInput p o x y → Outside x y axis → R.Safe p (dropped axis)
+unfolding computes
+window_safe p o x y along_x h miss =
+    ((tt, outside_bound p.rx p.lx o.0 x.0 y.0 h.3 h.0 h.6 miss),
+     zero_axis (val p.ly - val p.ry), zero_axis (val p.lz - val p.rz),
+     tt, h.0, h.1, h.2, h.3, h.4, h.5)
+window_safe p o x y along_y h miss =
+    (zero_axis (val p.lx - val p.rx),
+     (tt, outside_bound p.ry p.ly o.1 x.1 y.1 h.4 h.1 h.7 miss),
+     zero_axis (val p.lz - val p.rz), tt, h.0, h.1, h.2, h.3, h.4, h.5)
+window_safe p o x y along_z h miss =
+    (zero_axis (val p.lx - val p.rx), zero_axis (val p.ly - val p.ry),
+     (tt, outside_bound p.rz p.lz o.2 x.2 y.2 h.5 h.2 h.8 miss),
+     tt, h.0, h.1, h.2, h.3, h.4, h.5)
+
+-- A negative raster answer has squared integer lower distance at least
+-- 8,000,001². Transport the three squared terms before changing units.
+pub raster_far : (a b c : ℕ) → C.padded a b c ≡ false
+    → nat 64 ≤ A.angstrom a * A.angstrom a + A.angstrom b * A.angstrom b
+                  + A.angstrom c * A.angstrom c
+raster_far a b c off =
+    let far = (ltb-eq-false_iff (C.d2 a b c) (C.square 8000001)).0 off in
+    let exact : nat 64000016000001 ≤ nat a * nat a + nat b * nat b + nat c * nat c =
+        rw (← nat-mul a a, ← nat-mul b b, ← nat-mul c c,
+            ← nat-add (a *ₙ a) (b *ₙ b), ← nat-add (a *ₙ a +ₙ b *ₙ b) (c *ₙ c))
+           (nat_mono 64000016000001 (C.d2 a b c) far) in
+    lin exact (reify atom) unfold follows in tt
+
+abbrev pub RasterMiss : C.Point → C.Point → Type 0
+RasterMiss x y = C.padded (C.separation x.0 (C.fine y.0))
+                          (C.separation x.1 (C.fine y.1))
+                          (C.separation x.2 (C.fine y.2)) ≡ false
+
+abbrev pub skip : C.Point → C.Point → R.Choice
+skip x y = R.prune (A.bound x.0 y.0) (A.bound x.1 y.1) (A.bound x.2 y.2)
+
+pub raster_safe : (p : T.Prepared) (o : Origin) (x y : C.Point)
+    → GridInput p o x y → RasterMiss x y → R.Safe p (skip x y)
+raster_safe p o x y h off =
+    (A.cell_bound p.rx p.lx o.0 x.0 y.0 h.3 h.0 h.6.0 h.6.1 h.6.2,
+     A.cell_bound p.ry p.ly o.1 x.1 y.1 h.4 h.1 h.7.0 h.7.1 h.7.2,
+     A.cell_bound p.rz p.lz o.2 x.2 y.2 h.5 h.2 h.8.0 h.8.1 h.8.2,
+     raster_far (C.separation x.0 (C.fine y.0)) (C.separation x.1 (C.fine y.1))
+                (C.separation x.2 (C.fine y.2)) off,
+     h.0, h.1, h.2, h.3, h.4, h.5)

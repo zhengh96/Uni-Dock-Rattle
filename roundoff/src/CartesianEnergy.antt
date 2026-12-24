@@ -1,0 +1,168 @@
+-- The ordered stream of outer energy updates in Search::cartesian.
+-- Local targets are real, including the capped pair energies involving exp.
+-- The magnitude recursion uses only active input words, never returned sums.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Pruning use full
+use DockRoundoff.GradientNative as N
+from Physics use accumulate, zero
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, add_good
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-add, rat-sub, rat_mono, ℝ_algebra, ≤_refl
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-add, abs-≤, neg-≤-abs, ≤-abs
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Exactly the unnamed postcondition of physics::accumulate.
+abbrev pub Add : Float → Float → Float → Type 0
+Add s term next = N.accumulate s term next
+
+abbrev pub Estimate : Float → ℝ → ℝ → Type 0
+Estimate x b f = Good x × (abs (real x - b) ≤ f)
+
+abbrev pub State : Float → ℚ → ℝ → ℝ → Type 0
+State s m a e = Bounded s m × (abs (real s - a) ≤ e)
+
+abbrev pub span : ℚ → Float → ℚ
+span m x = m +ᵣ Q.abs (val x)
+
+-- Half an ulp in the subnormal interval is retained as an additive cost.
+abbrev pub loss : ℚ → Float → ℚ
+loss m x = bit 53 *ᵣ span m x +ᵣ bit 1075
+
+abbrev pub advance : ℚ → Float → ℚ
+advance m x = span m x +ᵣ loss m x
+
+abbrev pub Room : ℚ → Float → Type 0
+Room m x = span m x ≤ᵣ nat (2 ^ 1020)
+
+-- The add_good premise is discharged from the input majorant. No output
+-- finiteness, rounding equality or bound on an intermediate sum is assumed.
+pub rounded : (s x z : Float) (m : ℚ)
+    → Bounded s m → Good x → Room m x → Add s x z
+    → (z ≡ accumulate s x) × Bounded z (advance m x) ×
+      (Q.abs (val z -ᵣ (val s +ᵣ val x)) ≤ᵣ loss m x)
+rounded s x z m B X room post =
+    let q = val s +ᵣ val x in
+    let range : Q.abs q ≤ᵣ span m x =
+        S.lin (abs-add ℚ_algebra (val s) (val x) & B.1) (reify S.atom) unfold S.follows in tt in
+    let (good, exact) = add_good s x B.0 X
+        (S.lin (range & room) (reify S.atom) unfold S.follows in tt) in
+    let eq = same_finite z (accumulate s x) good.0 post in
+    let near = fl_error binary64 q & range in
+    let err = abs-≤ ℚ_algebra (val z -ᵣ q) (loss m x)
+        (rw (eq, exact) (S.lin near (reify S.atom) unfold S.follows in tt))
+        (rw (eq, exact) (S.lin near (reify S.atom) unfold S.follows in tt)) in
+    let diff = val z -ᵣ q in
+    let limits = err & ≤-abs ℚ_algebra diff & neg-≤-abs ℚ_algebra diff &
+                 range & ≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q in
+    let cap = abs-≤ ℚ_algebra (val z) (advance m x)
+        (S.lin limits (reify S.atom) unfold S.follows in tt)
+        (S.lin limits (reify S.atom) unfold S.follows in tt) in
+    (eq, (subst Good (sym eq) good, cap), err)
+
+pub lift : (x : Float) (q e : ℚ) → Q.abs (val x -ᵣ q) ≤ᵣ e → abs (real x - rat q) ≤ rat e
+lift x q e h =
+    let path = rat-abs ℝ_algebra (val x -ᵣ q) ∙ ap abs (rat-sub (val x) q) in
+    rw (← path) (rat_mono _ _ h)
+
+-- One active iteration. The new reference includes the signed physical
+-- term, even when either that term or the represented accumulator is zero.
+pub preserve : (s x z : Float) (m : ℚ) (a e b f : ℝ)
+    → State s m a e → Estimate x b f → Room m x → Add s x z
+    → (z ≡ accumulate s x) × State z (advance m x) (a + b) (e + f + rat (loss m x))
+preserve s x z m a e b f previous local room post =
+    let (eq, high, err) = rounded s x z m previous.0 local.0 room post in
+    let addition : abs (real z - (real s + real x)) ≤ rat (loss m x) =
+        rw (← rat-add (val s) (val x)) (lift z _ _ err) in
+    let facts = of_abs_le _ _ previous.1 & of_abs_le _ _ local.1 & of_abs_le _ _ addition in
+    (eq, (high, abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                           (lin facts (reify atom) unfold follows in tt)))
+
+-- Each row stores the activity flag, represented term, observed next
+-- accumulator, real target, and local absolute error allowance.
+abbrev pub Events : Type 1
+Events = List (Bool × Float × Float × ℝ × ℝ)
+
+abbrev pub Calls : Float → Events → Type 0
+Calls s [] = Unit
+Calls s ((false, x, z, b, f) ∷ rows) = (z ≡ s) × Calls z rows
+Calls s ((true, x, z, b, f) ∷ rows) = Add s x z × Calls z rows
+
+abbrev pub Local : Events → Type 0
+Local [] = Unit
+Local ((false, x, z, b, f) ∷ rows) = Local rows
+Local ((true, x, z, b, f) ∷ rows) = Estimate x b f × Local rows
+
+abbrev pub Fits : ℚ → Events → Type 0
+Fits m [] = Unit
+Fits m ((false, x, z, b, f) ∷ rows) = Fits m rows
+Fits m ((true, x, z, b, f) ∷ rows) = Room m x × Fits (advance m x) rows
+
+abbrev pub terms : Events → List Float
+terms [] = []
+terms ((false, x, z, b, f) ∷ rows) = terms rows
+terms ((true, x, z, b, f) ∷ rows) = x ∷ terms rows
+
+abbrev pub final : Float → Events → Float
+final s [] = s
+final s (row ∷ rows) = final row.2 rows
+
+abbrev pub magnitude : ℚ → Events → ℚ
+magnitude m [] = m
+magnitude m ((false, x, z, b, f) ∷ rows) = magnitude m rows
+magnitude m ((true, x, z, b, f) ∷ rows) = magnitude (advance m x) rows
+
+abbrev pub total : ℝ → Events → ℝ
+total a [] = a
+total a ((false, x, z, b, f) ∷ rows) = total a rows
+total a ((true, x, z, b, f) ∷ rows) = total (a + b) rows
+
+abbrev pub uncertainty : ℚ → ℝ → Events → ℝ
+uncertainty m e [] = e
+uncertainty m e ((false, x, z, b, f) ∷ rows) = uncertainty m e rows
+uncertainty m e ((true, x, z, b, f) ∷ rows) =
+    uncertainty (advance m x) (e + f + rat (loss m x)) rows
+
+-- Arbitrary incoming state allows a prefix result to start the next
+-- ligand, its contacts, or the internal and restraint phases.
+pub sweep : (s : Float) (m : ℚ) (a e : ℝ) (rows : Events)
+    → State s m a e → Calls s rows → Local rows → Fits m rows
+    → (final s rows ≡ full s (terms rows)) ×
+      State (final s rows) (magnitude m rows) (total a rows) (uncertainty m e rows)
+sweep s m a e [] initial calls valid space = (refl, initial)
+sweep s m a e ((false, x, z, b, f) ∷ rows) initial calls valid space =
+    let next : State z m a e = rw calls.0 initial in
+    let tail = sweep z m a e rows next calls.1 valid space in
+    (tail.0 ∙ ap (λ t. full t (terms rows)) calls.0, tail.1)
+sweep s m a e ((true, x, z, b, f) ∷ rows) initial calls valid space =
+    let step = preserve s x z m a e b f initial valid.0 space.0 calls.0 in
+    let tail = sweep z (advance m x) (a + b) (e + f + rat (loss m x))
+        rows step.1 calls.1 valid.1 space.1 in
+    (tail.0 ∙ ap (λ t. full t (terms rows)) step.0, tail.1)
+
+pub start : State zero Q.𝟘 𝟘 𝟘
+unfolding tests val computes
+start = (((tt, tt), tt), lift zero Q.𝟘 Q.𝟘 tt)
+
+pub from_zero : (rows : Events) → Calls zero rows → Local rows → Fits Q.𝟘 rows
+    → (final zero rows ≡ full zero (terms rows)) ×
+      State (final zero rows) (magnitude Q.𝟘 rows) (total 𝟘 rows) (uncertainty Q.𝟘 𝟘 rows)
+from_zero rows = sweep zero Q.𝟘 𝟘 𝟘 rows start

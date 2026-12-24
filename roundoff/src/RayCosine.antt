@@ -1,0 +1,94 @@
+-- Link the two ray contracts and the actual ordered dot to a single D,H,A triple.
+from DockRoundoff.Cap use Within
+from DockRoundoff.DirectionMargin use stable_branches
+from DockRoundoff.Distance use Coordinate, exact2
+use DockRoundoff.ExplicitGain as G
+from DockRoundoff.Exponential use lift_error
+use DockRoundoff.GradientNative as N
+from DockRoundoff.RayBranch use RealStable, transfer
+from DockRoundoff.RayDomain use dot_domain, minimum, ray_size
+from DockRoundoff.RayDot use perturb
+from DockRoundoff.RayTransfer use axis, ideal, normalized
+from DockRoundoff.VectorDirection use dot_budget, exact, vector_direction
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub cosine : Float → Float → Float → Float → Float → Float → Float → Float → Float → ℝ
+cosine a b c x y z u v w =
+    let l = exact2 a b c u v w in
+    let r = exact2 x y z u v w in
+    axis l (val a -ᵣ val u) * axis r (val x -ᵣ val u) +
+    axis l (val b -ᵣ val v) * axis r (val y -ᵣ val v) +
+    axis l (val c -ᵣ val w) * axis r (val z -ᵣ val w)
+
+pub units : (a b c u v w : Float) → Q.𝟘 <ᵣ exact2 a b c u v w →
+    let q = exact2 a b c u v w in
+    (abs (axis q (val a -ᵣ val u)) ≤ 𝟙) × (abs (axis q (val b -ᵣ val v)) ≤ 𝟙) ×
+    (abs (axis q (val c -ᵣ val w)) ≤ 𝟙)
+units a b c u v w pos =
+    let q = exact2 a b c u v w in
+    let x = val a -ᵣ val u in let y = val b -ᵣ val v in let z = val c -ᵣ val w in
+    let h = S.square x &ᵣ S.square y &ᵣ S.square z in
+    ((ideal q x pos (S.lin h (reify S.atom) unfold S.follows in tt)).1,
+     (ideal q y pos (S.lin h (reify S.atom) unfold S.follows in tt)).1,
+     (ideal q z pos (S.lin h (reify S.atom) unfold S.follows in tt)).1)
+
+embedded : (a b c x y z : Float) →
+    rat {R = ℝ} (exact a b c x y z) ≡
+        rat (val a) * rat (val x) + rat (val b) * rat (val y) + rat (val c) * rat (val z)
+embedded a b c x y z =
+    let f = val a *ᵣ val x in let g = val b *ᵣ val y in let h = val c *ᵣ val z in
+    rw (rat-add (f +ᵣ g) h, rat-add f g, rat-mul (val a) (val x),
+        rat-mul (val b) (val y), rat-mul (val c) (val z)) refl
+
+rounded : (c : Float) (d : ℚ) (t : ℝ) → Within c d dot_budget →
+    abs (rat d - t) ≤ rat (bit 33) → abs (rat (val c) - t) ≤ rat (bit 32)
+rounded c d t stored geometry =
+    let facts = of_abs_le _ _ (lift_error c d dot_budget stored) & of_abs_le _ _ geometry in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+pub switch_from_coordinates : (a b c x y z u v w : Float)
+    (left right : N.direction_ray_result) (out : N.explicit_direction_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate x → Coordinate y → Coordinate z
+    → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w <ᵣ nat 64 → exact2 x y z u v w <ᵣ nat 64
+    → N.direction_ray a b c u v w left → N.direction_ray x y z u v w right
+    → val minimum ≤ᵣ val left.1 → val minimum ≤ᵣ val right.1
+    → let p = left.2 in let q = right.2 in
+      N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 out →
+      let t = cosine a b c x y z u v w in
+      (abs (rat (val out.0) - t) ≤ rat (bit 32)) × RealStable t out.1 out.2
+switch_from_coordinates a b c x y z u v w left right out A B C X Y Z U V W
+                        first second L R guard₁ guard₂ result =
+    let lo : bit 20 ≤ᵣ val left.1 =
+        S.lin (G.minimum.0 &ᵣ guard₁) (reify S.atom) unfold S.follows in tt in
+    let hi : bit 20 ≤ᵣ val right.1 =
+        S.lin (G.minimum.0 &ᵣ guard₂) (reify S.atom) unfold S.follows in tt in
+    let l = normalized a b c u v w left A B C U V W first L lo in
+    let r = normalized x y z u v w right X Y Z U V W second R hi in
+    let i = units a b c u v w l.0 in
+    let j = units x y z u v w r.0 in
+    let p = left.2 in let q = right.2 in
+    let t = cosine a b c x y z u v w in
+    let d = exact p.1 p.2 p.3 q.1 q.2 q.3 in
+    let near : abs (rat d - t) ≤ rat (bit 33) =
+        rw (embedded p.1 p.2 p.3 q.1 q.2 q.3)
+           (perturb _ _ _ _ _ _ _ _ _ _ _ _ i.0 i.1 i.2 j.0 j.1 j.2 l.2 l.3 l.4 r.2 r.3 r.4) in
+    let P = ray_size a b c u v w left A B C U V W first L lo in
+    let Qr = ray_size x y z u v w right X Y Z U V W second R hi in
+    let angle = vector_direction p.1 p.2 p.3 q.1 q.2 q.3 out.0 out.1 out.2
+        P.0 P.1 P.2 Qr.0 Qr.1 Qr.2 (dot_domain p q P Qr) result.0 (result.1, result.2) in
+    (rounded out.0 d t angle.0 near,
+     transfer t d out.1 out.2 near (stable_branches out.0 out.1 out.2 d angle.0 angle.2))

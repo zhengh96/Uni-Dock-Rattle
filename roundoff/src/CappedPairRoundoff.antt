@@ -1,0 +1,131 @@
+-- Track the positive branch over the full charged pair envelope. The
+-- old cap theorem remains available for its smaller energy interval.
+from DockRoundoff.Cap use Within, limit, ratio, size, unchanged
+use DockRoundoff.CappedPairTransfer as Tfr
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use capped, damped, energy, partial, same, zero
+from RattleFloats.Code use add, div, done, lit, mul
+from RattleFloats.Ieee use Float, lt
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-mul, rat_mono
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌-◌, ◌≤◌
+from reals.Rational.Dec use T
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, nat, neg, ℚ, 𝟘, ◌*◌ as ◌*ᵣ◌, ◌+◌, ◌//◌, ◌<◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use mul_nonneg, stable, total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval, value-norm
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 2048), limit (nat 8192), limit (1 // 10) ]
+
+abbrev factor : Expr
+factor = P.lit 10 1 ⊗ var 2
+
+abbrev rhs : Expr
+rhs = P.lit 1 1 ⊕ ⊖ factor
+
+abbrev setting : Setting
+setting = record {
+    ranges = []; rules = [ (0, 2, P.norm rhs) ]; rounds = 4; given = 3; small = bit 100;
+}
+
+abbrev code : List Step
+code = (lit 0x4024000000000000 λ ten. add ten 0 λ d. div ten d (var 2) λ t.
+        mul t t λ square. mul 0 t λ _. mul 1 square λ _. done) 2
+
+abbrev claims : List Claim
+claims = [
+    record { computed = var 6; wanted = var 0 ⊗ factor; most = bit 34; powers = [] },
+    record { computed = var 7; wanted = var 1 ⊗ (factor ⊗ factor); most = bit 31; powers = [] }
+]
+
+wide_check : T (accepts setting atoms [ var 0, var 1 ] code claims)
+unfolding tests
+wide_check = tt
+
+inverse : (x : ℚ) → 𝟘 < x → let q = inv (10 // 1 + x) in
+    (Q.abs q ≤ᵣ 1 // 10) × (x *ᵣ q ≡ 1 // 1 + neg ((10 // 1) *ᵣ q)) ×
+    (rat {R = ℝ} (ratio x) ≡ Tfr.scale (rat x))
+inverse x pos =
+    let den = 10 // 1 + x in
+    let q = inv den in
+    let xp = total x 𝟘 pos in
+    let large : 𝟘 < den = S.lin xp (reify S.atom) unfold S.follows in tt in
+    let eq = mul-inv_of_pos den large in
+    let qp = total q 𝟘 (inv-pos den large) in
+    let prod = mul_nonneg x q xp qp in
+    let ab = abs_of_nonneg ℚ_algebra q qp in
+    let exact : den *ᵣ ratio x ≡ 10 // 1 = S.lin eq (reify S.atom) unfold S.follows in tt in
+    let identity = Tfr.identify (rat x) (rat (ratio x)) (rat_mono _ _ xp)
+        (rw (← rat-add (10 // 1) x, ← rat-mul den (ratio x)) (ap (rat {R = ℝ}) exact)) in
+    (S.lin (eq & prod & ab) (reify S.atom) unfold S.follows in tt,
+     S.lin eq (reify S.atom) unfold S.follows in tt, identity)
+
+abbrev pub Local : Float → Float → Float → Float → Type 0
+Local u g e d =
+    Good e × Good d × (abs (real e - Tfr.capped (real u)) ≤ rat (bit 34)) ×
+    (abs (real d - Tfr.partial (real u) (real g)) ≤ rat (bit 31))
+
+identity_error : (x y t : ℝ) → t ≡ 𝟙 →
+    (abs (x - x * t) ≤ rat (bit 34)) × (abs (y - y * (t * t)) ≤ rat (bit 31))
+identity_error x y t eq =
+    let small = rat_mono 𝟘 (bit 34) (unfold computes in tt) & rat_mono 𝟘 (bit 31) (unfold computes in tt) in
+    rw eq (abs_le _ _ (lin small (reify atom) unfold follows in tt)
+                       (lin small (reify atom) unfold follows in tt),
+           abs_le _ _ (lin small (reify atom) unfold follows in tt)
+                       (lin small (reify atom) unfold follows in tt))
+
+rounded : (u g : Float) (on : Bool) → Bounded u (nat 2048) → Bounded g (nat 8192)
+    → lt zero u ≡ on → Local u g (energy u) (partial u g)
+unfolding tests eval val computes
+rounded u g true U G hit =
+    let x = val u in
+    let y = val g in
+    let q = inv (10 // 1 + x) in
+    let t = ratio x in
+    let (tight, solve, identity) = inverse x (val_strict zero u tt U.0.0 hit) in
+    let xs = [ u, g ] in
+    let ρ = [ x, y, q ] in
+    let (good, holds) = accurate setting atoms [ var 0, var 1 ] code claims wide_check [] ρ xs tt refl
+        (size _ x tt U.1, (size _ y tt G.1, (size _ q tt tight, tt)))
+        (solve ∙ sym (value-norm ℚ_algebra ρ rhs), tt)
+        ((U.0, refl), ((G.0, refl), tt)) tt in
+    let a : Within (capped u) (x *ᵣ t) (bit 34) = (good_at (run code xs) 6 good, holds.0) in
+    let b : Within (damped u g) (y *ᵣ (t *ᵣ t)) (bit 31) = (good_at (run code xs) 7 good, holds.1.0) in
+    rw (hit, ← identity, ← rat-mul x t, ← rat-mul t t, ← rat-mul y (t *ᵣ t))
+       (a.0, b.0, lift_error _ _ _ a, lift_error _ _ _ b)
+rounded u g false U G miss =
+    let low : val u ≤ᵣ 𝟘 = stable (val u) 𝟘 (λ hi. false≢true
+         (sym miss ∙ true_of_T _ ((lt_iff zero u tt U.0.0).1 hi))) in
+    let (e, d, _) = unchanged u g g miss in
+    let exact = identity_error (real u) (real g) _ (Tfr.cold (real u) (rat_mono _ _ low)) in
+    rw (e, d) (U.0, G.0, exact.0, exact.1)
+
+-- The same relation permits canonicalized NaNs. Establish finiteness
+-- of the specification first and then identify each returned value.
+pub returned : (u g e d : Float) → Bounded u (nat 2048) → Bounded g (nat 8192)
+    → same e (energy u) → same d (partial u g) → Local u g e d
+returned u g e d U G hit slope =
+    let ok = rounded u g _ U G refl in
+    rw (same_finite e (energy u) ok.0.0 hit, same_finite d (partial u g) ok.1.0 slope) ok

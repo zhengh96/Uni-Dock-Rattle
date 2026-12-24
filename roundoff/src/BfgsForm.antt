@@ -1,0 +1,236 @@
+-- BF01. Real counterpart of one accepted inverse-BFGS update. All dot
+-- products read the same n coordinates. No quantities from the updated
+-- matrix are reused on the right-hand side.
+from Prim.Native.Nat use ℕ, zero, suc
+use DockAnalysis.BFGS as Row
+use Physics as Ph
+from RattleFloats.Ieee use fin
+from RattleIntegers.Integer use negsuc, pos as nonnegative_exponent
+from std.Bool use false
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌, ◌✕◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use inv, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, mul-inv, mul_nonneg, ≤_of_<
+from reals.Field.Size use ½-pos
+from reals.Field.Strict use inv-pos, pos_of_mul-pos
+from std.Logic use inr
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub V : Type 1
+V = ℕ → ℝ
+
+abbrev pub Matrix : Type 1
+Matrix = ℕ → V
+
+abbrev pub dot : ℕ → V → V → ℝ
+dot zero x y = 𝟘
+dot (suc n) x y = dot n x y + x n * y n
+
+abbrev pub act : ℕ → Matrix → V → V
+act n h x i = dot n (h i) x
+
+abbrev pub form : ℕ → Matrix → V → V → ℝ
+form n h x y = dot n x (act n h y)
+
+abbrev pub Symmetric : ℕ → Matrix → Type 1
+Symmetric n h = (x y : V) → form n h x y ≡ form n h y x
+
+abbrev pub Nonnegative : ℕ → Matrix → Type 1
+Nonnegative n h = (x : V) → 𝟘 ≤ form n h x x
+
+abbrev pub rho : (c : ℝ) → 𝟘 < c → ℝ
+rho c pos = inv c (inr pos)
+
+abbrev pub factor : ℝ → ℝ → ℝ
+factor r t = r * (𝟙 + r * t)
+
+-- Parameter order of bfgs_entry, with exact arithmetic.
+abbrev pub entry : ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+entry h f r s t a b = h + f * s * t - r * (s * b + t * a)
+
+pub row_model : (h r t s v a b : ℝ) →
+    entry h (factor r t) r s v a b ≡ Row.update r t s a h v b
+row_model h r t s v a b = refl
+
+abbrev pub updated : (n : ℕ) → Matrix → (s y : V) → 𝟘 < dot n s y → Matrix
+updated n h s y pos i j =
+    let u = act n h y in let r = rho (dot n s y) pos in
+    entry (h i j) (factor r (dot n y u)) r (s i) (s j) (u i) (u j)
+
+pub mirror : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (i j : ℕ) →
+    h i j ≡ h j i → updated n h s y pos i j ≡ updated n h s y pos j i
+mirror n h s y pos i j eq =
+    let u = act n h y in let r = rho (dot n s y) pos in
+    rw eq (Row.symmetric r (dot n y u) (s i) (u i) (h j i) (s j) (u j))
+
+flip : (n : ℕ) (x y : V) → dot n x y ≡ dot n y x
+flip zero x y = refl
+flip (suc n) x y = rw (flip n x y) (ring (reify atom) unfold alike in tt)
+
+-- Contract against an arbitrary test vector, not only the secant y.
+contract : (n : ℕ) (h s u x : V) (f r t a : ℝ) →
+    dot n (λ j. entry (h j) f r t (s j) a (u j)) x ≡
+    entry (dot n h x) f r t (dot n s x) a (dot n u x)
+contract zero h s u x f r t a = ring (reify atom) unfold alike in tt
+contract (suc n) h s u x f r t a =
+    rw (contract n h s u x f r t a) (ring (reify atom) unfold alike in tt)
+
+pub action : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (x : V) (i : ℕ) →
+    let u = act n h y in let r = rho (dot n s y) pos in
+    act n (updated n h s y pos) x i ≡
+    entry (act n h x i) (factor r (form n h y y)) r (s i) (dot n s x) (u i) (form n h x y)
+action n h s y pos x i =
+    let u = act n h y in let r = rho (dot n s y) pos in let f = factor r (form n h y y) in
+    contract n (h i) s u x f r (s i) (u i) ∙
+    ap (entry (act n h x i) f r (s i) (dot n s x) (u i)) (flip n u x)
+
+cancel : (c t a s : ℝ) (pos : 𝟘 < c) →
+    let r = rho c pos in entry a (factor r t) r s c a t ≡ s
+cancel c t a s pos =
+    let r = rho c pos in
+    to_≡ (lin (multiple (s + r * s * t - a) (of_≡ (mul-inv c (inr pos)))) (reify atom) unfold follows in tt)
+
+pub secant : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (i : ℕ) →
+    act n (updated n h s y pos) y i ≡ s i
+secant n h s y pos i =
+    action n h s y pos y i ∙ cancel (dot n s y) (form n h y y) (act n h y i) (s i) pos
+
+-- Contract the second time. Both occurrences of Hy come from the
+-- same matrix used to compute beta, even on off-diagonal entries.
+pub bilinear : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (x z : V) →
+    let r = rho (dot n s y) pos in
+    form n (updated n h s y pos) x z ≡
+    entry (form n h x z) (factor r (form n h y y)) r
+          (dot n s z) (dot n s x) (form n h z y) (form n h x y)
+bilinear n h s y pos x z =
+    let u = act n h y in let r = rho (dot n s y) pos in
+    let t = form n h y y in let f = factor r t in
+    let p = dot n s z in let q = form n h z y in
+    let e : act n (updated n h s y pos) z ≡ (λ i. entry (act n h z i) f r p (s i) q (u i)) =
+            λ k i. (action n h s y pos z i ∙ Row.symmetric r t (s i) (u i) (act n h z i) p q) k in
+    flip n x (act n (updated n h s y pos) z) ∙ ap (λ v. dot n v x) e ∙
+    contract n (act n h z) s u x f r p q ∙
+    ap (λ v. entry v f r p (dot n s x) q (dot n u x)) (flip n (act n h z) x) ∙
+    ap (entry (form n h x z) f r p (dot n s x) q) (flip n u x)
+
+pub symmetric : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) →
+    Symmetric n h → Symmetric n (updated n h s y pos)
+symmetric n h s y pos same x z =
+    rw (bilinear n h s y pos x z, bilinear n h s y pos z x, same x z)
+      (ring (reify atom) unfold alike in tt)
+
+abbrev pub shift : V → V → ℝ → V
+shift x y t i = x i - t * y i
+
+linear : (n : ℕ) (x y z : V) (t : ℝ) → dot n z (shift x y t) ≡ dot n z x - t * dot n z y
+linear zero x y z t = ring (reify atom) unfold alike in tt
+linear (suc n) x y z t = rw (linear n x y z t) (ring (reify atom) unfold alike in tt)
+
+linear_left : (n : ℕ) (x y z : V) (t : ℝ) →
+    dot n (shift x y t) z ≡ dot n x z - t * dot n y z
+linear_left n x y z t =
+    flip n (shift x y t) z ∙ linear n x y z t ∙ rw (flip n z x, flip n z y) refl
+
+abbrev residual : ℝ → ℝ → ℝ → ℝ → ℝ
+residual q b d t = q - (t + t) * b + t * t * d
+
+expand : (n : ℕ) (h : Matrix) (x y : V) (t : ℝ) → Symmetric n h →
+    form n h (shift x y t) (shift x y t) ≡
+    residual (form n h x x) (form n h x y) (form n h y y) t
+expand n h x y t same =
+    let u = act n h x in let v = act n h y in
+    let e : act n h (shift x y t) ≡ shift u v t = λ k i. linear n x y (h i) t k in
+    ap (dot n (shift x y t)) e ∙ linear_left n x y (shift u v t) t ∙
+    rw (linear n u v x t, linear n u v y t, same y x) (ring (reify atom) unfold alike in tt)
+
+-- The square completion uses the *old* matrix on a shifted vector.
+pub quadratic : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (x : V) →
+    Symmetric n h →
+    let r = rho (dot n s y) pos in let p = dot n s x in let z = shift x y (r * p) in
+    form n (updated n h s y pos) x x ≡ form n h z z + r * (p * p)
+quadratic n h s y pos x same =
+    let t = rho (dot n s y) pos * dot n s x in
+    rw (bilinear n h s y pos x x, expand n h x y t same) (ring (reify atom) unfold alike in tt)
+
+pub nonnegative : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) →
+    Symmetric n h → Nonnegative n h → Nonnegative n (updated n h s y pos)
+nonnegative n h s y pos same psd x =
+    let r = rho (dot n s y) pos in let p = dot n s x in
+    let a = psd (shift x y (r * p)) in
+    let b = mul_nonneg _ _ (≤_of_< _ _ (inv-pos _ (inr pos) pos)) (square p) in
+    rw (quadratic n h s y pos x same) (lin (a & b) (reify atom) unfold follows in tt)
+
+-- A quantitative lower bound avoids deciding equality of real vectors.
+-- Evaluate the old form at shifts t and 2t, where t = r * p.
+estimate : (q b d r p : ℝ) → 𝟘 ≤ d → 𝟘 ≤ r →
+    𝟘 ≤ residual q b d (r * p) → 𝟘 ≤ residual q b d (whole 2 * (r * p)) →
+    q ≤ whole 2 * (𝟙 + r * d) * entry q (factor r d) r p p b b
+estimate q b d r p D R first second =
+    lin (second & (R ✕ D) ✕ first & R ✕ square p) (reify atom) unfold follows in tt
+
+pub bound : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (x : V) →
+    Symmetric n h → Nonnegative n h →
+    let r = rho (dot n s y) pos in
+    form n h x x ≤ whole 2 * (𝟙 + r * form n h y y) * form n (updated n h s y pos) x x
+bound n h s y pos x same psd =
+    let r = rho (dot n s y) pos in let p = dot n s x in
+    let along : (t : ℝ) → 𝟘 ≤ residual (form n h x x) (form n h x y) (form n h y y) t =
+            λ t. subst (λ q. 𝟘 ≤ q) (expand n h x y t same) (psd (shift x y t)) in
+    rw (bilinear n h s y pos x x) (estimate _ _ _ r p (psd y)
+        (≤_of_< _ _ (inv-pos _ (inr pos) pos)) (along (r * p)) (along (whole 2 * (r * p))))
+
+pub positive : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) (x : V) →
+    Symmetric n h → Nonnegative n h → 𝟘 < form n h x x → 𝟘 < form n (updated n h s y pos) x x
+positive n h s y pos x same psd old =
+    let r = rho (dot n s y) pos in
+    let coeff : 𝟘 ≤ whole 2 * (𝟙 + r * form n h y y) =
+        lin (≤_of_< _ _ (inv-pos _ (inr pos) pos) ✕ psd y) (reify atom) unfold follows in tt in
+    pos_of_mul-pos _ _ coeff (<_of_<_of_≤ _ _ _ old (bound n h s y pos x same psd))
+
+abbrev pub Definite : ℕ → Matrix → Type 1
+Definite n h = Symmetric n h × Nonnegative n h ×
+    ((x : V) → 𝟘 < dot n x x → 𝟘 < form n h x x)
+
+pub preserves : (n : ℕ) (h : Matrix) (s y : V) (pos : 𝟘 < dot n s y) →
+    Definite n h → Definite n (updated n h s y pos)
+preserves n h s y pos prior =
+    (symmetric n h s y pos prior.0, nonnegative n h s y pos prior.0 prior.1,
+     λ x nonzero. positive n h s y pos x prior.0 prior.1 (prior.2 x nonzero))
+
+-- One active coordinate. The unused tail of each function is immaterial.
+abbrev pub constant : ℝ → V
+constant a i = a
+
+abbrev pub one : Matrix
+one i j = 𝟙
+
+pub witness : Definite 1 one × (𝟘 < dot 1 (constant ½) (constant 𝟙))
+witness =
+    let symm : Symmetric 1 one = λ x y. ring (reify atom) unfold alike in tt in
+    let psd : Nonnegative 1 one = λ x. lin (square (x zero)) (reify atom) unfold follows in tt in
+    let strict : (x : V) → 𝟘 < dot 1 x x → 𝟘 < form 1 one x x =
+            λ x positive. <_of_<_of_≤ _ _ _ positive (lin (square (x zero)) (reify atom) unfold follows in tt) in
+    ((symm, psd, strict),
+     <_of_<_of_≤ _ _ _ (½-pos ℝ) (lin (square 𝟙) (reify atom) unfold follows in tt))
+
+-- With s=1/2, y=1 and H=1, losing the inner reciprocal in f makes
+-- the updated inverse entry vanish, although the curvature is positive.
+pub missing_rho :
+    (entry 𝟙 (factor (whole 2) 𝟙) (whole 2) ½ ½ 𝟙 𝟙 ≡ ½) ×
+    (entry 𝟙 (whole 2 * (𝟙 + 𝟙)) (whole 2) ½ ½ 𝟙 𝟙 ≡ 𝟘)
+missing_rho = (ring (reify atom) unfold alike in tt, ring (reify atom) unfold alike in tt)
+
+-- Actual operation order on the second scripted control. The first
+-- update leaves H=2^-80. These products and divisions are binary64.
+pub rounded_zero :
+    let h = fin false 1 (negsuc 79) in let s = fin false 1 (negsuc 44) in
+    let y = fin false 1 (nonnegative_exponent 90) in let unit = fin false 1 (nonnegative_exponent 0) in
+    let u = Ph.product h y in let c = Ph.product s y in
+    let r = Ph.quotient unit c in let t = Ph.product y u in
+    let w = Ph.accumulate unit (Ph.product r t) in let f = Ph.product r w in
+    (u ≡ fin false 1 (nonnegative_exponent 10)) × (c ≡ fin false 1 (nonnegative_exponent 45)) ×
+    (r ≡ s) × (w ≡ fin false 1 (nonnegative_exponent 55)) × (f ≡ fin false 1 (nonnegative_exponent 10)) ×
+    (Ph.entry h f r s s u u ≡ Ph.zero)
+rounded_zero = (refl, refl, refl, refl, refl, refl)

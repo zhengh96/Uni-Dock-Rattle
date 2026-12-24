@@ -1,0 +1,7 @@
+# Exact wheels for linux/amd64 CPython 3.12. SHA-256 values come from the
+# official PyPI JSON API. Install with --require-hashes --only-binary=:all:.
+# Runtime closure of requirements.txt.
+numpy==2.5.5 --hash=sha256:704d819265e5d1064d932968e9ee85fff2103ccc78c05b878c06943ba27b8507
+pillow==13.0.0 --hash=sha256:42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca
+pyyaml==6.0.5 --hash=sha256:16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426
+rdkit==2026.9.3 --hash=sha256:1c983ae349d85e1947df9dd66a4406177f9a8515bf0f0752f94b39857e910020

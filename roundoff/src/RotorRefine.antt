@@ -1,0 +1,214 @@
+-- One entry contains the four actual arguments followed by the returned bit.
+-- A rotor's axis indices are overwritten after all its mobile writes.
+from Prim.Native.Nat use ℕ, ◌<◌
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianLigandRows as M
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.GradientNative as N
+use DockRoundoff.IntraExclude as E
+use DockRoundoff.IntraPrepared as P
+use DockRoundoff.IntraRotor as V
+use DockRoundoff.IntraTriangle as T
+from std.Bool use Bool, cond, false, false≢true, not, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], cons-ne-nil, ◌∷◌
+from std.Logic use ⊎_elim, ◌↔◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Entry : Type 0
+Entry = Bool × Bool × Bool × Bool × N.rotor_split_result
+
+abbrev free : Option Bool → Bool
+free none = false
+free (some x) = true
+
+abbrev mobile : Option Bool → Bool
+mobile none = false
+mobile (some x) = x
+
+abbrev pub encode : Option Bool → Option Bool → Bool → Entry
+encode a b out = (free a, free b, mobile a, mobile b, out)
+
+abbrev pub Call : Option Bool → Option Bool → Entry → Type 0
+Call a b c = (c ≡ encode a b c.4) × N.rotor_split c.0 c.1 c.2 c.3 c.4
+
+pub decode : (a b : Option Bool) (out : Bool) →
+    N.rotor_split (free a) (free b) (mobile a) (mobile b) out →
+    out ≡ V.different a b
+decode none b out ok = ok
+decode (some x) none out ok = ok
+decode (some false) (some y) out ok = ok
+decode (some true) (some false) out ok = ok
+decode (some true) (some true) out ok = ok
+
+pub received : (a b : Option Bool) (c : Entry) → Call a b c → c.4 ≡ V.different a b
+received a b c h = decode a b c.4
+    (subst (λ (u : Entry). N.rotor_split u.0 u.1 u.2 u.3 u.4) h.0 h.1)
+
+pub single : (r : V.Rotor) (i j : ℕ) (c : Entry) → Call (V.state r i) (V.state r j) c →
+    (c.4 ≡ true) ↔ V.Splits r i j
+single r i j c h =
+    let eq = received (V.state r i) (V.state r j) c h in
+    let rule = V.single r i j (V.state r i) (V.state r j) (V.marked r i) (V.marked r j) in
+    (λ yes₀. rule.0 (sym eq ∙ yes₀), λ split. eq ∙ rule.1 split)
+
+-- The next receipt is required only after a negative response. No call
+-- beyond the first hit is permitted, even if it would return the same bit.
+abbrev pub Trace : List V.Rotor → ℕ → ℕ → List Entry → Type 0
+Trace [] i j cs = cs ≡ []
+Trace (r ∷ rs) i j [] = ⊥
+Trace (r ∷ rs) i j (c ∷ cs) = Call (V.state r i) (V.state r j) c ×
+    cond c.4 (cs ≡ []) (Trace rs i j cs)
+
+abbrev pub hit : List Entry → Bool
+hit [] = false
+hit (c ∷ cs) = c.4 || hit cs
+
+-- The old three-state rule supplies the expected sequence independently.
+abbrev pub path : List V.Rotor → ℕ → ℕ → List Entry
+path [] i j = []
+path (r ∷ rs) i j =
+    let a = V.state r i in let b = V.state r j in let old = V.different a b in
+    encode a b old ∷ cond old [] (path rs i j)
+
+pub sweep : (rs : List V.Rotor) (i j : ℕ) (cs : List Entry) → Trace rs i j cs →
+    (cs ≡ path rs i j) × (hit cs ≡ V.separated rs i j)
+sweep [] i j cs h = (h, ap hit h)
+sweep (r ∷ rs) i j [] h = absurd h
+sweep (r ∷ rs) i j (c ∷ cs) h =
+    let a = V.state r i in let b = V.state r j in
+    let eq = received a b c h.0 in let rest = follow c.4 h.1 (sweep rs i j cs) in
+    (ap (λ x. x ∷ cs) h.0.0 ∙ ap (λ tail. encode a b c.4 ∷ tail) rest.0 ∙
+        ap (λ t. encode a b t ∷ cond t [] (path rs i j)) eq,
+     rest.1 ∙ ap (λ t. t || V.separated rs i j) eq)
+  where
+    follow : (bit : Bool) → cond bit (cs ≡ []) (Trace rs i j cs) →
+        (Trace rs i j cs → (cs ≡ path rs i j) × (hit cs ≡ V.separated rs i j)) →
+        (cs ≡ cond bit [] (path rs i j)) × ((bit || hit cs) ≡ (bit || V.separated rs i j))
+    follow true end step = (end, refl)
+    follow false more step = step more
+
+pub exists : (rs : List V.Rotor) (i j : ℕ) (cs : List Entry) → Trace rs i j cs →
+    (hit cs ≡ true) ↔ V.Exists rs i j
+exists rs i j cs h =
+    let eq = (sweep rs i j cs h).1 in let rule = V.correct rs i j in
+    (λ win. rule.0 (sym eq ∙ win), λ split. eq ∙ rule.1 split)
+
+-- An exclusion suppresses all rotor calls, even when a rotor would split.
+abbrev pub Pair : E.Nb → List I.Key → List V.Raw → I.Key → List Entry → Type 0
+Pair nb xs ts k cs =
+    cond (E.skipped nb xs k.0 k.1) (cs ≡ []) (Trace (V.project ts) k.0 k.1 cs)
+
+pub joint : (nb : E.Nb) (xs : List I.Key) (ts : List V.Raw) (k : I.Key) (cs : List Entry) →
+    Pair nb xs ts k cs →
+    (cs ≡ cond (E.skipped nb xs k.0 k.1) [] (path (V.project ts) k.0 k.1)) ×
+    (hit cs ≡ P.keep nb xs ts k) ×
+    ((hit cs ≡ true) ↔ ((¬ E.Excluded nb xs k.0 k.1) × V.Exists (V.project ts) k.0 k.1))
+joint nb xs ts k cs h =
+    let p = go (E.skipped nb xs k.0 k.1) h in
+    let f = P.eligible nb xs ts k.0 k.1 in
+    (p.0, p.1, (λ win. f.0 (sym p.1 ∙ win), λ ok. p.1 ∙ f.1 ok))
+  where
+    go : (skip : Bool) → cond skip (cs ≡ []) (Trace (V.project ts) k.0 k.1 cs) →
+        (cs ≡ cond skip [] (path (V.project ts) k.0 k.1)) ×
+        (hit cs ≡ (not skip && V.separated (V.project ts) k.0 k.1))
+    go true excluded = (excluded, ap hit excluded)
+    go false calls = sweep (V.project ts) k.0 k.1 cs calls
+
+-- One call group per live pair, including the empty group for an exclusion.
+abbrev pub Run : E.Nb → List I.Key → List V.Raw → List I.Key → List (List Entry) → Type 0
+Run nb xs ts [] logs = logs ≡ []
+Run nb xs ts (k ∷ ks) [] = ⊥
+Run nb xs ts (k ∷ ks) (cs ∷ rest) = Pair nb xs ts k cs × Run nb xs ts ks rest
+
+abbrev pub replay : List I.Key → List (List Entry) → List I.Key
+replay [] logs = []
+replay (k ∷ ks) [] = []
+replay (k ∷ ks) (cs ∷ rest) = I.put (hit cs) k (replay ks rest)
+
+pub ordered : (nb : E.Nb) (xs : List I.Key) (ts : List V.Raw) (ks : List I.Key)
+    (logs : List (List Entry)) → Run nb xs ts ks logs →
+    replay ks logs ≡ I.selected (P.keep nb xs ts) ks
+ordered nb xs ts [] logs h = refl
+ordered nb xs ts (k ∷ ks) [] h = absurd h
+ordered nb xs ts (k ∷ ks) (cs ∷ rest) h =
+    ap (λ b. I.put b k (replay ks rest)) (joint nb xs ts k cs h.0).1 ∙
+    ap (I.put (P.keep nb xs ts k) k) (ordered nb xs ts ks rest h.1)
+
+abbrev pub candidates : List U.Input → List I.Key
+candidates sites = T.scan (I.indices 0 (M.mask sites))
+
+pub prepared : (sites : List U.Input) (nb : E.Nb) (xs : List I.Key) (ts : List V.Raw)
+    (logs : List (List Entry)) → V.Legal (U.count sites) ts →
+    Run nb xs ts (candidates sites) logs →
+    P.build sites nb xs ts ≡ some (replay (candidates sites) logs)
+prepared sites nb xs ts logs ok h =
+    ap (λ b. cond b (some (P.keys sites nb xs ts)) none) ((V.prepare (U.count sites) ts).1 ok) ∙
+    ap some (sym (ordered nb xs ts (candidates sites) logs h))
+
+pub roster : (m : R.Model) (sites : List U.Input) (nb : E.Nb) (xs : List I.Key)
+    (ts : List V.Raw) (logs : List (List Entry)) → M.Aligned m 0 sites →
+    E.Legal (U.count sites) nb xs → V.Legal (U.count sites) ts →
+    Run nb xs ts (candidates sites) logs →
+    P.Matches m sites nb xs ts (replay (candidates sites) logs)
+roster m sites nb xs ts logs aligned bounds ok h =
+    (P.checked m sites nb xs ts (replay (candidates sites) logs) aligned bounds
+        (prepared sites nb xs ts logs ok h)).2
+
+-- Sparse original indices 0, 3, 4. A reversed exclusion masks (0,3).
+-- For (0,4) the first axis overrides the earlier mobile write at 0.
+abbrev graph : E.Nb
+graph i = []
+
+abbrev sample : R.Model → List U.Input
+sample m = [ (2,F.point m 0), (0,F.point m 1), (0,F.point m 2),
+             (2,F.point m 3), (2,F.point m 4) ]
+
+abbrev raw : List V.Raw
+raw = [ ((2,0,1,3), [ 0,4 ]), ((0,1,2,3), [ 0 ]), ((0,1,2,3), [ 0 ]) ]
+
+abbrev miss : Entry
+miss = (false,true,false,true,false)
+
+abbrev take : Entry
+take = (true,true,true,false,true)
+
+abbrev logs₀ : List (List Entry)
+logs₀ = [ [], [ miss,take ], [ (true,true,false,true,true) ] ]
+
+bounded : E.Legal 5 graph [ (3,0) ]
+bounded = (λ i j valid h. absurd h, λ a b h. ⊎_elim
+    (λ eq. subst (λ (k : I.Key). (k.0 < 5) × (k.1 < 5)) (sym eq) (omega, omega))
+    (λ bad. absurd bad) h)
+
+pub example : (m : R.Model) →
+    Run graph [ (3,0) ] raw (candidates (sample m)) logs₀ ×
+    (replay (candidates (sample m)) logs₀ ≡ [ (0,4), (3,4) ]) ×
+    P.Matches m (sample m) graph [ (3,0) ] raw [ (0,4), (3,4) ]
+example m =
+    let h : Run graph [ (3,0) ] raw (candidates (sample m)) logs₀ =
+        (refl, (((refl,refl), ((refl,refl), refl)), (((refl,refl), refl), refl))) in
+    (h, refl, roster m (sample m) graph [ (3,0) ] raw logs₀
+        (refl,(refl,(refl,(refl,(refl,tt))))) bounded ((V.prepare 5 raw).0 refl) h)
+
+pub exhausted :
+    Trace [] 0 4 [] ×
+    Trace [ (0,1,[ 0,4 ]), (0,1,[ 0,4 ]) ] 0 4 [ miss,miss ] ×
+    (hit [ miss,miss ] ≡ false) ×
+    Pair graph [] raw (0,3) [ (false,true,false,false,false),take ]
+exhausted = (refl, ((refl,refl), ((refl,refl), refl)), refl,
+             ((refl,refl), ((refl,refl), refl)))
+
+-- Empty, truncated, overlong, stale axis bit, forged response, skipped call.
+pub violations :
+    (¬ Trace (V.project raw) 0 4 []) ×
+    (¬ Trace (V.project raw) 0 4 [ miss ]) ×
+    (¬ Trace (V.project raw) 0 4 [ miss,take,take ]) ×
+    (¬ Trace (V.project raw) 0 4 [ (false,true,true,true,false),take ]) ×
+    (¬ Trace (V.project raw) 0 4 [ miss,(true,true,true,false,false),take ]) ×
+    (¬ Pair graph [ (3,0) ] raw (0,3) [ (false,true,false,false,false),take ])
+violations = (λ h. h, λ h. h.1, λ h. cons-ne-nil take [] h.1.1,
+    λ h. true≢false (ap (λ (c : Entry). c.2) h.0.0),
+    λ h. false≢true h.1.0.1, λ h. cons-ne-nil (false,true,false,false,false) [ take ] h)

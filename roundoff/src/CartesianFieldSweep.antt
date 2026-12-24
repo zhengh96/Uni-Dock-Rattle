@@ -1,0 +1,122 @@
+-- External score and three Cartesian error fields for one journal.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F0
+use DockRoundoff.CartesianFieldSource as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as L
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStepOuter as Q
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWriteback as V
+use DockRoundoff.GradientChain as G
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, ≤_refl
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use atom, follows, lin
+from RattleFloats.Tracked use Good
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Rat
+from reals.Rational.Rat use ℚ
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- F.Gradients proves that the represented wall component is a supporting
+-- slope and vanishes on the closed interval. Initial error is zero.
+abbrev wall : Float → F0.Ref
+wall x = (real x, 𝟘)
+
+start : (x : Float) → Good x → F0.Tracks x (wall x)
+start x good =
+    (good, abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                      (lin (≤_refl 𝟘) (reify atom) unfold follows in tt))
+
+abbrev pub Limit : Type 0
+Limit = G.Coordinate → ℕ → ℚ
+
+abbrev pub Safe : G.Coordinate → (c : B.Setup) → F.Returns → K.Extra →
+    Limit → X.Fields → (ids : List ℕ) → B.Journals c ids → Type 0
+Safe axis c out extra bound g [] logs = Unit
+Safe axis c out extra bound g (i ∷ ids) logs =
+    let hs = S.hits c.model extra (D.row c i) logs.0.1 in
+    let actual = V.walk axis (F.gradients out i axis) (g axis) hs in
+    S.Directions axis hs × F0.Space (bound axis i) i actual ×
+    Safe axis c out extra bound (Q.advance g i out hs) ids logs.1
+
+abbrev pub expected : G.Coordinate → (c : B.Setup) → F.Returns → K.Extra →
+    Limit → X.Fields → F0.Field → (ids : List ℕ) → B.Journals c ids → F0.Field
+expected axis c out extra bound g v [] logs = v
+expected axis c out extra bound g v (i ∷ ids) logs =
+    let ks = D.row c i in
+    let hs = S.hits c.model extra ks logs.0.1 in
+    let x = F.gradients out i axis in
+    let actual = V.walk axis x (g axis) hs in
+    let ps = S.references axis c.model extra ks logs.0.1 in
+    let computed = F0.expected axis (wall x) v hs ps in
+    let next = F0.finish (bound axis i) i actual.0 computed in
+    expected axis c out extra bound (Q.advance g i out hs) next ids logs.1
+
+pub rows : (axis : G.Coordinate) (c : B.Setup) (out : F.Returns) (extra : K.Extra)
+    (a : D.Atoms) (enabled : Bool) (replies : A.Replies) (routes : X.Routes)
+    (bound : Limit) (g : X.Fields) (v : F0.Field) (ids : List ℕ) (logs : B.Journals c ids) →
+    Q.Rows c out extra a enabled replies routes g ids logs →
+    F.Gradients c.model ids c.pocket.low c.pocket.high out →
+    Safe axis c out extra bound g ids logs → F0.Matches (g axis) v →
+    F0.Matches (W.run axis (g axis) (O.blocks (B.actual_frames c ids logs) out extra))
+        (expected axis c out extra bound g v ids logs)
+rows axis c out extra a enabled replies routes bound g v [] logs traces walls safe incoming = incoming
+rows axis c out extra a enabled replies routes bound g v (i ∷ ids) logs traces walls safe incoming =
+    let ks = D.row c i in
+    let hs = S.hits c.model extra ks logs.0.1 in
+    let old = F.gradients out i in
+    let init = start (old axis) (walls.1 axis).0.0 in
+    let result = S.row axis c.model extra logs.0.0 old g ks logs.0.1
+        (wall (old axis)) v i (bound axis i) traces.0 init incoming safe.0 safe.1 in
+    let actual = V.walk axis (old axis) (g axis) hs in
+    let ps = S.references axis c.model extra ks logs.0.1 in
+    let next = F0.finish (bound axis i) i actual.0 (F0.expected axis (wall (old axis)) v hs ps) in
+    rows axis c out extra a enabled replies routes bound (Q.advance g i out hs) next ids logs.1
+        traces.4 walls.2 safe.2 result
+
+abbrev pub initial : F0.Field
+initial j = (𝟘, 𝟘)
+
+pub sweep : (c : B.Setup) (sites : List U.Input) (a : D.Atoms) (out : F.Returns) (extra : K.Extra)
+    (enabled : Bool) (replies : A.Replies) (routes : X.Routes) (bound : Limit)
+    (logs : B.Journals c (I.indices 0 (L.mask sites))) →
+    let ids = I.indices 0 (L.mask sites) in
+    let fs = B.actual_frames c ids logs in
+    let empty : X.Fields = λ axis. W.cleared in
+    L.Aligned c.model 0 sites → B.Scanned c → B.Reached c ids →
+    O.Calls c zero fs out → Q.Rows c out extra a enabled replies routes empty ids logs →
+    ((axis : G.Coordinate) → Safe axis c out extra bound empty ids logs) →
+    let es = O.events c fs out in
+    let score = O.terminal zero fs in
+    E.Fits Rat.𝟘 es →
+    R.Exactly c.model (L.mask sites) (U.flags c.pocket c.atoms) (B.entries fs) ×
+    F.Gradients c.model ids c.pocket.low c.pocket.high out ×
+    (score ≡ full zero (O.words fs out)) ×
+    E.State score (E.magnitude Rat.𝟘 es) (E.total 𝟘 es) (E.uncertainty Rat.𝟘 𝟘 es) ×
+    ((axis : G.Coordinate) →
+        F0.Matches (W.run axis W.cleared (O.blocks fs out extra))
+            (expected axis c out extra bound empty initial ids logs))
+sweep c sites a out extra enabled replies routes bound logs aligned scanned reached walls traces safe fits =
+    let ids = I.indices 0 (L.mask sites) in
+    let all = Q.sweep c sites a out extra enabled replies routes logs aligned scanned reached walls traces in
+    let energy = all.13 fits in
+    let begin : F0.Matches W.cleared initial = λ j. (E.start.0.0, E.start.1) in
+    (all.5, all.7, energy.0, energy.1, λ axis.
+        rows axis c out extra a enabled replies routes bound (λ x. W.cleared) initial ids logs
+            traces all.7 (safe axis) begin)

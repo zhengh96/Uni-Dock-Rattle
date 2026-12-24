@@ -1,0 +1,327 @@
+-- Real pullback for the centered area in Ring::add_gradient.
+from DockAnalysis.Displacement use offset
+from DockAnalysis.ExplicitDifferential use ray_velocity, scale
+from DockAnalysis.Geometry use Curve, ScalarPath, Vector, Velocity, dot, dot_slope
+from DockAnalysis.Motion use cross, torque
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev plus : Vector → Vector → Vector
+plus a b = (a.0 + b.0, a.1 + b.1, a.2 + b.2)
+
+-- The signed contraction of an uncentered oriented edge.
+abbrev pub edge : Vector → Vector → Vector → ℝ
+edge t a b = dot b (cross t a)
+
+-- The change of origin contributes an endpoint difference.
+pub shift : (t o a b : Vector) →
+    dot t (cross (offset a o) (offset b o)) ≡ edge t a b + (edge t o a - edge t o b)
+shift t o a b = go t.0 t.1 t.2 o.0 o.1 o.2 a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (i j k x y z p q r u v w : ℝ) →
+        let t : Vector = (i,j,k) in let o : Vector = (x,y,z) in
+        let a : Vector = (p,q,r) in let b : Vector = (u,v,w) in
+        dot t (cross (offset a o) (offset b o)) ≡ edge t a b + (edge t o a - edge t o b)
+    go = over (algebra ℝ) 12 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+pub chord : (t u p b : Vector) →
+    dot u (cross t (offset p b)) ≡ edge t p u - edge t b u
+chord t u p b = go t.0 t.1 t.2 u.0 u.1 u.2 p.0 p.1 p.2 b.0 b.1 b.2
+  where
+    go : (i j k x y z a d c r s w : ℝ) →
+        let t : Vector = (i,j,k) in let u : Vector = (x,y,z) in
+        let p : Vector = (a,d,c) in let b : Vector = (r,s,w) in
+        dot u (cross t (offset p b)) ≡ edge t p u - edge t b u
+    go = over (algebra ℝ) 12 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+dot_plus : (t a b : Vector) → dot t (plus a b) ≡ dot t a + dot t b
+dot_plus t a b = go t.0 t.1 t.2 a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (i j k x y z p q r : ℝ) →
+        dot (i,j,k) (plus (x,y,z) (p,q,r)) ≡ dot (i,j,k) (x,y,z) + dot (i,j,k) (p,q,r)
+    go = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+join : (x y a b c : ℝ) → x + (a - b) + (y + (b - c)) ≡ x + y + (a - c)
+join = over (algebra ℝ) 5 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+cancel : (x a : ℝ) → x + (a - a) ≡ x
+cancel = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+mod _ {ℓ} {I : Type ℓ} where
+  -- a, xs, b names each segment once, including the closing one for b = a.
+  abbrev pub area : (I → Vector) → Vector → I → List I → I → Vector
+  area q o a [] b = cross (offset (q a) o) (offset (q b) o)
+  area q o a (i ∷ xs) b =
+      plus (cross (offset (q a) o) (offset (q i) o)) (area q o i xs b)
+
+  abbrev pub total : Vector → (I → Vector) → I → List I → I → ℝ
+  total t q a [] b = edge t (q a) (q b)
+  total t q a (i ∷ xs) b = edge t (q a) (q i) + total t q i xs b
+
+  telescope : (t o : Vector) (q : I → Vector) (a : I) (xs : List I) (b : I) →
+      dot t (area q o a xs b) ≡ total t q a xs b + (edge t o (q a) - edge t o (q b))
+  telescope t o q a [] b = shift t o (q a) (q b)
+  telescope t o q a (i ∷ xs) b =
+      rw (dot_plus t (cross (offset (q a) o) (offset (q i) o)) (area q o i xs b),
+          shift t o (q a) (q i), telescope t o q i xs b)
+        (join (edge t (q a) (q i)) (total t q i xs b)
+          (edge t o (q a)) (edge t o (q i)) (edge t o (q b)))
+
+  abbrev pub last : I → List I → I
+  last a [] = a
+  last a (i ∷ xs) = last i xs
+
+  pub centered : (t o : Vector) (q : I → Vector) (a : I) (xs : List I) →
+      dot t (area q o a xs a) ≡ total t q a xs a
+  centered t o q a xs = telescope t o q a xs a ∙ cancel _ (edge t o (q a))
+
+  -- Each occurrence from a through xs contributes. b is the endpoint only.
+  abbrev pub work : Vector → (I → Vector) → (I → Vector) → I → I → List I → I → ℝ
+  work t q v p a [] b = dot (v a) (cross t (offset (q p) (q b)))
+  work t q v p a (i ∷ xs) b =
+      dot (v a) (cross t (offset (q p) (q i))) + work t q v a i xs b
+
+skew : (t a b : Vector) → edge t a b ≡ neg (edge t b a)
+skew t a b = go t.0 t.1 t.2 a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (i j k x y z p q r : ℝ) →
+        edge (i,j,k) (x,y,z) (p,q,r) ≡ neg (edge (i,j,k) (p,q,r) (x,y,z))
+    go = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+single : (i j p : ℝ) → i - j ≡ p - j + (i - p)
+single = over (algebra ℝ) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+extend : (i j p r w : ℝ) → i - j + (r + (w - i)) ≡ p - j + r + (w - p)
+extend = over (algebra ℝ) 5 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  times : (s : ℝ) (f : ScalarPath) (x : ℝ) (h : D x) (u : ℝ) →
+      DerivAt f x h u → DerivAt (λ y z. s * f y z) x h (s * u)
+  times s f x h u df =
+      let dc = DerivAt-of_DerivEverywhere {D = D} (λ _. s) (λ _. 𝟘)
+          (λ a b. constant s) x h in
+      DerivAt-same _ x h _ _ (reduce (f x h) s u)
+        (DerivAt-mul (λ y z. s) f x h 𝟘 u dc df)
+    where
+      reduce : (a b c : ℝ) → 𝟘 * a + b * c ≡ b * c
+      reduce = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- Linear action of a fixed covector. Its own velocity is never requested.
+  rotate : (t : Vector) (A : Curve) (x : ℝ) (h : D x) (u : Vector) →
+      Velocity A x h u → Velocity (λ y z. cross t (A y z)) x h (cross t u)
+  rotate t A x h u du =
+      ray_velocity
+        (λ y z. (t.1 * (A y z).2, t.2 * (A y z).0, t.0 * (A y z).1))
+        (λ y z. (t.2 * (A y z).1, t.0 * (A y z).2, t.1 * (A y z).0)) x h
+        (t.1 * u.2, t.2 * u.0, t.0 * u.1) (t.2 * u.1, t.0 * u.2, t.1 * u.0)
+        (times t.1 (λ y z. (A y z).2) x h _ du.2,
+         times t.2 (λ y z. (A y z).0) x h _ du.0,
+         times t.0 (λ y z. (A y z).1) x h _ du.1)
+        (times t.2 (λ y z. (A y z).1) x h _ du.1,
+         times t.0 (λ y z. (A y z).2) x h _ du.2,
+         times t.1 (λ y z. (A y z).0) x h _ du.0)
+
+  pub edge_slope : (t : Vector) (A B : Curve) (x : ℝ) (h : D x) (u v : Vector) →
+      Velocity A x h u → Velocity B x h v →
+      DerivAt (λ y z. edge t (A y z) (B y z)) x h (edge t (A x h) v - edge t (B x h) u)
+  edge_slope t A B x h u v du dv =
+      DerivAt-same _ x h _ _ (ap (λ r. edge t (A x h) v + r) (skew t u (B x h)))
+        (dot_slope B (λ y z. cross t (A y z)) x h v (cross t u) dv (rotate t A x h u du))
+
+mod _ {ℓ κ} {I : Type ℓ} {D : ℝ → Type κ} where
+  -- The boundary term follows both ends until the path closes.
+  walk : (t : Vector) (P : I → Curve) (v : I → Vector) (x : ℝ) (h : D x) →
+      ((i : I) → Velocity (P i) x h (v i)) → (p a : I) (xs : List I) (b : I) →
+      let q : I → Vector = λ i. P i x h in
+      DerivAt (λ y z. total t (λ i. P i y z) a xs b) x h
+        (work t q v p a xs b + (edge t (q (last a xs)) (v b) - edge t (q p) (v a)))
+  walk t P v x h d p a [] b =
+      let q : I → Vector = λ i. P i x h in
+      let link = edge_slope t (P a) (P b) x h _ _ (d a) (d b) in
+      DerivAt-same _ x h _ _
+        (single (edge t (q a) (v b)) (edge t (q b) (v a)) (edge t (q p) (v a))
+          ∙ ap (λ s. s + (edge t (q a) (v b) - edge t (q p) (v a)))
+               (sym (chord t (v a) (q p) (q b)))) link
+  walk t P v x h d p a (i ∷ xs) b =
+      let q : I → Vector = λ j. P j x h in
+      let link = edge_slope t (P a) (P i) x h _ _ (d a) (d i) in
+      let rest = walk t P v x h d a i xs b in
+      let slope = DerivAt-add (λ y z. edge t (P a y z) (P i y z))
+          (λ y z. total t (λ j. P j y z) i xs b) x h _ _ link rest in
+      let w = edge t (q (last i xs)) (v b) in
+      let r = work t q v a i xs b in
+      DerivAt-same _ x h _ _
+        (extend (edge t (q a) (v i)) (edge t (q i) (v a)) (edge t (q p) (v a)) r w
+          ∙ ap (λ s. s + r + (w - edge t (q p) (v a)))
+               (sym (chord t (v a) (q p) (q i)))) slope
+
+  -- No regularity assumption on the common origin O is necessary.
+  pub pullback : (t : Vector) (O : Curve) (P : I → Curve) (v : I → Vector)
+      (x : ℝ) (h : D x) → ((i : I) → Velocity (P i) x h (v i)) →
+      (a : I) (xs : List I) →
+      DerivAt (λ y z. dot t (area (λ i. P i y z) (O y z) a xs a)) x h
+        (work t (λ i. P i x h) v (last a xs) a xs a)
+  pullback t O P v x h d a xs =
+      let p = last a xs in
+      let w = work t (λ i. P i x h) v p a xs a in
+      let uncentered = DerivAt-same _ x h _ _ (cancel w (edge t (P p x h) (v a)))
+          (walk t P v x h d p a xs a) in
+      let same : (λ y (z : D y). dot t (area (λ i. P i y z) (O y z) a xs a)) ≡
+                 (λ y z. total t (λ i. P i y z) a xs a) =
+          λ k y z. centered t (O y z) (λ i. P i y z) a xs k in
+      subst (λ f. DerivAt f x h w) (sym same) uncentered
+
+-- For the centroid contribution use a separate covector g. The factor r
+-- occurs once in the centroid and once on each pulled-back copy of g.
+mod _ {ℓ} {I : Type ℓ} where
+  abbrev pub sum : (I → Vector) → I → List I → Vector
+  sum q a [] = q a
+  sum q a (i ∷ xs) = plus (q a) (sum q i xs)
+
+  abbrev pub center : ℝ → (I → Vector) → I → List I → Vector
+  center r q a xs = scale r (sum q a xs)
+
+  abbrev pub paired : Vector → Vector → (I → Vector) → (I → Vector) → I → I → List I → I → ℝ
+  paired s t q v p a [] b = dot (v a) (plus s (cross t (offset (q p) (q b))))
+  paired s t q v p a (i ∷ xs) b =
+      dot (v a) (plus s (cross t (offset (q p) (q i)))) + paired s t q v a i xs b
+
+split : (g a : Vector) (r : ℝ) → dot g (scale r a) ≡ dot a (scale r g)
+split g a r = go g.0 g.1 g.2 a.0 a.1 a.2 r
+  where
+    go : (i j k x y z s : ℝ) → dot (i,j,k) (scale s (x,y,z)) ≡ dot (x,y,z) (scale s (i,j,k))
+    go = over (algebra ℝ) 7 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+swap : (i j p q : ℝ) → i + j + (p + q) ≡ i + p + (j + q)
+swap = over (algebra ℝ) 4 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+-- Distribute the centroid term over exactly the same occurrences as the area.
+pub distribute {ℓ} : {I : Type ℓ} (s t : Vector) (q v : I → Vector) (p a : I) (xs : List I) (b : I) →
+    dot (sum v a xs) s + work t q v p a xs b ≡ paired s t q v p a xs b
+distribute s t q v p a [] b = sym (dot_plus (v a) s (cross t (offset (q p) (q b))))
+distribute s t q v p a (i ∷ xs) b =
+    let c = cross t (offset (q p) (q i)) in
+    rw (spread (v a) (sum v i xs) s,
+        swap (dot (v a) s) (dot (sum v i xs) s) (dot (v a) c) (work t q v a i xs b),
+        ← dot_plus (v a) s c, distribute s t q v a i xs b) refl
+  where
+    spread : (a b g : Vector) → dot (plus a b) g ≡ dot a g + dot b g
+    spread a b g = go a.0 a.1 a.2 b.0 b.1 b.2 g.0 g.1 g.2
+      where
+        go : (i j k x y z p q r : ℝ) →
+            dot (plus (i,j,k) (x,y,z)) (p,q,r) ≡ dot (i,j,k) (p,q,r) + dot (x,y,z) (p,q,r)
+        go = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+mod _ {ℓ κ} {I : Type ℓ} {D : ℝ → Type κ} where
+  sum_velocity : (P : I → Curve) (v : I → Vector) (x : ℝ) (h : D x) →
+      ((i : I) → Velocity (P i) x h (v i)) → (a : I) (xs : List I) →
+      Velocity (λ y z. sum (λ i. P i y z) a xs) x h (sum v a xs)
+  sum_velocity P v x h d a [] = d a
+  sum_velocity P v x h d a (i ∷ xs) =
+      let rest = sum_velocity P v x h d i xs in
+      let Q : Curve {D = D} = λ y z. sum (λ j. P j y z) i xs in
+      (DerivAt-add (λ y z. (P a y z).0) (λ y z. (Q y z).0) x h _ _ (d a).0 rest.0,
+       DerivAt-add (λ y z. (P a y z).1) (λ y z. (Q y z).1) x h _ _ (d a).1 rest.1,
+       DerivAt-add (λ y z. (P a y z).2) (λ y z. (Q y z).2) x h _ _ (d a).2 rest.2)
+
+  pub centroid_velocity : (r : ℝ) (P : I → Curve) (v : I → Vector) (x : ℝ) (h : D x) →
+      ((i : I) → Velocity (P i) x h (v i)) → (a : I) (xs : List I) →
+      Velocity (λ y z. center r (λ i. P i y z) a xs) x h (center r v a xs)
+  centroid_velocity r P v x h d a xs =
+      let velocity = sum_velocity P v x h d a xs in
+      let Q : Curve {D = D} = λ y z. sum (λ j. P j y z) a xs in
+      (times r (λ y z. (Q y z).0) x h _ velocity.0,
+       times r (λ y z. (Q y z).1) x h _ velocity.1,
+       times r (λ y z. (Q y z).2) x h _ velocity.2)
+
+  pub combined : (r : ℝ) (g t : Vector) (P : I → Curve) (v : I → Vector)
+      (x : ℝ) (h : D x) → ((i : I) → Velocity (P i) x h (v i)) →
+      (a : I) (xs : List I) →
+      DerivAt (λ y z. let q : I → Vector = λ i. P i y z in let o = center r q a xs in
+                         dot g o + dot t (area q o a xs a)) x h
+        (paired (scale r g) t (λ i. P i x h) v (last a xs) a xs a)
+  combined r g t P v x h d a xs =
+      let O : Curve {D = D} = λ y z. center r (λ i. P i y z) a xs in
+      let q : I → Vector = λ i. P i x h in
+      let dc = centroid_velocity r P v x h d a xs in
+      let fixed : (b : ℝ) → DerivAt (λ y z. b) x h 𝟘 =
+          λ b. DerivAt-of_DerivEverywhere {D = D} (λ _. b) (λ _. 𝟘) (λ l u. constant b) x h in
+      let first = dot_slope (λ y z. g) O x h (𝟘,𝟘,𝟘) _ (fixed g.0, fixed g.1, fixed g.2) dc in
+      let rate = DerivAt-same _ x h _ _ (clear (O x h).0 (O x h).1 (O x h).2
+          (dot g (center r v a xs)) ∙ split g (sum v a xs) r) first in
+      let both = DerivAt-add (λ y z. dot g (O y z))
+          (λ y z. dot t (area (λ i. P i y z) (O y z) a xs a)) x h _ _ rate
+          (pullback t O P v x h d a xs) in
+      DerivAt-same _ x h _ _ (distribute (scale r g) t q v (last a xs) a xs a) both
+    where
+      clear : (a b c w : ℝ) → dot (𝟘,𝟘,𝟘) (a,b,c) + w ≡ w
+      clear = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- The vector interface uses the same winding and includes the boundary chord.
+mod _ {ℓ} {I : Type ℓ} where
+  abbrev pub component_work : (I → Vector) → (I → Vector) → I → I → List I → I → Vector
+  component_work q v p a [] b = cross (offset (q p) (q b)) (v a)
+  component_work q v p a (i ∷ xs) b =
+      plus (cross (offset (q p) (q i)) (v a)) (component_work q v a i xs b)
+
+  pub dot_work : (t : Vector) (q v : I → Vector) (p a : I) (xs : List I) (b : I) →
+      dot t (component_work q v p a xs b) ≡ work t q v p a xs b
+  dot_work t q v p a [] b = sym (torque t (offset (q p) (q b)) (v a))
+  dot_work t q v p a (i ∷ xs) b =
+      let c = offset (q p) (q i) in
+      rw (dot_plus t (cross c (v a)) (component_work q v a i xs b),
+          ← torque t c (v a), dot_work t q v a i xs b) refl
+
+  -- Interface for outer partials supplied by an energy derivative.
+  pub assemble : (r : ℝ) (g t : Vector) (q v : I → Vector) (a : I) (xs : List I) →
+      dot g (center r v a xs) + dot t (component_work q v (last a xs) a xs a) ≡
+      paired (scale r g) t q v (last a xs) a xs a
+  assemble r g t q v a xs =
+      rw (split g (sum v a xs) r, dot_work t q v (last a xs) a xs a)
+        (distribute (scale r g) t q v (last a xs) a xs a)
+
+basis_x : (x y z : ℝ) → dot (𝟙,𝟘,𝟘) (x,y,z) ≡ x
+basis_x = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+basis_y : (x y z : ℝ) → dot (𝟘,𝟙,𝟘) (x,y,z) ≡ y
+basis_y = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+basis_z : (x y z : ℝ) → dot (𝟘,𝟘,𝟙) (x,y,z) ≡ z
+basis_z = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  coordinate : (A : Curve) (x : ℝ) (h : D x) (w t : Vector) (pick : Vector → ℝ) →
+      ((a : Vector) → dot t a ≡ pick a) →
+      DerivAt (λ y z. dot t (A y z)) x h (dot t w) →
+      DerivAt (λ y z. pick (A y z)) x h (pick w)
+  coordinate A x h w t pick eq proof =
+      let same : (λ y (z : D y). dot t (A y z)) ≡ (λ y z. pick (A y z)) =
+          λ i y z. eq (A y z) i in
+      subst (λ f. DerivAt f x h (pick w)) same (DerivAt-same _ x h _ _ (eq w) proof)
+
+mod _ {ℓ κ} {I : Type ℓ} {D : ℝ → Type κ} where
+  pub area_velocity : (O : Curve) (P : I → Curve) (v : I → Vector)
+      (x : ℝ) (h : D x) → ((i : I) → Velocity (P i) x h (v i)) →
+      (a : I) (xs : List I) →
+      Velocity (λ y z. area (λ i. P i y z) (O y z) a xs a) x h
+        (component_work (λ i. P i x h) v (last a xs) a xs a)
+  area_velocity O P v x h d a xs =
+      let A : Curve {D = D} = λ y z. area (λ i. P i y z) (O y z) a xs a in
+      let q : I → Vector = λ i. P i x h in
+      let w = component_work q v (last a xs) a xs a in
+      let along : (t : Vector) → DerivAt (λ y z. dot t (A y z)) x h (dot t w) =
+          λ t. DerivAt-same _ x h _ _ (sym (dot_work t q v (last a xs) a xs a))
+            (pullback t O P v x h d a xs) in
+      (coordinate A x h w (𝟙,𝟘,𝟘) (λ p. p.0) (λ p. basis_x p.0 p.1 p.2) (along (𝟙,𝟘,𝟘)),
+       coordinate A x h w (𝟘,𝟙,𝟘) (λ p. p.1) (λ p. basis_y p.0 p.1 p.2) (along (𝟘,𝟙,𝟘)),
+       coordinate A x h w (𝟘,𝟘,𝟙) (λ p. p.2) (λ p. basis_z p.0 p.1 p.2) (along (𝟘,𝟘,𝟙)))

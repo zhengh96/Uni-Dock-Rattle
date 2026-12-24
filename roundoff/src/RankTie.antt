@@ -1,0 +1,435 @@
+-- Explain each occurrence against the full earlier representative prefix.
+from Prim.Native.Nat use ℕ, max, suc, zero, ◌<◌, ◌-◌
+from DockRoundoff.Distance use Coordinate
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RetentionSelection use Bits, Edge, Hit, Keys
+use DockRoundoff.RetentionSelection as R
+use DockRoundoff.ScoreOrder as O
+use DockRoundoff.ShortlistTail as S
+from Physics use unit, zero as origin
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, grid_of, val
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use ltb
+from reals.Rational.Rat use computes, nat, leb, ℚ
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev snoc : Keys → ℕ → Keys
+snoc [] x = [ x ]
+snoc (j ∷ js) x = j ∷ snoc js x
+
+abbrev absent : ℕ → Keys → Type 0
+absent x [] = Unit
+absent x (j ∷ js) = (¬ (x ≡ j)) × absent x js
+
+abbrev pub Distinct : Keys → Type 0
+Distinct [] = Unit
+Distinct (x ∷ xs) = absent x xs × Distinct xs
+
+abbrev pub Clear : Edge → ℕ → Keys → Type 0
+Clear d x [] = Unit
+Clear d x (i ∷ ys) = (¬ d i x) × Clear d x ys
+
+-- No preceding conflict may be skipped. The search order is oldest first.
+abbrev pub First : Edge → ℕ → ℕ → Keys → Type 0
+First d x j [] = ⊥
+First d x j (i ∷ ys) = ((j ≡ i) × d i x) ⊎ ((¬ d i x) × First d x j ys)
+
+abbrev pub Leads : S.Score → ℕ → ℕ → Type 0
+Leads v i j = O.Dominates v i j × (O.key v i ≡ O.key v j → i < j)
+
+abbrev pub Block : Edge → S.Score → ℕ → Keys → Type 0
+Block d v x ys = (i : ℕ) × First d x i ys × Leads v i x
+
+-- One explanation per sorted input. The two masks report full admission
+-- and survival at truncation, before applying any energy window.
+abbrev pub Trace : Edge → S.Score → Keys → ℕ → Keys → Bits → Bits → Type 0
+Trace d v ys n [] [] [] = Unit
+Trace d v ys n (x ∷ xs) (false ∷ bs) (false ∷ cs) =
+    Block d v x ys × Trace d v ys n xs bs cs
+Trace d v ys zero (x ∷ xs) (true ∷ bs) (false ∷ cs) =
+    Clear d x ys × Trace d v (snoc ys x) zero xs bs cs
+Trace d v ys (suc n) (x ∷ xs) (true ∷ bs) (true ∷ cs) =
+    Clear d x ys × Trace d v (snoc ys x) n xs bs cs
+Trace d v ys n xs bs cs = ⊥
+
+-- After extending the history the old first hit still wins, even if the
+-- newly added pose is closer to this candidate.
+older : (d : Edge) (x i j : ℕ) (ys : Keys) →
+    First d x i ys → First d x i (snoc ys j)
+older d x i j [] bad = absurd bad
+older d x i j (y ∷ ys) (inl hit) = inl hit
+older d x i j (y ∷ ys) (inr miss) = inr (miss.0, older d x i j ys miss.1)
+
+latest : (d : Edge) (x i : ℕ) (ys : Keys) →
+    Clear d x ys → d i x → First d x i (snoc ys i)
+latest d x i [] p h = inl (refl, h)
+latest d x i (y ∷ ys) p h = inr (p.0, latest d x i ys p.1 h)
+
+far : (d : Edge) (x i : ℕ) (ys : Keys) →
+    Clear d x ys → (¬ d i x) → Clear d x (snoc ys i)
+far d x i [] p h = (h, tt)
+far d x i (y ∷ ys) p h = (p.0, far d x i ys p.1 h)
+
+abbrev Fact : Edge → S.Score → Hit → Keys → ℕ → Type 0
+Fact d v f ys x = (f x → Block d v x ys) × ((¬ f x) → Clear d x ys)
+
+abbrev History : Edge → S.Score → Hit → Keys → Keys → Type 0
+History d v f ys [] = Unit
+History d v f ys (x ∷ xs) = Fact d v f ys x × History d v f ys xs
+
+abbrev more : Edge → Hit → ℕ → Hit
+more d f i x = f x ⊎ d i x
+
+next : (d : Edge) (v : S.Score) (f : Hit) (ys : Keys) (i x : ℕ) →
+    Fact d v f ys x → Leads v i x → Dec (f x) → Fact d v (more d f i) (snoc ys i) x
+next d v f ys i x u h (yes a) =
+    let k = u.0 a in
+    ((λ _. (k.0, older d x k.0 i ys k.1, k.2)), λ bad. absurd (bad (inl a)))
+next d v f ys i x u h (no b) =
+    ((λ e. (i, latest d x i ys (u.1 b) (⊎_elim (λ a. absurd (b a)) (λ c. c) e), h)),
+     λ miss. far d x i ys (u.1 b) (λ a. miss (inr a)))
+
+grow : (d : Edge) (v : S.Score) (f : Hit) (ys : Keys) (i : ℕ) (xs : Keys) →
+    R.Test f → S.Valid v (i ∷ xs) → O.Sorted v (i ∷ xs) → Distinct (i ∷ xs) →
+    History d v f ys xs → History d v (more d f i) (snoc ys i) xs
+grow d v f ys i [] F V order U H = tt
+grow d v f ys i (x ∷ xs) F V order U H =
+    let tie : O.key v i ≡ O.key v x → i < x = λ eq.
+            omega only (order.0.0.1 (omega only eq), U.0.0) in
+    let prior = O.priority v i x V.0 V.1.0 order.0.0 in
+    (next d v f ys i x H.0 (prior, tie) (F x),
+     grow d v f ys i xs F (V.0, V.1.1) (order.0.1, order.1.1) (U.0.1, U.1.1) H.1)
+
+-- A quota of one already detects skipping an admissible head.
+abbrev omit : Keys → Bits
+omit [] = []
+omit (x ∷ xs) = false ∷ omit xs
+
+alone : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) →
+    R.Feasible d f zero xs (omit xs) × R.Avoid (d i) xs (omit xs)
+alone d f i [] = ((tt, tt, tt), tt)
+alone d f i (x ∷ xs) = alone d f i xs
+
+abbrev Optimal : Edge → Hit → Keys → Bits → Type 0
+Optimal d f xs bs = (n : ℕ) → R.Best d f n xs (R.cap n bs)
+
+blocked : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) (bs : Bits) →
+    Optimal d f (i ∷ xs) (false ∷ bs) → Dec (f i) → f i
+blocked d f i xs bs best (yes hit) = hit
+blocked d f i xs bs best (no clear) =
+    let a = alone d f i xs in
+    absurd ((best 1).1 (true ∷ omit xs) ((clear, a.0.0), (a.1, a.0.1), a.0.2))
+
+-- Re-express avoidance of a newly accepted representative.
+separate : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) (bs : Bits) →
+    R.Avoid (more d f i) xs bs → R.Avoid f xs bs × R.Avoid (d i) xs bs
+separate d f i [] [] _ = (tt, tt)
+separate d f i [] (b ∷ bs) bad = absurd bad
+separate d f i (x ∷ xs) [] bad = absurd bad
+separate d f i (x ∷ xs) (false ∷ bs) h = separate d f i xs bs h
+separate d f i (x ∷ xs) (true ∷ bs) h =
+    let u = separate d f i xs bs h.1 in
+    (((λ p. h.0 (inl p)), u.0), ((λ p. h.0 (inr p)), u.1))
+
+merge : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) (bs : Bits) →
+    R.Avoid f xs bs → R.Avoid (d i) xs bs → R.Avoid (more d f i) xs bs
+merge d f i [] [] a b = tt
+merge d f i [] (k ∷ bs) a b = absurd a
+merge d f i (x ∷ xs) [] a b = absurd a
+merge d f i (x ∷ xs) (false ∷ bs) a b = merge d f i xs bs a b
+merge d f i (x ∷ xs) (true ∷ bs) a b = (⊎_elim a.0 b.0, merge d f i xs bs a.1 b.1)
+
+skip : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) (bs : Bits) →
+    Optimal d f (i ∷ xs) (false ∷ bs) → Optimal d f xs bs
+skip d f i xs bs best n = ((best n).0, λ os h. (best n).1 (false ∷ os) h)
+
+admit : (d : Edge) (f : Hit) (i : ℕ) (xs : Keys) (bs : Bits) →
+    Optimal d f (i ∷ xs) (true ∷ bs) → Optimal d (more d f i) xs bs
+admit d f i xs bs best n =
+    let h = best (suc n) in
+    ((merge d f i xs (R.cap n bs) h.0.0.1 h.0.1.0, h.0.1.1, h.0.2),
+     λ os q. let u = separate d f i xs os q.0 in
+        h.1 (true ∷ os) ((h.0.0.0, u.0), (u.1, q.1), q.2))
+
+union : (a b : Type 0) → Dec a → Dec b → Dec (a ⊎ b)
+union a b (yes h) k = yes (inl h)
+union a b (no h) (yes k) = yes (inr k)
+union a b (no h) (no k) = no (⊎_elim h k)
+
+-- It suffices to have one mask whose capped versions win at every quota.
+-- The history of representatives is derived from this mask.
+explain_from : (d : Edge) (T : R.Total d) (v : S.Score) (f : Hit) (F : R.Test f)
+    (ys xs : Keys) (bs : Bits) → S.Valid v xs → O.Sorted v xs → Distinct xs →
+    History d v f ys xs → Optimal d f xs bs →
+    (n : ℕ) → Trace d v ys n xs bs (R.cap n bs)
+explain_from d T v f F ys [] [] V order U prior best n = tt
+explain_from d T v f F ys [] (true ∷ bs) V order U prior best n =
+    absurd ((best 1).0.1)
+explain_from d T v f F ys [] (false ∷ bs) V order U prior best n =
+    absurd ((best 1).0.1)
+explain_from d T v f F ys (x ∷ xs) [] V order U prior best n =
+    absurd ((best 1).0.1)
+explain_from d T v f F ys (x ∷ xs) (false ∷ bs) V order U prior best n =
+    (prior.0.0 (blocked d f x xs bs best (F x)),
+     explain_from d T v f F ys xs bs V.1 order.1 U.1 prior.1 (skip d f x xs bs best) n)
+explain_from d T v f F ys (x ∷ xs) (true ∷ bs) V order U prior best n =
+    let ready = prior.0.1 (best 1).0.0.0 in
+    let h = grow d v f ys x xs F V order U prior.1 in
+    let test : R.Test (more d f x) = λ j. union _ _ (F j) (T x j) in
+    let next_step = explain_from d T v (more d f x) test (snoc ys x) xs bs V.1 order.1 U.1 h
+            (admit d f x xs bs best) in
+    seat n ready next_step
+  where
+    seat : (m : ℕ) → Clear d x ys →
+        ((k : ℕ) → Trace d v (snoc ys x) k xs bs (R.cap k bs)) →
+        Trace d v ys m (x ∷ xs) (true ∷ bs) (R.cap m (true ∷ bs))
+    seat zero ready rest = (ready, rest zero)
+    seat (suc k) ready rest = (ready, rest k)
+
+initial : (d : Edge) (v : S.Score) (xs : Keys) → History d v R.empty [] xs
+initial d v [] = tt
+initial d v (x ∷ xs) = (((λ h. absurd h), λ _. tt), initial d v xs)
+
+pub explain : (d : Edge) (T : R.Total d) (v : S.Score) (xs : Keys) →
+    S.Valid v xs → O.Sorted v xs → Distinct xs → (n : ℕ) →
+    let full = R.sweep d T R.empty S.start xs in
+    Trace d v [] n xs full (R.cap n full)
+explain d T v xs V order U =
+    explain_from d T v R.empty S.start [] xs _ V order U (initial d v xs)
+      (R.best d T R.empty S.start xs)
+
+pub ranked : (r count : Float) (f : R.Pairing) (v : S.Score) (xs : Keys)
+    (bound : Bounded r (nat 8)) (fit : (i j : ℕ) → R.Fit count (f i j)) →
+    let order = O.sort v xs in
+    let d = R.edges r f in
+    let test : R.Total d = λ i j. R.judge r count (f i j) bound (fit i j) in
+    let full = R.sweep d test R.empty S.start order in
+    S.Valid v order → Distinct order → (n : ℕ) →
+    Trace d v [] n order full (R.cap n full) ×
+    (R.emit order (R.cap n full) ≡ R.take n (R.emit order full))
+ranked r count f v xs bound fit V U n =
+    let order = O.sort v xs in
+    let d = R.edges r f in
+    let test : R.Total d = λ i j. R.judge r count (f i j) bound (fit i j) in
+    let full = R.sweep d test R.empty S.start order in
+    (explain d test v order V (O.ranked v xs).1 U n, R.prefix order full n)
+
+-- Only the no-refinement, no-inner branch truncates these same representatives.
+abbrev pub within : S.Score → ℚ → Keys → Keys
+within v t [] = []
+within v t (x ∷ xs) =
+    let rest = within v t xs in
+    cond (leb (val (v x)) t) (x ∷ rest) rest
+
+filter : (v : S.Score) (t : ℚ) (p w i n : ℕ) (xs : Keys) → n ≡ max p w - i →
+    S.expected (λ _. true) v t p w i xs ≡ within v t (R.take n xs)
+filter v t p w i zero [] h = refl
+filter v t p w i (suc n) [] h = refl
+filter v t p w i zero (x ∷ xs) h =
+    let full : (ltb i p || ltb i w) ≡ false = grind_qf h in
+    rw full (filter v t p w (suc i) zero xs (omega only h))
+filter v t p w i (suc n) (x ∷ xs) h =
+    let free : (ltb i p || ltb i w) ≡ true = grind_qf h in
+    let tail = filter v t p w (suc i) n xs (omega only h) in
+    rw free (ap (λ ys. cond (leb (val (v x)) t) (x ∷ ys) ys) tail)
+
+none_hidden : (b : Bool) → S.eligible b (λ _. true) ≡ (λ _. true)
+none_hidden true = refl
+none_hidden false = refl
+
+anchor : (a i : ℕ) (xs : Keys) → S.First (λ _. true) a (i ∷ xs) → a ≡ i
+anchor a i xs (inl front) = front.1
+anchor a i xs (inr miss) = absurd (false≢true (sym miss.0))
+
+emitted : (v : S.Score) (xs : Keys) (bs : Bits) → S.Valid v xs → S.Valid v (R.emit xs bs)
+emitted v [] bs V = tt
+emitted v (x ∷ xs) [] V = tt
+emitted v (x ∷ xs) (false ∷ bs) V = emitted v xs bs V.1
+emitted v (x ∷ xs) (true ∷ bs) V = (V.0, emitted v xs bs V.1)
+
+post : (v : S.Score) (width : Float) (p w i : ℕ) (xs : Keys) →
+    S.Valid v (i ∷ xs) → S.Range width →
+    S.run false (λ _. true) v width p w (i ∷ xs) ≡
+        some (within v (S.limit (v i) width) (R.take (max p w) (i ∷ xs)))
+post v width p w i xs V W =
+    let q = S.selection false (λ _. true) v width p w i xs W V in
+    let all = none_hidden q.0 in
+    let eq = anchor q.1 i xs (rw all at q.3) in
+    (rw (all, eq) at q.4) ∙ ap some (filter v (S.limit (v i) width) p w 0 (max p w) (i ∷ xs) omega)
+
+pub shortlist : (r count : Float) (f : R.Pairing) (v : S.Score) (i : ℕ) (xs : Keys)
+    (bound : Bounded r (nat 8)) (fit : (a b : ℕ) → R.Fit count (f a b))
+    (width : Float) (pool write : ℕ) →
+    let order = i ∷ xs in
+    let d = R.edges r f in
+    let test : R.Total d = λ a b. R.judge r count (f a b) bound (fit a b) in
+    let full = R.sweep d test R.empty S.start order in
+    let n = max pool write in
+    S.Valid v order → O.Sorted v order → Distinct order → S.Range width →
+    Trace d v [] n order full (R.cap n full) ×
+    (S.run false (λ _. true) v width pool write (R.emit order full) ≡
+        some (within v (S.limit (v i) width) (R.emit order (R.cap n full))))
+shortlist r count f v i xs bound fit width pool write V h U W =
+    let order = i ∷ xs in
+    let d = R.edges r f in
+    let test : R.Total d = λ a b. R.judge r count (f a b) bound (fit a b) in
+    let full = R.sweep d test R.empty S.start order in
+    let n = max pool write in
+    let valid = emitted v order full V in
+    let cut = R.prefix order full n in
+    (explain d test v order V h U n,
+     post v width pool write i _ valid W ∙ ap (λ ys. some (within v (S.limit (v i) width) ys)) (sym cut))
+
+pub unique : (d : Edge) (x i j : ℕ) (ys : Keys) →
+    First d x i ys → First d x j ys → i ≡ j
+unique d x i j [] p q = absurd p
+unique d x i j (y ∷ ys) (inl p) (inl q) = p.0 ∙ sym q.0
+unique d x i j (y ∷ ys) (inl p) (inr q) = absurd (q.0 p.1)
+unique d x i j (y ∷ ys) (inr p) (inl q) = absurd (p.0 q.1)
+unique d x i j (y ∷ ys) (inr p) (inr q) = unique d x i j ys p.1 q.1
+
+excludes : (d : Edge) (x i : ℕ) (ys : Keys) → Clear d x ys → ¬ First d x i ys
+excludes d x i [] c bad = bad
+excludes d x i (j ∷ ys) c (inl p) = c.0 p.1
+excludes d x i (j ∷ ys) c (inr p) = excludes d x i ys c.1 p.1
+
+-- A valid explanation determines the full mask even with zero capacity.
+pub determined : (d : Edge) (v : S.Score) (ys : Keys) (n : ℕ) (xs : Keys) (a b : Bits) →
+    Trace d v ys n xs a (R.cap n a) → Trace d v ys n xs b (R.cap n b) → a ≡ b
+determined d v ys n [] [] [] p q = refl
+determined d v ys n [] (u ∷ us) b p q = absurd p
+determined d v ys n [] [] (u ∷ us) p q = absurd q
+determined d v ys n (i ∷ xs) [] b p q = absurd p
+determined d v ys n (i ∷ xs) (u ∷ us) [] p q = absurd q
+determined d v ys n (i ∷ xs) (false ∷ aa) (false ∷ bs) p q =
+    ap (λ zs. false ∷ zs) (determined d v ys n xs aa bs p.1 q.1)
+determined d v ys zero (i ∷ xs) (true ∷ aa) (true ∷ bs) p q =
+    ap (λ zs. true ∷ zs) (determined d v (snoc ys i) zero xs aa bs p.1 q.1)
+determined d v ys (suc n) (i ∷ xs) (true ∷ aa) (true ∷ bs) p q =
+    ap (λ zs. true ∷ zs) (determined d v (snoc ys i) n xs aa bs p.1 q.1)
+determined d v ys zero (i ∷ xs) (true ∷ aa) (false ∷ bs) p q =
+    absurd (excludes d i q.0.0 ys p.0 q.0.1)
+determined d v ys (suc n) (i ∷ xs) (true ∷ aa) (false ∷ bs) p q =
+    absurd (excludes d i q.0.0 ys p.0 q.0.1)
+determined d v ys zero (i ∷ xs) (false ∷ aa) (true ∷ bs) p q =
+    absurd (excludes d i p.0.0 ys q.0 p.0.1)
+determined d v ys (suc n) (i ∷ xs) (false ∷ aa) (true ∷ bs) p q =
+    absurd (excludes d i p.0.0 ys q.0 p.0.1)
+
+-- Equal +0 scores on six distinct chain IDs, at a one-angstrom radius.
+abbrev point : ℕ → Float
+point zero = origin
+point (suc zero) = fin false 3 (negsuc 1)
+point (suc (suc zero)) = unit
+point (suc (suc (suc zero))) = fin false 1 (negsuc 0)
+point (suc (suc (suc (suc zero)))) = fin false 1 (pos 1)
+point (suc (suc (suc (suc (suc _))))) = fin false 9 (negsuc 1)
+
+abbrev pairs : R.Pairing
+pairs i j = [ (point i, origin, origin, point j, origin, origin) ]
+
+coordinate : (i : ℕ) → Coordinate (point i)
+unfolding tests val computes
+coordinate zero = ((tt, tt), tt)
+coordinate (suc zero) = ((tt, tt), tt)
+coordinate (suc (suc zero)) = ((tt, tt), tt)
+coordinate (suc (suc (suc zero))) = ((tt, tt), tt)
+coordinate (suc (suc (suc (suc zero)))) = ((tt, tt), tt)
+coordinate (suc (suc (suc (suc (suc _))))) = ((tt, tt), tt)
+
+pub fits : (i j : ℕ) → R.Fit unit (pairs i j)
+unfolding tests val computes
+fits i j = ((coordinate i, coordinate 0, coordinate 0, coordinate j, coordinate 0, coordinate 0, tt),
+    ((tt, tt), tt), ≤_antisymm _ _ tt tt, tt, omega)
+
+abbrev near : Edge
+near = R.edges unit pairs
+
+abbrev tied : S.Score
+tied i = origin
+
+abbrev ids : Keys
+ids = [ 0, 1, 2, 3, 4, 5 ]
+
+abbrev answers : Bits
+answers = [ true, false, true, false, true, false ]
+
+pub overlap : First near 3 0 [ 0, 2 ] × near 2 3 × (¬ First near 3 2 [ 0, 2 ])
+unfolding val computes
+overlap =
+    let hit : First near 3 0 [ 0, 2 ] = inl (refl, ((λ h. h), λ h. h)) in
+    (hit, ((λ h. h), λ h. h), λ bad. omega only (unique near 3 0 2 [ 0, 2 ] hit bad))
+
+leaders : (i j : ℕ) → i < j → Leads tied i j
+unfolding tests
+leaders i j h =
+    (O.priority tied i j (tt, tt) (tt, tt) (omega, λ _. omega only h), λ _. h)
+
+pub example : Trace near tied [] 2 ids answers (R.cap 2 answers)
+unfolding val computes
+example =
+    let c02 : ¬ near 0 2 = λ e. e.1 tt in
+    let c04 : ¬ near 0 4 = λ e. e.1 tt in
+    let c24 : ¬ near 2 4 = λ e. e.1 tt in
+    let c05 : ¬ near 0 5 = λ e. e.1 tt in
+    let c25 : ¬ near 2 5 = λ e. e.1 tt in
+    let b01 : Block near tied 1 [ 0 ] = (0, inl (refl, ((λ h. h), λ h. h)), leaders 0 1 omega) in
+    let b03 : Block near tied 3 [ 0, 2 ] = (0, overlap.0, leaders 0 3 omega) in
+    let b45 : Block near tied 5 [ 0, 2, 4 ] =
+        (4, inr (c05, inr (c25, inl (refl, ((λ h. h), λ h. h)))), leaders 4 5 omega) in
+    (tt, (b01, ((c02, tt), (b03, ((c04, (c24, tt)), (b45, tt))))))
+
+abbrev input : Keys
+input = [ 5, 1, 3, 0, 4, 2 ]
+
+populated : Distinct ids
+populated =
+    let a : absent 0 [ 1, 2, 3, 4, 5 ] =
+        ((λ h. omega only h), ((λ h. omega only h), ((λ h. omega only h),
+          ((λ h. omega only h), ((λ h. omega only h), tt))))) in
+    let b : absent 1 [ 2, 3, 4, 5 ] =
+        ((λ h. omega only h), ((λ h. omega only h), ((λ h. omega only h), ((λ h. omega only h), tt)))) in
+    let c : absent 2 [ 3, 4, 5 ] =
+        ((λ h. omega only h), ((λ h. omega only h), ((λ h. omega only h), tt))) in
+    let d : absent 3 [ 4, 5 ] = ((λ h. omega only h), ((λ h. omega only h), tt)) in
+    let e : absent 4 [ 5 ] = ((λ h. omega only h), tt) in
+    (a, (b, (c, (d, (e, (tt, tt))))))
+
+pub witness :
+    let test : R.Total near = λ i j. R.judge unit unit (pairs i j) R.radius (fits i j) in
+    let full = R.sweep near test R.empty S.start (O.sort tied input) in
+    (O.sort tied input ≡ ids) × (full ≡ answers) ×
+    (R.emit ids full ≡ [ 0, 2, 4 ]) × (R.emit ids (R.cap 2 full) ≡ [ 0, 2 ]) ×
+    (S.run false (λ _. true) tied origin 1 2 (R.emit ids full) ≡ some [ 0, 2 ])
+unfolding tests val computes fl grid_of
+witness =
+    let test : R.Total near = λ i j. R.judge unit unit (pairs i j) R.radius (fits i j) in
+    let full = R.sweep near test R.empty S.start ids in
+    let V : S.Valid tied ids =
+        ((tt, tt), ((tt, tt), ((tt, tt), ((tt, tt), ((tt, tt), ((tt, tt), tt)))))) in
+    let p = shortlist unit unit pairs tied 0 [ 1, 2, 3, 4, 5 ] R.radius fits origin 1 2 V
+            (O.ranked tied input).1 populated ((tt, tt), tt) in
+    let eq = determined near tied [] 2 ids full answers p.0 example in
+    (refl, eq, ap (R.emit ids) eq, ap (λ bs. R.emit ids (R.cap 2 bs)) eq,
+     p.1 ∙ ap (λ bs. some (within tied (S.limit origin origin) (R.emit ids (R.cap 2 bs)))) eq)
+
+-- The higher chain ID wins at equal numerical zero if its sign is negative.
+abbrev signed : S.Score
+signed zero = origin
+signed (suc _) = fin true 0 (pos 0)
+
+pub polarity : (O.sort signed [ 0, 1 ] ≡ [ 1, 0 ]) ×
+    (val (signed 0) ≡ val (signed 1)) × Block near signed 0 [ 1 ]
+unfolding tests val computes
+polarity =
+    let h : O.Ahead signed 1 0 = (omega, λ e. omega only e) in
+    let lead : Leads signed 1 0 =
+        (O.priority signed 1 0 (tt, tt) (tt, tt) h, λ e. omega only e) in
+    (refl, refl, (1, inl (refl, ((λ h. h), λ h. h)), lead))

@@ -1,0 +1,78 @@
+-- Select one component of a chosen explicit contact for the update.
+use DockAnalysis.ExplicitDifferential as E
+from DockAnalysis.Geometry use Vector
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RadialProjection as R
+use DockRoundoff.RayCertificate as C
+use DockRoundoff.RayDerivative
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+pub data Role : Type 0 where
+  donor hydrogen acceptor : Role
+
+abbrev pub radial : Role → Bool
+radial donor = true
+radial hydrogen = false
+radial acceptor = true
+
+pub radial_inputs : (i : G.Coordinate) (axes : R.Result) →
+    (G.input i (radial donor) axes ≡ G.component i axes) ×
+    (G.input i (radial hydrogen) axes ≡ zero) ×
+    (G.input i (radial acceptor) axes ≡ G.component i axes)
+radial_inputs i axes = (refl, refl, refl)
+
+abbrev pub word : Role → G.Coordinate → N.explicit_tangent_result → Float
+word donor i g = G.pick i g.2.0 g.2.1 g.2.2
+word hydrogen i g = G.pick i g.3.0 g.3.1 g.3.2
+word acceptor i g = G.pick i g.4.0 g.4.1 g.4.2
+
+abbrev component : G.Coordinate → Vector → ℝ
+component G.first v = v.0
+component G.second v = v.1
+component G.third v = v.2
+
+abbrev pub ideal : Role → G.Coordinate → E.Rows → ℝ
+ideal donor i ref = component i ref.0
+ideal hydrogen i ref = component i ref.1
+ideal acceptor i ref = component i ref.2
+
+abbrev pub budget : Role → ℝ
+budget donor = rat (bit 11) + rat (bit 26)
+budget hydrogen = rat (bit 10) + rat (bit 24)
+budget acceptor = rat (bit 11) + rat (bit 26)
+
+abbrev pub FiniteRows : N.explicit_tangent_result → Type 0
+FiniteRows g =
+    C.Finite g.2.0 g.3.0 g.4.0 ×
+    C.Finite g.2.1 g.3.1 g.4.1 ×
+    C.Finite g.2.2 g.3.2 g.4.2
+
+endpoint : (x : Float) → Bounded x (nat 8388608) → Bounded x (nat 16777216)
+endpoint x h =
+    (h.0, ≤_trans (Q.abs (val x)) (nat 8388608) (nat 16777216) h.1 (unfold computes in tt))
+
+pub select : (role : Role) (i : G.Coordinate) (g : N.explicit_tangent_result) (ref : E.Rows)
+    → RayDerivative.Bounds g ref → FiniteRows g →
+    Bounded (word role i g) (nat 16777216) × (abs (real (word role i g) - ideal role i ref) ≤ budget role)
+select donor G.first g ref b f = (endpoint g.2.0 f.0.0, b.0.0)
+select donor G.second g ref b f = (endpoint g.2.1 f.1.0, b.1.0)
+select donor G.third g ref b f = (endpoint g.2.2 f.2.0, b.2.0)
+select hydrogen G.first g ref b f = (f.0.1, b.0.1)
+select hydrogen G.second g ref b f = (f.1.1, b.1.1)
+select hydrogen G.third g ref b f = (f.2.1, b.2.1)
+select acceptor G.first g ref b f = (endpoint g.4.0 f.0.2, b.0.2)
+select acceptor G.second g ref b f = (endpoint g.4.1 f.1.2, b.1.2)
+select acceptor G.third g ref b f = (endpoint g.4.2 f.2.2, b.2.2)

@@ -1,0 +1,132 @@
+-- Model both divisions with a shared reciprocal atom. The denominator
+-- of the amplitude includes the actual binary64 rounding of c*c.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Bounded
+from Physics use elec_amplitude, elec_component, elec_energy, elec_radial
+from RattleFloats.Code use add, div, done, lit, mul, sub
+use RattleFloats.Ieee as F
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use mul-one, mul_nonneg, total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval, value-norm
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev unity : Expr
+unity = P.lit 1 1
+
+abbrev settings : Setting
+settings = record {
+    ranges = []; rules = [ (4, 5, P.norm unity) ]; rounds = 4; given = 12; small = bit 100;
+}
+
+-- w, q, e, s, clamped distance, reciprocal, three exact signals and
+-- their residuals. The decay signal is the switch above the clamp and
+-- zero below it.
+abbrev atoms : List Atom
+atoms = [ limit (nat 1), limit (nat 16), limit (nat 256), limit (nat 1024),
+          limit (nat 8), limit (nat 1), limit (nat 1), limit (nat 1), limit (nat 1),
+          limit (bit 42), limit (bit 42), limit (bit 42) ]
+
+abbrev inputs : List Expr
+inputs = [ var 0, var 1, var 2, var 3, var 4, var 6 ⊕ var 9, var 7 ⊕ var 10, var 8 ⊕ var 11 ]
+
+abbrev code : List Step
+code = (lit 0x4054c00000000000 λ coefficient. mul coefficient 0 λ t. mul t 1 λ numerator.
+        mul 4 4 λ square. div numerator square (var 5 ⊗ var 5) λ amplitude.
+        lit 0x4000000000000000 λ two. mul two 7 λ decay. div decay 4 (var 5) λ z.
+        mul amplitude 5 λ term. add 2 term λ _.
+        sub 6 z λ rate. mul amplitude rate λ radial. add 3 radial λ _. done) 8
+
+abbrev amplitude : Expr
+amplitude = P.lit 83 1 ⊗ var 0 ⊗ var 1 ⊗ (var 5 ⊗ var 5)
+
+abbrev decay : Expr
+decay = P.lit 2 1 ⊗ var 8 ⊗ var 5
+
+abbrev targets : List Claim
+targets = [
+    record { computed = var 12; wanted = amplitude; most = bit 36; powers = [] },
+    record { computed = var 15; wanted = decay; most = bit 40; powers = [] },
+    record { computed = var 16; wanted = amplitude ⊗ var 6; most = bit 31; powers = [] },
+    record { computed = var 17; wanted = var 2 ⊕ (amplitude ⊗ var 6); most = bit 31; powers = [] },
+    record { computed = var 20; wanted = var 3 ⊕ (amplitude ⊗ (var 7 ⊕ ⊖ decay)); most = bit 29; powers = [] }
+]
+
+electrostatic_checked : T (accepts settings atoms inputs code targets)
+unfolding tests
+electrostatic_checked = tt
+
+reciprocal : (c : ℚ) → 𝟙 ≤ c → (abs (inv c) ≤ nat 1) × (c * inv c ≡ 𝟙)
+reciprocal c h =
+    let positive : 𝟘 < c = lin h (reify atom) unfold follows in tt in
+    let eq = mul-inv_of_pos c positive in
+    let pos = total (inv c) 𝟘 (inv-pos c positive) in
+    let slack : 𝟘 ≤ c - 𝟙 = lin h (reify atom) unfold follows in tt in
+    let scaled = mul_nonneg (c - 𝟙) (inv c) slack pos in
+    let a = abs_of_nonneg ℚ_algebra (inv c) pos in
+    (lin (eq & scaled & a) (reify atom) unfold follows in tt, eq)
+
+recover : (x q : ℚ) → x ≡ q + (x - q)
+recover x q = ring (reify atom) unfold alike in tt
+
+abbrev pub Signal : Float → ℚ → Type 0
+Signal x q = (abs q ≤ nat 1) × Within x q (bit 42)
+
+abbrev pub Amplitude : Float → Float → ℚ → ℚ
+Amplitude w q c = (83 // 1) * val w * val q * (inv c * inv c)
+
+abbrev pub Decay : ℚ → ℚ → ℚ
+Decay u c = (2 // 1) * u * inv c
+
+abbrev pub computed_decay : Float → Float → Float
+computed_decay u c = F.div binary64 (F.mul binary64 (F.of_bits binary64 0x4000000000000000) u) c
+
+abbrev pub Estimates : Float → Float → Float → Float → ℚ → ℚ → ℚ → ℚ →
+    Float → Float → Float → Float → Float → Type 0
+Estimates w q e s C V G U a z p x y =
+    let A = Amplitude w q C in
+    let Z = Decay U C in
+    Within a A (bit 36) × Within z Z (bit 40) × Within p (A * V) (bit 31) ×
+    Within x (val e + A * V) (bit 31) × Within y (val s + A * (G - Z)) (bit 29)
+
+pub mixed : (w q e s c v g u : Float) (V G U : ℚ)
+    → Bounded w (nat 1) → Bounded q (nat 16) → Bounded e (nat 256) → Bounded s (nat 1024)
+    → Bounded c (nat 8) → 𝟙 ≤ val c → Signal v V → Signal g G → Signal u U
+    → let a = elec_amplitude w q c in
+      let z = computed_decay u c in
+      let term = elec_component a v in
+      Estimates w q e s (val c) V G U a z term (elec_energy e term) (elec_radial s a g z)
+unfolding tests eval
+mixed w q e s c v g u V G U W Q E S C low x y z =
+    let xs = [ w, q, e, s, c, v, g, u ] in
+    let ρ = [ val w, val q, val e, val s, val c, inv (val c), V, G, U,
+              val v - V, val g - G, val u - U ] in
+    let (small, eq) = reciprocal (val c) low in
+    let (good, holds) = accurate settings atoms inputs code targets electrostatic_checked [] ρ xs tt refl
+      (size (nat 1) (val w) tt W.1, (size (nat 16) (val q) tt Q.1,
+       (size (nat 256) (val e) tt E.1, (size (nat 1024) (val s) tt S.1,
+        (size (nat 8) (val c) tt C.1, (size (nat 1) (inv (val c)) tt small,
+         (size (nat 1) V tt x.0, (size (nat 1) G tt y.0, (size (nat 1) U tt z.0,
+          (size (bit 42) (val v - V) tt (rw (← mul-one (bit 42)) x.1.1),
+           (size (bit 42) (val g - G) tt (rw (← mul-one (bit 42)) y.1.1),
+            (size (bit 42) (val u - U) tt (rw (← mul-one (bit 42)) z.1.1), tt))))))))))))
+      (eq ∙ sym (value-norm ℚ_algebra ρ unity), tt)
+      ((W.0, refl), ((Q.0, refl), ((E.0, refl), ((S.0, refl), ((C.0, refl),
+       ((x.1.0, recover (val v) V), ((y.1.0, recover (val g) G),
+        ((z.1.0, recover (val u) U), tt)))))))) tt in
+    let rows = run code xs in
+    ((good_at rows 12 good, holds.0), (good_at rows 15 good, holds.1.0),
+     (good_at rows 16 good, holds.1.1.0), (good_at rows 17 good, holds.1.1.1.0),
+     (good_at rows 20 good, holds.1.1.1.1.0))

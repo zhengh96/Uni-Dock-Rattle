@@ -1,0 +1,249 @@
+-- A ligand row starts after its wall term. Each journal is indexed by
+-- the candidate batch generated from the same two source arrays.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianTraversal as T
+from DockRoundoff.Distance use Coordinate, exact2
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, leb, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, ℚ_algebra, ≤→leb
+from reals.Solver.Order use abs-square, mul_mono₂
+from std.Bool use Bool, false, false≢true, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Site : Type 0 where
+  pub x : Float
+  pub y : Float
+  pub z : Float
+  pub radius : Float
+  pub charge : Float
+  pub charged : Bool
+
+pub record Model : Type 0 where
+  pub ligand : ℕ → Site
+  pub receptor : ℕ → Site
+  pub gauss1 : Float
+  pub gauss2 : Float
+  pub repulsion : Float
+  pub hydrophobic : Float
+  pub hbond : Float
+  pub elec : Float
+  pub scale : Float
+  pub flags : I.Key → Bool × Bool × Bool
+  pub direction : I.Key → Float
+
+abbrev pub prepare : Model → I.Key → T.Prepared
+prepare m k =
+    let l = m.ligand k.0 in
+    let r = m.receptor k.1 in
+    let flags = m.flags k in
+    record { left_index = k.0; right_index = k.1;
+        lx = l.x; ly = l.y; lz = l.z; rx = r.x; ry = r.y; rz = r.z;
+        left_radius = l.radius; right_radius = r.radius;
+        a = m.gauss1; b = m.gauss2; w = m.repulsion; h = m.hydrophobic; k = m.hbond;
+        hydro = flags.0; aromatic = flags.1; bond = flags.2;
+        mode = T.inter (m.direction k) m.elec l.charge r.charge m.scale l.charged }
+
+-- The reference queries the original coordinates, independently of prepare.
+abbrev pub separation : Model → I.Key → ℚ
+separation m k =
+    let l = m.ligand k.0 in
+    let r = m.receptor k.1 in
+    exact2 l.x l.y l.z r.x r.y r.z
+
+abbrev pub narrow : Model → I.Key → Bool
+narrow m k = not (leb (nat 64) (separation m k))
+
+-- A dropped pair needs geometric evidence. Extra visits are allowed.
+pub data Choice : Type 0 where
+  visit : Choice
+  prune : ℚ → ℚ → ℚ → Choice
+
+abbrev pub Grid : Type 0
+Grid = I.Key → Choice
+
+abbrev Lower : ℚ → ℚ → Type 0
+Lower t u = (𝟘 ≤ t) × (t ≤ abs u)
+
+abbrev pub Safe : T.Prepared → Choice → Type 0
+Safe p visit = Unit
+Safe p (prune x y z) =
+    Lower x (val p.lx - val p.rx) × Lower y (val p.ly - val p.ry) ×
+    Lower z (val p.lz - val p.rz) × (nat 64 ≤ x * x + y * y + z * z) ×
+    Coordinate p.lx × Coordinate p.ly × Coordinate p.lz ×
+    Coordinate p.rx × Coordinate p.ry × Coordinate p.rz
+
+pub lower_square : (t u : ℚ) → Lower t u → t * t ≤ u * u
+lower_square t u h =
+    let bound = mul_mono₂ ℚ_algebra t (abs u) t (abs u) h.0 h.0 h.1 h.1 in
+    lin (bound & abs-square ℚ_algebra u) (reify atom) unfold follows in tt
+
+pub omitted : (p : T.Prepared) (x y z : ℚ) → Safe p (prune x y z) → T.active p ≡ false
+omitted p x y z h =
+    let dx = val p.lx - val p.rx in
+    let dy = val p.ly - val p.ry in
+    let dz = val p.lz - val p.rz in
+    let far : nat 64 ≤ dx * dx + dy * dy + dz * dz =
+        lin (h.3 & lower_square x dx h.0 & lower_square y dy h.1 & lower_square z dz h.2)
+            (reify atom) unfold follows in tt in
+    ap not (true_of_T _ (≤→leb (nat 64) (T.square p) far))
+
+abbrev pub SafeList : Model → Grid → List I.Key → Type 0
+SafeList m g [] = Unit
+SafeList m g (k ∷ ks) = Safe (prepare m k) (g k) × SafeList m g ks
+
+abbrev pub scan : Grid
+scan k = visit
+
+pub scan_safe : (m : Model) (ks : List I.Key) → SafeList m scan ks
+scan_safe m [] = tt
+scan_safe m (k ∷ ks) = (tt, scan_safe m ks)
+
+abbrev pub prepend : Choice → T.Prepared → List T.Prepared → List T.Prepared
+prepend visit p ps = p ∷ ps
+prepend (prune x y z) p ps = ps
+
+abbrev pub batch : Model → Grid → List I.Key → List T.Prepared
+batch m g [] = []
+batch m g (k ∷ ks) = prepend (g k) (prepare m k) (batch m g ks)
+
+abbrev pub keys : List T.Prepared → List I.Key
+keys [] = []
+keys (p ∷ ps) = (p.left_index, p.right_index) ∷ keys ps
+
+decision : (q : ℚ) (outside : Bool) → leb (nat 64) q ≡ outside
+    → ((not outside ≡ true) → q < nat 64) × (q < nat 64 → not outside ≡ true)
+decision q true h =
+    (λ bad. absurd (false≢true bad), λ near. absurd (near (leb→≤ _ _ (T_of_true _ h))))
+decision q false h =
+    (λ _ far. false≢true (sym h ∙ true_of_T _ (≤→leb _ _ far)), λ _. refl)
+
+miss : (q : ℚ) (outside : Bool) → leb (nat 64) q ≡ outside
+    → ¬ (q < nat 64) → not outside ≡ false
+miss q true h far = refl
+miss q false h far = absurd (far ((decision q false h).0 refl))
+
+-- Read the recorded outcome, not the reference bit, to identify the call.
+tagged : (p : T.Prepared) (ps : List T.Prepared) (s : Float)
+    (entry : T.Reading p) (tail : T.Journal ps) → T.Run s (p ∷ ps) (entry, tail)
+    → keys (T.visited (p ∷ ps) (entry, tail)) ≡
+        I.put (T.active p) (p.left_index, p.right_index) (keys (T.visited ps tail))
+tagged p ps s (d, inl idle, z) tail run =
+    let cut = T.strict_decision p d run.0 run.1 in
+    let flag = miss (T.square p) _ refl (λ near. run.2.0 (cut.1 near)) in
+    ap (λ b. I.put b (p.left_index, p.right_index) (keys (T.visited ps tail))) (sym flag)
+tagged p ps s (d, inr pair, z) tail run =
+    let cut = T.strict_decision p d run.0 run.1 in
+    let flag = (decision (T.square p) _ refl).1 (cut.0 run.2.0) in
+    ap (λ b. I.put b (p.left_index, p.right_index) (keys (T.visited ps tail))) (sym flag)
+
+abbrev Matches : List T.Prepared → List I.Key → Type 0
+Matches ps wanted =
+    (s : Float) (log : T.Journal ps) → T.Run s ps log → keys (T.visited ps log) ≡ wanted
+
+prefix : (m : Model) (k : I.Key) (c : Choice) (ps : List T.Prepared) (wanted : List I.Key)
+    → Safe (prepare m k) c → Matches ps wanted
+    → Matches (prepend c (prepare m k) ps) (I.put (narrow m k) k wanted)
+prefix m (i, j) visit ps wanted safe rest s log run =
+    tagged (prepare m (i, j)) ps s log.0 log.1 run ∙
+    ap (I.put (narrow m (i, j)) (i, j)) (rest log.0.2 log.1 run.3)
+prefix m k (prune x y z) ps wanted safe rest s log run =
+    rest s log run ∙ sym (ap (λ b. I.put b k wanted) (omitted (prepare m k) x y z safe))
+
+pub batch_correct : (m : Model) (g : Grid) (ks : List I.Key)
+    → SafeList m g ks → Matches (batch m g ks) (I.selected (narrow m) ks)
+batch_correct m g [] safe = λ s log run. refl
+batch_correct m g (k ∷ ks) safe =
+    prefix m k (g k) (batch m g ks) (I.selected (narrow m) ks) safe.0
+        (batch_correct m g ks safe.1)
+
+-- The initial energy of each row belongs to the caller. The wall and
+-- other non-pair updates are outside the pair enumeration statement.
+abbrev pub Logs : Model → Grid → List ℕ → List ℕ → Type 0
+Logs m g [] ys = Unit
+Logs m g (i ∷ xs) ys =
+    (Float × T.Journal (batch m g (I.row i ys))) × Logs m g xs ys
+
+abbrev pub Valid : (m : Model) (g : Grid) (xs ys : List ℕ) → Logs m g xs ys → Type 0
+Valid m g [] ys logs = Unit
+Valid m g (i ∷ xs) ys logs =
+    (SafeList m g (I.row i ys) × T.Run logs.0.0 (batch m g (I.row i ys)) logs.0.1) ×
+    Valid m g xs ys logs.1
+
+abbrev pub recorded : (m : Model) (g : Grid) (xs ys : List ℕ) → Logs m g xs ys → List I.Key
+recorded m g [] ys logs = []
+recorded m g (i ∷ xs) ys logs =
+    keys (T.visited (batch m g (I.row i ys)) logs.0.1) ++ recorded m g xs ys logs.1
+
+put_append : (b : Bool) (k : I.Key) (xs ys : List I.Key)
+    → I.put b k (xs ++ ys) ≡ I.put b k xs ++ ys
+put_append true k xs ys = refl
+put_append false k xs ys = refl
+
+selected_append : (f : I.Key → Bool) (xs ys : List I.Key)
+    → I.selected f (xs ++ ys) ≡ I.selected f xs ++ I.selected f ys
+selected_append f [] ys = refl
+selected_append f (k ∷ xs) ys =
+    ap (I.put (f k) k) (selected_append f xs ys) ∙
+    put_append (f k) k (I.selected f xs) (I.selected f ys)
+
+pub rows : (m : Model) (g : Grid) (xs ys : List ℕ) (logs : Logs m g xs ys)
+    → Valid m g xs ys logs
+    → recorded m g xs ys logs ≡ I.selected (narrow m) (I.product xs ys)
+rows m g [] ys logs ok = refl
+rows m g (i ∷ xs) ys logs ok =
+    let first = I.row i ys in
+    let here = batch_correct m g first ok.0.0 logs.0.0 logs.0.1 ok.0.1 in
+    let later = rows m g xs ys logs.1 ok.1 in
+    ap (λ ks. ks ++ recorded m g xs ys logs.1) here ∙
+    ap (λ ks. I.selected (narrow m) first ++ ks) later ∙
+    sym (selected_append (narrow m) first (I.product xs ys))
+
+abbrev pub Exactly : Model → List Bool → List Bool → List I.Key → Type 0
+Exactly m ls rs ids =
+    I.Distinct ids ×
+    ((i j : ℕ) → I.Has (i, j) ids →
+        I.Live 0 ls i × I.Live 0 rs j × (separation m (i, j) < nat 64)) ×
+    ((i j : ℕ) → I.Live 0 ls i → I.Live 0 rs j → separation m (i, j) < nat 64 →
+        I.Has (i, j) ids)
+
+abbrev pub reference : Model → List Bool → List Bool → List I.Key
+reference m ls rs = I.selected (narrow m) (I.product (I.indices 0 ls) (I.indices 0 rs))
+
+pub reference_coverage : (m : Model) (ls rs : List Bool) → Exactly m ls rs (reference m ls rs)
+reference_coverage m ls rs =
+    let xs = I.indices 0 ls in
+    let ys = I.indices 0 rs in
+    let all = I.product xs ys in
+    let unique = I.product_distinct xs ys (I.indices_distinct 0 ls) (I.indices_distinct 0 rs) in
+    (I.selected_distinct (narrow m) all unique,
+     λ i j h.
+        let contact = I.selected_sound (narrow m) (i, j) all h in
+        let both = I.product_sound i j xs ys contact.0 in
+        (I.index_sound 0 ls i both.0, I.index_sound 0 rs j both.1,
+         (decision (separation m (i, j)) _ refl).0 contact.1),
+     λ i j left right near.
+        I.selected_complete (narrow m) (i, j) all
+            (I.product_complete i j xs ys (I.index_complete 0 ls i left)
+                (I.index_complete 0 rs j right))
+            ((decision (separation m (i, j)) _ refl).1 near))
+
+pub coverage : (m : Model) (g : Grid) (ls rs : List Bool)
+    (logs : Logs m g (I.indices 0 ls) (I.indices 0 rs))
+    → Valid m g (I.indices 0 ls) (I.indices 0 rs) logs
+    → let ids = recorded m g (I.indices 0 ls) (I.indices 0 rs) logs in
+      (ids ≡ reference m ls rs) × Exactly m ls rs ids
+coverage m g ls rs logs ok =
+    let order = rows m g (I.indices 0 ls) (I.indices 0 rs) logs ok in
+    (order, subst (Exactly m ls rs) (sym order) (reference_coverage m ls rs))
+
+-- Removing disabled entries must not renumber either axis.
+pub source_positions :
+    I.product (I.indices 0 [ false, true, true ]) (I.indices 0 [ true, false, true ]) ≡
+        [ (1, 0), (1, 2), (2, 0), (2, 2) ]
+source_positions = refl

@@ -1,0 +1,106 @@
+-- Extract each external search result from the same dependent journal
+-- that drives the energy fold. No caller-supplied list of hits.
+from Prim.Native.Nat use suc
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteback as B
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Item : Type 0
+Item = I.Key × N.search_gradient_result
+
+abbrev capture : I.Key → (mode : T.Mode) → T.Outcome mode → List Item → List Item
+capture k (T.inter d f x y scale charged) (inl idle) tail = tail
+capture k (T.inter d f x y scale charged) (inr (surface, out)) tail = (k, out) ∷ tail
+capture k (T.intra factor) entry tail = tail
+
+abbrev pub items : (ps : List T.Prepared) → T.Journal ps → List Item
+items [] log = []
+items (p ∷ ps) log =
+    capture (p.left_index, p.right_index) p.mode log.0.1 (items ps log.1)
+
+abbrev pub ids : List Item → List I.Key
+ids [] = []
+ids (x ∷ xs) = x.0 ∷ ids xs
+
+abbrev pub outputs : List Item → List N.search_gradient_result
+outputs [] = []
+outputs (x ∷ xs) = x.1 ∷ outputs xs
+
+abbrev pub words : List Item → List Float
+words [] = []
+words (x ∷ xs) = x.1.0.2.0 ∷ words xs
+
+-- Relating both projections for every journal is stronger than doing so
+-- for successful runs. The strict geometric cutoff is established by R.
+abbrev pub Origin : List T.Prepared → Type 0
+Origin ps = (log : T.Journal ps) →
+    (ids (items ps log) ≡ R.keys (T.visited ps log)) ×
+    (words (items ps log) ≡ T.issued ps log)
+
+head : (m : R.Model) (k : I.Key) (c : R.Choice) (ps : List T.Prepared)
+    → Origin ps → Origin (R.prepend c (R.prepare m k) ps)
+head m k (R.prune x y z) ps rest log = rest log
+head m k R.visit ps rest ((delta, inl idle, z), tail) = rest tail
+head m (i, j) R.visit ps rest ((delta, inr (surface, out), z), tail) =
+    let next = rest tail in
+    (ap (λ ks. (i, j) ∷ ks) next.0, ap (λ es. out.0.2.0 ∷ es) next.1)
+
+pub batch_origin : (m : R.Model) (g : R.Grid) (ks : List I.Key) → Origin (R.batch m g ks)
+batch_origin m g [] = λ log. (refl, refl)
+batch_origin m g (k ∷ ks) =
+    head m k (g k) (R.batch m g ks) (batch_origin m g ks)
+
+-- Only the derivative and the native gradient-update receipts are new.
+-- A supplement cannot change the pair key, the search tuple or the cutoff.
+pub record Supplement : Type 0 where
+  pub derivative : B.Point
+  pub updated : B.Results
+  pub side : B.Side
+
+abbrev pub Extra : Type 0
+Extra = I.Key → Supplement
+
+abbrev pub make : Extra → Item → B.Hit
+make extra x =
+    let u = extra x.0 in
+    record { search = x.1; derivative = u.derivative; updated = u.updated; side = u.side }
+
+abbrev pub hits : Extra → List Item → List B.Hit
+hits extra [] = []
+hits extra (x ∷ xs) = make extra x ∷ hits extra xs
+
+abbrev pub searches : List B.Hit → List N.search_gradient_result
+searches [] = []
+searches (h ∷ hs) = h.search ∷ searches hs
+
+abbrev pub energies : List B.Hit → List Float
+energies [] = []
+energies (h ∷ hs) = h.search.0.2.0 ∷ energies hs
+
+pub preserved : (extra : Extra) (xs : List Item)
+    → (searches (hits extra xs) ≡ outputs xs) ×
+      (energies (hits extra xs) ≡ words xs) ×
+      (T.length (hits extra xs) ≡ T.length (ids xs))
+preserved extra [] = (refl, refl, refl)
+preserved extra (x ∷ xs) =
+    let rest = preserved extra xs in
+    (ap (λ os. x.1 ∷ os) rest.0, ap (λ es. x.1.0.2.0 ∷ es) rest.1, ap suc rest.2)
+
+pub joint_batch : (m : R.Model) (g : R.Grid) (ks : List I.Key)
+    (log : T.Journal (R.batch m g ks)) (extra : Extra)
+    → let ps = R.batch m g ks in
+      let xs = items ps log in
+      let hs = hits extra xs in
+      (ids xs ≡ R.keys (T.visited ps log)) ×
+      (searches hs ≡ outputs xs) × (energies hs ≡ T.issued ps log) ×
+      (T.length hs ≡ T.length (R.keys (T.visited ps log)))
+joint_batch m g ks log extra =
+    let origin = batch_origin m g ks log in
+    let kept = preserved extra (items (R.batch m g ks) log) in
+    (origin.0, kept.0, kept.1 ∙ origin.1, kept.2 ∙ ap T.length origin.0)

@@ -1,0 +1,91 @@
+-- Exact 1-D distances. A single tie in the sum of radii can erase the
+-- whole radial partial even though the separation error is only 2^-52 Å.
+from DockRoundoff.Distance use Coordinate, exact2
+use DockRoundoff.GradientNative as N
+use DockRoundoff.Hbond as H
+use DockRoundoff.HbondMargin as M
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Surface use Atomic
+from Physics use accumulate, distance2, hbond_lo, radius, unit, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_nonneg
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Analysis.Sqrt use sqrt, sqrt_unique
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat
+from reals.Rational.Rat use abs, computes, nat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use false
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+axis_gap : (r a b : Float) → 𝟘 ≤ val r →
+    val r * val r ≡ exact2 r zero zero zero zero zero →
+    M.gap (exact2 r zero zero zero zero zero) a b ≡ rat (val r - (val a + val b))
+axis_gap r a b pos₀ sq =
+    let q = exact2 r zero zero zero zero zero in
+    let root : sqrt (rat q) ≡ real r = sqrt_unique _ _ (rat_nonneg _ pos₀)
+        (sym (rat-mul (val r) (val r)) ∙ ap (rat {R = ℝ}) sq) in
+    rw (root, rat-sub (val r) (val a + val b)) refl
+
+-- These premises also exercise the geometry-to-derivative domain. The
+-- incoming slope is zero and both multiplicative factors are exactly one.
+abbrev pub Jump : Float → Float → Float → Float → H.Result → Type 1
+Jump r a b d out =
+    let q = exact2 r zero zero zero zero zero in
+    let s = distance2 r zero zero zero zero zero in
+    let x = val r - (val a + val b) in
+    Coordinate r × Coordinate zero × (q < nat 64) × Atomic a × Atomic b ×
+    Bounded unit (nat 1) × Bounded zero (nat 128) × Bounded zero (nat 512) ×
+    N.displacement2 r zero zero zero zero zero (r, zero, zero, s) ×
+    N.contact_surface s a b (radius s, accumulate a b, d) ×
+    H.Contract d unit unit zero zero out ×
+    (M.gap q a b ≡ rat x) × (H.lower < x) × (x < 𝟘) ×
+    (abs (val d - x) ≡ bit 52) × (𝟙 < abs (val out.5 - H.gradient x))
+
+abbrev next_three_halves : Float
+next_three_halves = fin false 6755399441055745 (negsuc 51)
+
+abbrev upper_radius : Float
+upper_radius = fin false 2476979795053773 (negsuc 50)
+
+abbrev lower_radius : Float
+lower_radius = fin false 4953959590107545 (negsuc 51)
+
+pub lower_tie :
+    Jump next_three_halves upper_radius lower_radius hbond_lo (unit, zero, unit, unit, unit, zero)
+unfolding tests val computes
+lower_tie =
+    (((tt, tt), tt), ((tt, tt), tt), λ bad. bad,
+     ((tt, tt), tt, tt), ((tt, tt), tt, tt),
+     ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt),
+     (refl, refl, refl, refl), (refl, refl, refl), (refl, refl, refl, refl, refl, refl),
+     axis_gap next_three_halves upper_radius lower_radius tt (≤_antisymm _ _ tt tt),
+     λ bad. bad, λ bad. bad,
+     ≤_antisymm _ _ tt tt, λ bad. bad)
+
+abbrev three_halves : Float
+three_halves = fin false 3 (negsuc 0)
+
+pub upper_tie :
+    Jump (fin false 3 (pos 0)) three_halves next_three_halves zero (zero, zero, zero, zero, zero, zero)
+unfolding tests val computes
+upper_tie =
+    (((tt, tt), tt), ((tt, tt), tt), λ bad. bad,
+     ((tt, tt), tt, tt), ((tt, tt), tt, tt),
+     ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt),
+     (refl, refl, refl, refl), (refl, refl, refl), (refl, refl, refl, refl, refl, refl),
+     axis_gap (fin false 3 (pos 0)) three_halves next_three_halves tt (≤_antisymm _ _ tt tt),
+     λ bad. bad, λ bad. bad,
+     ≤_antisymm _ _ tt tt, λ bad. bad)
+
+-- Abstract endpoint witnesses at exactly the available error budget.
+-- These do not assert that surface_error is tight for coordinates.
+pub budget_ties :
+    (M.selected (H.lower + bit 37) ≡ M.ramp) × (M.selected H.lower ≡ M.full) ×
+    (M.selected (𝟘 - bit 37) ≡ M.ramp) × (M.selected 𝟘 ≡ M.off)
+unfolding computes
+budget_ties = (refl, refl, refl, refl)

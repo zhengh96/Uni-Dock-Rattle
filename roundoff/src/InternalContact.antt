@@ -1,0 +1,177 @@
+-- Recover a strict internal hit, energy and both endpoint writes from
+-- one native transition on a prepared ligand pair.
+use DockRoundoff.CappedPairTransfer as T
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianIndices as K
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianTraversal as R
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as D
+use DockRoundoff.GeometryOutputs as Geo
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+use DockRoundoff.GradientPipeline as P
+use DockRoundoff.InternalGradient as I
+use DockRoundoff.InternalWrites as W
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RadialProjection as A
+use DockRoundoff.SearchRadialGradient as S
+from Physics use choose, diff, same, unit, zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use abs_le, rat_mono
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌, ◌*◌, ◌-◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+abbrev pub Field : Type 0
+Field = G.Coordinate → Z.Field
+
+pub record Event : Type 0 where
+  pub ligand : L.Inputs
+  pub key : K.Key
+  pub delta : N.displacement2_result
+  pub surface : N.contact_surface_result
+  pub out : N.internal_step_result
+
+abbrev pub source : Event → R.Prepared
+source e = L.prepare e.ligand e.key
+
+abbrev pub Context : Event → Type 0
+Context e =
+    let p = source e in
+    R.Coordinates p × R.Displaced p e.delta × R.Hit p e.delta.3 × R.Inputs p ×
+    R.Surface p e.delta e.surface × Bounded e.ligand.intra (nat 1)
+
+abbrev pub target : G.Coordinate → R.Prepared → Float → N.displacement2_result →
+    N.contact_surface_result → F.Ref
+target axis p u d r =
+    let raw = real u * C.energy r.2 p.a p.b p.w p.h zero p.k unit p.hydro p.aromatic p.bond in
+    let rate = real u * C.radial r.2 p.a p.b p.w p.h zero p.k unit p.hydro p.aromatic p.bond in
+    (B.projected r.0 (T.partial raw rate) (G.pick axis d.0 d.1 d.2), rat (bit 28))
+
+abbrev pub Receipt : Event → Float → Field → Type 0
+Receipt e s g =
+    let p = source e in let i = e.key.0 in let j = e.key.1 in
+    N.internal_step e.surface.2 p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond e.ligand.intra
+        e.surface.0 p.lx p.ly p.lz p.rx p.ry p.rz s
+        (g G.first i) (g G.second i) (g G.third i)
+        (g G.first j) (g G.second j) (g G.third j) (eqb j i) e.out
+
+abbrev pub force : Event → G.Coordinate → Float
+force e axis = G.component axis e.out.0.3
+
+abbrev take : G.Coordinate → Float × Float × Float → Float
+take axis t = G.pick axis t.0 t.1 t.2
+
+abbrev pub actual : Event → Field → Field
+actual e g axis =
+    Z.store (Z.store (g axis) e.key.0 (take axis e.out.2)) e.key.1 (take axis e.out.3)
+
+abbrev Write : Event → Field → G.Coordinate → Type 0
+Write e g axis =
+    let i = e.key.0 in let j = e.key.1 in
+    E.Add (g axis i) (force e axis) (take axis e.out.2) ×
+    same (take axis e.out.3) (diff (choose (eqb j i) (take axis e.out.2) (g axis j)) (force e axis))
+
+axis_write : (e : Event) (g : Field) →
+    Write e g G.first → Write e g G.second → Write e g G.third →
+    (a : G.Coordinate) → Write e g a
+axis_write e g x y z G.first = x
+axis_write e g x y z G.second = y
+axis_write e g x y z G.third = z
+
+abbrev Projection : G.Coordinate → Float → ℝ → N.displacement2_result → A.Result → Type 0
+Projection a r slope d axes =
+    F.Tracks (G.component a axes) (B.projected r slope (G.pick a d.0 d.1 d.2), rat (bit 28))
+
+zero_axis : (r x u : Float) (slope : ℝ) → eq r zero ≡ true → x ≡ zero →
+    F.Tracks x (B.projected r slope u, rat (bit 28))
+zero_axis r x u slope hit at_zero =
+    let h = rat_mono Q.𝟘 (bit 28) (unfold computes in tt) in
+    let exact = abs_le (𝟘 - 𝟘) (rat (bit 28)) (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) in
+    rw (hit, at_zero) (unfold tests val computes in ((tt, tt), exact))
+
+components : (r g : Float) (slope : ℝ) (d : N.displacement2_result) (axes : A.Result) →
+    D.Radius r → S.Geometry r d.0 d.1 d.2 → A.Guarantees r g d.0 d.1 d.2 axes →
+    (bit 537 ≤ᵣ val r → I.Components r slope d.0 d.1 d.2 axes) →
+    Projection G.first r slope d axes × Projection G.second r slope d axes ×
+    Projection G.third r slope d axes
+components r g slope d axes radius (inl h) proj upstream =
+    let hit = true_of_T _ ((eq_iff r zero radius.0.0.0 (unfold tests in tt)).1 (unfold val in h)) in
+    let z = proj.1 h in
+    (zero_axis r axes.1 d.0 slope hit z.1, zero_axis r axes.2 d.1 slope hit z.2,
+     zero_axis r axes.3 d.2 slope hit z.3)
+components r g slope d axes radius (inr regular) proj upstream =
+    let active = B.apart r _ radius.0.0 regular.0 refl in
+    let terms = upstream regular.0 in
+    ((proj.0.1, rw active terms.0), (proj.0.2, rw active terms.1), (proj.0.3, rw active terms.2))
+
+abbrev Tracks : Event → G.Coordinate → Type 0
+Tracks e a = F.Tracks (force e a) (target a (source e) e.ligand.intra e.delta e.surface)
+
+axis_target : (e : Event) → Tracks e G.first → Tracks e G.second → Tracks e G.third →
+    (a : G.Coordinate) → Tracks e a
+axis_target e x y z G.first = x
+axis_target e x y z G.second = y
+axis_target e x y z G.third = z
+
+pub joint : (e : Event) (s : Float) (g : Field) (v : G.Coordinate → F.Field)
+    (bound : ℚ) (prior err : ℝ) (m n : G.Coordinate → ℚ) →
+    Context e → Receipt e s g → E.State s bound prior err → E.Room bound e.out.0.2.0 →
+    ((a : G.Coordinate) → F.Matches (g a) (v a)) →
+    ((a : G.Coordinate) → W.Fits (g a) e.key.0 e.key.1 (force e a) (m a) (n a)) →
+    R.Run s [ source e ] ((e.delta, inr (e.surface, e.out.0), e.out.1), tt) ×
+    E.State e.out.1 (E.advance bound e.out.0.2.0)
+        (prior + R.reference (source e) e.surface (R.intra e.ligand.intra))
+        (err + rat (bit 33) + rat (E.loss bound e.out.0.2.0)) ×
+    ((a : G.Coordinate) →
+        (actual e g a ≡ Z.internal (g a) e.key.0 e.key.1 (force e a)) ×
+        F.Matches (actual e g a) (W.expected (v a) e.key.0 e.key.1 (force e a)
+            (target a (source e) e.ligand.intra e.delta e.surface) (m a) (n a)))
+joint e s g v bound prior err m n ctx receipt previous room incoming fits =
+    let p = source e in let i = e.key.0 in let j = e.key.1 in
+    let d = e.delta in let u = e.surface in let out = e.out.0 in let scale = e.ligand.intra in
+    let parts = Bridge.internal_step_contract u.2 p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond scale
+        u.0 p.lx p.ly p.lz p.rx p.ry p.rz s
+        (g G.first i) (g G.second i) (g G.third i)
+        (g G.first j) (g G.second j) (g G.third j) (eqb j i) e.out receipt in
+    let writes = axis_write e g (parts.2, parts.5) (parts.3, parts.6) (parts.4, parts.7) in
+    let near = (R.strict_decision p d ctx.0 ctx.1).0 ctx.2 in
+    let ds = Bridge.displacement_contract p.lx p.ly p.lz p.rx p.ry p.rz d ctx.1 in
+    let rs = Bridge.surface_contract d.3 p.left_radius p.right_radius u ctx.4 in
+    let geo = Geo.geometry_outputs p.lx p.ly p.lz p.rx p.ry p.rz p.left_radius p.right_radius d u
+        ctx.0.0.0 ctx.0.1.0 ctx.0.2.0 ctx.0.3.0 ctx.0.4.0 ctx.0.5.0 near
+        ctx.3.0 ctx.3.1 (ds, rs) in
+    let result : N.internal_gradient u.2 p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond scale
+        u.0 d.0 d.1 d.2 out = rw (geo.0.0, geo.0.1, geo.0.2) parts.0 in
+    let local = P.internal_from_source p.lx p.ly p.lz p.rx p.ry p.rz p.left_radius p.right_radius d u
+        p.a p.b p.w p.h p.k p.hydro p.aromatic p.bond scale out
+        ctx.0.0.0 ctx.0.1.0 ctx.0.2.0 ctx.0.3.0 ctx.0.4.0 ctx.0.5.0 near
+        ctx.3.0 ctx.3.1 ctx.3.2 ctx.3.3 ctx.3.4 ctx.3.5 ctx.3.6 ctx.5 ctx.1 ctx.4 result in
+    let sum = E.preserve s out.2.0 e.out.1 bound prior err (R.reference p u p.mode) (rat (bit 33))
+        previous (local.4.0, local.4.3) room parts.1 in
+    let raw = real scale * C.energy u.2 p.a p.b p.w p.h zero p.k unit p.hydro p.aromatic p.bond in
+    let rate = real scale * C.radial u.2 p.a p.b p.w p.h zero p.k unit p.hydro p.aromatic p.bond in
+    let axes = components u.0 out.2.1 (T.partial raw rate) d out.3 geo.2.0 geo.2.1 local.5 local.6 in
+    let all = axis_target e axes.0 axes.1 axes.2 in
+    ((ctx.0, ctx.1, (ctx.2, ctx.3, ctx.4, (ctx.5, result), parts.1), tt), sum.1,
+     λ a. W.transfer (g a) (v a) i j (force e a) (take a e.out.2) (take a e.out.3)
+        (target a p scale d u) (m a) (n a) (incoming a) (all a) (fits a) (writes a).0 (writes a).1)

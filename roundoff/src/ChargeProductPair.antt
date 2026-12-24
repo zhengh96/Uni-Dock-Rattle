@@ -1,0 +1,162 @@
+-- Replace the rounded charge input of pair_interaction by the exact
+-- product of the supplied sites. No agreement of the two zero tests
+-- is required, even when multiplication underflows.
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, leb, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌//◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use leb→≤, mul_nonneg, total, ℚ_algebra, ≤→leb
+from reals.Solver.Order use abs-≤, abs_of_nonneg
+from std.Bool use Bool, false, false≢true, true
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub strength : Float → Float → ℝ
+strength r f =
+    let k : ℝ = rat (inv (E.clamped (val r))) in
+    rat (83 // 1) * real f * (k * k)
+
+abbrev pub energy_per_charge : Float → Float → ℝ
+energy_per_charge r f = strength r f * rat (E.value (val r))
+
+abbrev pub radial_per_charge : Float → Float → ℝ
+radial_per_charge r f =
+    let k : ℝ = rat (inv (E.clamped (val r))) in
+    let decay = rat (2 // 1) * rat (E.applied (val r)) * k in
+    strength r f * (rat (E.gradient (val r)) - decay)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → I.Result → Type 0
+Errors d a b w h t k direction hydro aromatic bond r f x y scale charged result =
+    let e = C.energy d a b w h t k direction hydro aromatic bond in
+    let s = C.radial d a b w h t k direction hydro aromatic bond in
+    let angular = C.directional d k bond in
+    let q = P.ideal x y scale charged in
+    (abs (real result.1.6 - (e + q * energy_per_charge r f))
+       ≤ rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41) + rat (bit 31) + rat (bit 41)) ×
+    (abs (real result.1.7 - (s + q * radial_per_charge r f))
+       ≤ rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41) + rat (bit 29) + rat (bit 40)) ×
+    (abs (real result.0.2.2 - angular) ≤ rat (bit 41))
+
+-- Clamp and switch bounds depend on the radius alone, even if the
+-- charge guard skipped all six floating-point intermediates.
+reciprocal : (x : ℚ) (on : Bool) → E.right x ≡ on → Q.abs (inv (E.clamped x)) ≤ᵣ nat 1
+reciprocal x true h =
+    let low = leb→≤ Q.𝟙 x (T_of_true _ h) in
+    let positive : Q.𝟘 <ᵣ x = S.lin low (reify S.atom) unfold S.follows in tt in
+    let eq = mul-inv_of_pos x positive in
+    let pos = total (inv x) Q.𝟘 (inv-pos x positive) in
+    let slack : Q.𝟘 ≤ᵣ x -ᵣ Q.𝟙 = S.lin low (reify S.atom) unfold S.follows in tt in
+    let scaled = mul_nonneg (x -ᵣ Q.𝟙) (inv x) slack pos in
+    let a = abs_of_nonneg ℚ_algebra (inv x) pos in
+    rw h (S.lin (eq & scaled & a) (reify S.atom) unfold S.follows in tt)
+reciprocal x false h = rw h (unfold computes in tt)
+
+no : (x y : ℚ) → leb x y ≡ false → y <ᵣ x
+no x y h bad = false≢true (sym h ∙ true_of_T _ (≤→leb x y bad))
+
+switch : (x : ℚ) (lo hi : Bool) → leb x (nat 6) ≡ lo → leb (nat 8) x ≡ hi
+    → (Q.abs (E.value x) ≤ᵣ nat 1) × (Q.abs (E.gradient x) ≤ᵣ nat 1)
+switch x true hi l h = rw l (unfold computes in (tt, tt))
+switch x false true l h = rw (l, h) (unfold computes in (tt, tt))
+switch x false false l h =
+    let region = total _ _ (no _ _ l) & total _ _ (no _ _ h) in
+    let bound = abs-≤ ℚ_algebra ((nat 8 -ᵣ x) *ᵣ (1 // 2)) (nat 1)
+        (S.lin region (reify S.atom) unfold S.follows in tt)
+        (S.lin region (reify S.atom) unfold S.follows in tt) in
+    rw (l, h) (bound, unfold computes in tt)
+
+applied : (x : ℚ) (on : Bool) → E.right x ≡ on
+    → Q.abs (E.value x) ≤ᵣ nat 1 → Q.abs (E.applied x) ≤ᵣ nat 1
+applied x true h V = rw h V
+applied x false h V = rw h (unfold computes in tt)
+
+unit : (x : ℚ) → Q.abs x ≤ᵣ nat 1 → abs (rat {R = ℝ} x) ≤ 𝟙
+unit x h = rw (← rat-abs ℝ_algebra x) (rat_mono _ _ h)
+
+pub sensitivities : (r f : Float) → Bounded f (nat 1)
+    → (abs (energy_per_charge r f) ≤ rat (nat 83)) × (abs (radial_per_charge r f) ≤ rat (nat 249))
+sensitivities r f F =
+    let u = val r in
+    let v : ℝ = rat (E.value u) in
+    let g : ℝ = rat (E.gradient u) in
+    let z : ℝ = rat (E.applied u) in
+    let k : ℝ = rat (inv (E.clamped u)) in
+    let (V, G) = switch u _ _ refl refl in
+    let Z = unit _ (applied u _ refl V) in
+    let K = unit _ (reciprocal u _ refl) in
+    let square = product k k 𝟙 𝟙 K K in
+    let fk = product (real f) (k * k) 𝟙 (𝟙 * 𝟙) (size f _ F) square in
+    let scaled = of_abs_le _ _ fk in
+    let base = abs_le (strength r f) (rat (nat 83))
+        (lin scaled (reify atom) unfold follows in tt) (lin scaled (reify atom) unfold follows in tt) in
+    let energy = product (strength r f) v (rat (nat 83)) 𝟙 base (unit _ V) in
+    let dec = product z k 𝟙 𝟙 Z K in
+    let parts = of_abs_le _ _ (unit _ G) & of_abs_le _ _ dec in
+    let diff = g - rat (2 // 1) * z * k in
+    let range = abs_le diff (rat (nat 3))
+        (lin parts (reify atom) unfold follows in tt) (lin parts (reify atom) unfold follows in tt) in
+    let radial = product (strength r f) diff (rat (nat 83)) (rat (nat 3)) base range in
+    (lin energy (reify atom) unfold follows in tt, lin radial (reify atom) unfold follows in tt)
+
+transfer : (output base q ideal gain initial : ℝ) (limit extra : ℚ)
+    → abs (output - (base + q * gain)) ≤ initial
+    → abs (q - ideal) ≤ rat (bit 48) → abs gain ≤ rat limit
+    → bit 48 *ᵣ limit ≤ᵣ extra
+    → abs (output - (base + ideal * gain)) ≤ initial + rat extra
+transfer output base q ideal gain initial limit extra h qerr bound budget =
+    let delta = product (q - ideal) gain (rat (bit 48)) (rat limit) qerr bound in
+    let more : rat {R = ℝ} (bit 48) * rat limit ≤ rat extra =
+        rw (← rat-mul (bit 48) limit) (rat_mono _ _ budget) in
+    let errors = of_abs_le _ _ h & of_abs_le _ _ delta & more in
+    abs_le _ _ (lin errors (reify atom) unfold follows in tt)
+               (lin errors (reify atom) unfold follows in tt)
+
+energy_identity : (r f q : Float) → I.potential r f q ≡ real q * energy_per_charge r f
+energy_identity r f q = ring (reify atom) unfold alike in tt
+
+radial_identity : (r f q : Float) → I.rate r f q ≡ real q * radial_per_charge r f
+radial_identity r f q = ring (reify atom) unfold alike in tt
+
+-- Use the actual second product slot as the input to the full pair
+-- contract. The error reference uses the unrounded scaled product.
+pub charged_pair_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (p : P.Result) (result : I.Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → P.Domain x y scale
+    → P.Contract x y scale charged p
+    → I.Contract d a b w h t k direction hydro aromatic bond r f p.1 result
+    → P.Guarantees x y scale charged p ×
+      I.Guarantees d a b w h t k direction hydro aromatic bond r f p.1 result ×
+      Errors d a b w h t k direction hydro aromatic bond r f x y scale charged result
+charged_pair_error d a b w h t k direction hydro aromatic bond r f x y scale charged p result
+                   domain R F charges pc c =
+    let first = P.charge_product_error x y scale charged p charges pc in
+    let pair = I.pair_interaction_error d a b w h t k direction hydro aromatic bond r f p.1 result
+        domain R F first.1 c in
+    let exact = P.ideal x y scale charged in
+    let (E₀, S₀) = sensitivities r f F in
+    let e = C.energy d a b w h t k direction hydro aromatic bond in
+    let s = C.radial d a b w h t k direction hydro aromatic bond in
+    let energy = transfer (real result.1.6) e (real p.1) exact (energy_per_charge r f)
+        (rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41) + rat (bit 31)) (nat 83) (bit 41)
+        (rw (← energy_identity r f p.1) pair.4.0) first.5 E₀ (unfold computes in tt) in
+    let radial = transfer (real result.1.7) s (real p.1) exact (radial_per_charge r f)
+        (rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41) + rat (bit 29)) (nat 249) (bit 40)
+        (rw (← radial_identity r f p.1) pair.4.1) first.5 S₀ (unfold computes in tt) in
+    (first, pair, (energy, radial, pair.4.2))

@@ -1,0 +1,63 @@
+-- A 17 Å padded width gives nine cells. The first tick of cell nine
+-- is 18,000,009, just outside. No synthetic bucket contents are supplied.
+use DockRoundoff.CartesianGridFallback as K
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridRoute as D
+from Physics use zero
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use cond, false, true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+abbrev start : D.Reading
+start = D.ticks (0, 0, 0)
+
+abbrev end : D.Reading
+end = D.ticks (17000000, 17000000, 17000000)
+
+abbrev beyond : D.Reading
+beyond = D.ticks (18000009, 0, 0)
+
+abbrev source : D.Reading → (ℕ → D.Reading) → (ℕ → D.Reading) → D.Source
+source endpoint r l =
+    record { origin = (zero, zero, zero); end = endpoint; receptor = r; ligand = l }
+
+pub guard_edges :
+    (D.within_limits (128, 64, 64) 65536 ≡ true) ×
+    (D.within_limits (128, 64, 64) 65537 ≡ false) ×
+    (D.within_limits (129, 64, 64) 0 ≡ false)
+guard_edges = (refl, refl, refl)
+
+pub discarded :
+    let js = [ 0, 1 ] in
+    let good : ℕ → D.Reading = λ _. start in
+    let late : ℕ → D.Reading = λ j. cond (eqb j 0) start D.missing in
+    let far : ℕ → D.Reading = λ j. cond (eqb j 0) start beyond in
+    (K.result (source D.missing good good) js 0 ≡ (js, false)) ×
+    (K.result (source end late good) js 0 ≡ (js, false)) ×
+    (K.result (source end far good) js 0 ≡ (js, false)) ×
+    (D.built (source end late good) [ 0 ] ≡ true)
+discarded = (refl, refl, refl, refl)
+
+-- A failed query returns the full list. The following successful query
+-- still uses the table, and its valid empty bucket must remain empty.
+abbrev queries : D.Source
+queries = source end (λ _. start)
+    (λ i. cond (eqb i 0) D.missing (cond (eqb i 1) beyond end))
+
+pub query_fallback :
+    (K.result queries [ 7 ] 0 ≡ ([ 7 ], false)) ×
+    (K.result queries [ 7 ] 1 ≡ ([ 7 ], false)) ×
+    (K.result queries [] 2 ≡ ([], true))
+query_fallback = (refl, refl, refl)
+
+pub empty_bucket : K.result queries [ 7 ] 2 ≡ ([], true)
+empty_bucket =
+    ap (λ js. (js, true)) (O.lookup_order (D.shape queries) (D.layout queries [ 7 ]) 2 [ 7 ]
+        (D.query_inside queries [ 7 ] 2))
+
+pub original_ids :
+    M.heavy [ (0, true), (5, false), (5, true), (6, true) ] ≡ [ 2, 3 ]
+original_ids = refl

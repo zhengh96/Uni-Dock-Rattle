@@ -1,0 +1,153 @@
+-- Radial part of the Cartesian gradient at the supplied displacement
+-- and radius. The angular partial stays separate.
+use DockRoundoff.CappedPair as Cap
+use DockRoundoff.CappedPairTransfer as T
+from DockRoundoff.CappedRadialRange use radial_bound
+use DockRoundoff.ChargedCap as Search
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ChargeProductPair as Q
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+use DockRoundoff.RadialProjection as R
+from DockRoundoff.RadialProjectionBounds use positive
+from Physics use partial, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Rat
+from reals.Rational.Rat use computes, inv, nat, 𝟘, ◌*◌ as ◌*ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs_of_nonneg
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+-- search_pair returns its actual charge, uncapped pair and curl tuples.
+abbrev pub Result : Type 0
+Result = P.Result × I.Result × Cap.Result
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool →
+    Float → Float → Float → Result → R.Result → Type 0
+Contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes =
+    P.Contract x y scale charged search.0 ×
+    I.Contract d a b w h t k direction hydro aromatic bond r f search.0.1 search.1 ×
+    Cap.Curl search.1 search.2 × R.Contract r search.2.1 dx dy dz axes
+
+abbrev pub Geometry : Float → Float → Float → Float → Type 0
+Geometry r dx dy dz = (val r ≡ 𝟘) ⊎ R.Regular r dx dy dz
+
+-- At energy 10 the radial and angular partials are scaled by 1/4.
+-- The first displacement reaches the permitted envelope |dx| = 2r.
+pub handoff_example :
+    let e = fin false 5 (pos 1) in
+    let slope = fin false 1 (pos 3) in
+    let angular = fin true 1 (pos 2) in
+    let one = fin false 1 (pos 0) in
+    let r = fin false 1 (pos 1) in
+    let dx = fin false 1 (pos 2) in
+    let dy = fin true 1 (pos 1) in
+    (partial e slope ≡ r) × (partial e angular ≡ fin true 1 (pos 0)) ×
+    R.Regular r dx dy one ×
+    R.Contract r (partial e slope) dx dy one (one, dx, dy, one) ×
+    R.Contract (fin true 0 (pos 0)) (partial e slope) dx dy one (zero, zero, zero, zero)
+unfolding tests val computes
+handoff_example =
+    (refl, refl, (tt, ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt)),
+     (refl, refl, refl, refl), (refl, refl, refl, refl))
+
+-- Use the exact product of the supplied merged-site charges, including
+-- at inputs where the represented product rounds to zero.
+abbrev pub ideal : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → ℝ
+ideal d a b w h t k direction hydro aromatic bond r f x y scale charged =
+    let exact_charge = P.ideal x y scale charged in
+    let energy = C.energy d a b w h t k direction hydro aromatic bond + exact_charge * Q.energy_per_charge r f in
+    let slope = C.radial d a b w h t k direction hydro aromatic bond + exact_charge * Q.radial_per_charge r f in
+    T.partial energy slope
+
+abbrev pub Axis : Float → ℝ → Float → Float → Type 0
+Axis r target u y =
+    abs (real y - target * real u * rat (inv (val r))) ≤ rat (bit 20) + rat (bit 38)
+
+abbrev pub Components : Float → ℝ → Float → Float → Float → R.Result → Type 0
+Components r target dx dy dz axes =
+    Axis r target dx axes.1 × Axis r target dy axes.2 × Axis r target dz axes.3
+
+-- Bound the ratio as a whole. Separating displacement and inverse
+-- radius would lose the cancellation for the smallest permitted r.
+ratio : (r u : Float) → bit 537 ≤ᵣ val r → Bounded u (nat 2 *ᵣ val r)
+    → abs (real u * rat (inv (val r))) ≤ rat (nat 2)
+ratio r u low U =
+    let x = val r in
+    let v = val u in
+    let strict = positive x low in
+    let nonneg = total (inv x) 𝟘 (inv-pos x strict) in
+    let identity = mul-inv_of_pos x strict in
+    let bound : Rat.abs (v *ᵣ inv x) ≤ᵣ nat 2 =
+        rw (abs-mul ℚ_algebra v (inv x), abs_of_nonneg ℚ_algebra (inv x) nonneg)
+          (S.lin (identity & U.1 ✕ nonneg) (reify S.atom) unfold S.follows in tt) in
+    rw (← rat-mul v (inv x), ← rat-abs ℝ_algebra (v *ᵣ inv x)) (rat_mono _ _ bound)
+
+transfer : (r g u y : Float) (target : ℝ)
+    → bit 537 ≤ᵣ val r → Bounded u (nat 2 *ᵣ val r)
+    → abs (real g - target) ≤ rat (bit 21) → R.Axis r g u y → Axis r target u y
+transfer r g u y target low U incoming local =
+    let delta = product _ _ _ _ incoming (ratio r u low U) in
+    let errors = of_abs_le _ _ delta & of_abs_le _ _ local in
+    abs_le _ _ (lin errors (reify atom) unfold follows in tt)
+               (lin errors (reify atom) unfold follows in tt)
+
+project : (r g dx dy dz : Float) (axes : R.Result) (target : ℝ)
+    → Geometry r dx dy dz → R.Guarantees r g dx dy dz axes
+    → abs (real g - target) ≤ rat (bit 21)
+    → bit 537 ≤ᵣ val r → Components r target dx dy dz axes
+project r g dx dy dz axes target (inl at_zero) proj incoming low =
+    absurd (positive (val r) low (rw at_zero (unfold computes in tt)))
+project r g dx dy dz axes target (inr regular) proj incoming low =
+    let local = proj.2 low in
+    (transfer r g dx axes.1 target low regular.1 incoming local.2,
+     transfer r g dy axes.2 target low regular.2 incoming local.3,
+     transfer r g dz axes.3 target low regular.3 incoming local.4)
+
+-- Keep the three search estimates and the projection's exact IEEE
+-- equalities. R.Guarantees also specifies four positive zeros at ±0.
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool →
+    Float → Float → Float → Result → R.Result → Type 1
+Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes =
+    Search.Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged
+        search.0 search.1 search.2 ×
+    Bounded search.2.1 (nat 4096) × R.Guarantees r search.2.1 dx dy dz axes ×
+    (bit 537 ≤ᵣ val r → Components r
+       (ideal d a b w h t k direction hydro aromatic bond r f x y scale charged) dx dy dz axes)
+
+pub search_radial_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (dx dy dz : Float) (search : Result) (axes : R.Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → P.Domain x y scale
+    → Geometry r dx dy dz
+    → Contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes
+    → Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes
+search_radial_error d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz
+                    search axes domain radius F sites geometry c =
+    let (p, z, out) = search in
+    let cap = Search.charged_cap_error d a b w h t k direction hydro aromatic bond r f x y scale
+        charged p z out domain radius F sites c.0 c.1 c.2 in
+    let bounded = radial_bound d a b w h t k direction hydro aromatic bond r f p.1 z out
+        domain F cap.0.1 cap.1 c.2 in
+    let proj = R.radial_projection_error r out.1 dx dy dz axes (radius.0, bounded, geometry) c.3 in
+    let target = ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    (cap, bounded, proj, project r out.1 dx dy dz axes target geometry proj cap.7.1)

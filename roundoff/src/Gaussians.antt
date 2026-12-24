@@ -1,0 +1,103 @@
+-- Binary64 exponent arguments and the two weighted output channels.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Bounded
+from PairGaussian use first_exponent, gauss_rate, gauss_sum, second_exponent
+from RattleFloats.Code use add, done, lit, mul, sub
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use computes, nat, neg, ◌*◌, ◌+◌, ◌-◌, ◌//◌
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 1; small = 1 // 1099511627776 }
+
+abbrev powers : List Step
+powers = (lit 0x4008000000000000 λ three. sub 0 three λ z.
+    lit 0xc010000000000000 λ four. mul four 0 λ a. mul a 0 λ _.
+    lit 0xbfd0000000000000 λ quarter. mul quarter z λ b. mul b z λ _. done) 1
+
+abbrev shifted : Expr
+shifted = var 0 ⊕ ⊖ (P.lit 3 1)
+
+abbrev targets : List Claim
+targets = [
+    record { computed = var 5; wanted = ⊖ (P.lit 4 1) ⊗ var 0 ⊗ var 0;
+             most = 1 // 4398046511104; powers = [] },
+    record { computed = var 8; wanted = ⊖ (P.lit 1 4) ⊗ shifted ⊗ shifted;
+             most = 1 // 4398046511104; powers = [] }
+]
+
+powers_checked : T (accepts settings [ limit (nat 6) ] [ var 0 ] powers targets)
+unfolding tests
+powers_checked = tt
+
+pub argument_error : (d : Float) → Bounded d (nat 6)
+    → let z = val d - (3 // 1) in
+      Within (first_exponent d) (neg (4 // 1) * val d * val d) (1 // 4398046511104)
+      × Within (second_exponent d) (neg (1 // 4) * z * z) (1 // 4398046511104)
+unfolding tests eval
+argument_error d D =
+    let xs = [ d ] in
+    let (good, holds) = accurate settings [ limit (nat 6) ] [ var 0 ] powers targets
+        powers_checked [] [ val d ] xs tt refl
+        (size _ (val d) (unfold computes in tt) D.1, tt) tt ((D.0, refl), tt) tt in
+    ((good_at (run powers xs) 5 good, holds.0), (good_at (run powers xs) 8 good, holds.1.0))
+
+abbrev block : Setting
+block = record { ranges = []; rules = []; rounds = 0; given = 5; small = 1 // 1099511627776 }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 6), limit (nat 1), limit (nat 1), limit (nat 2), limit (nat 2) ]
+
+abbrev arguments : List Expr
+arguments = [ var 0, var 1, var 2, var 3, var 4 ]
+
+abbrev mix : List Step
+mix = (mul 1 3 λ p. mul 2 4 λ q. add p q λ _.
+       lit 0xc020000000000000 λ eight. mul eight 0 λ left. mul left p λ a.
+       lit 0x4008000000000000 λ three. sub 0 three λ z.
+       lit 0x3fe0000000000000 λ half. mul half z λ right. mul right q λ b.
+       sub a b λ _. done) 5
+
+abbrev goals : List Claim
+goals = [
+    record { computed = var 7; wanted = var 1 ⊗ var 3 ⊕ var 2 ⊗ var 4;
+             most = 1 // 281474976710656; powers = [] },
+    record { computed = var 16;
+             wanted = ⊖ (P.lit 8 1) ⊗ var 0 ⊗ (var 1 ⊗ var 3)
+                      ⊕ ⊖ (P.lit 1 2 ⊗ shifted ⊗ (var 2 ⊗ var 4));
+             most = 1 // 2199023255552; powers = [] }
+]
+
+mix_checked : T (accepts block atoms arguments mix goals)
+unfolding tests
+mix_checked = tt
+
+pub mix_error : (d a b x y : Float)
+    → Bounded d (nat 6) → Bounded a (nat 1) → Bounded b (nat 1)
+    → Bounded x (nat 2) → Bounded y (nat 2)
+    → let p = val a * val x in
+      let q = val b * val y in
+      Within (gauss_sum a b x y) (p + q) (1 // 281474976710656)
+      × Within (gauss_rate d a b x y)
+          (neg (8 // 1) * val d * p - (1 // 2) * (val d - (3 // 1)) * q) (1 // 2199023255552)
+unfolding tests eval
+mix_error d a b x y D A B X Y =
+    let xs = [ d, a, b, x, y ] in
+    let (good, holds) = accurate block atoms arguments mix goals mix_checked []
+      [ val d, val a, val b, val x, val y ] xs tt refl
+      (size _ (val d) (unfold computes in tt) D.1,
+       (size _ (val a) (unfold computes in tt) A.1,
+       (size _ (val b) (unfold computes in tt) B.1,
+       (size _ (val x) (unfold computes in tt) X.1,
+       (size _ (val y) (unfold computes in tt) Y.1, tt))))) tt
+      ((D.0, refl), ((A.0, refl), ((B.0, refl), ((X.0, refl), ((Y.0, refl), tt))))) tt in
+    ((good_at (run mix xs) 7 good, holds.0), (good_at (run mix xs) 16 good, holds.1.0))

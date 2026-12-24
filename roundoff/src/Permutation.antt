@@ -1,0 +1,54 @@
+-- Reordering preserves the exact energy including repeated signed terms.
+-- Binary64 addition need not preserve bits. Bound the two orders jointly.
+from DockRoundoff.Cap use Within
+from DockRoundoff.Reduction use Terms, Valid, budget, initial_budget, sides, sum, sum_error, target, uncertainty
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, computes, nat, ℚ, ℚ_set, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use add_assoc, add_comm, add-zero, ℚ_algebra
+from reals.Solver.Order use abs-≤
+from std.List use Perm, foldr, [], ◌∷◌
+use std.List.Perm
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev Term : Type 0
+Term = Float × ℚ × ℚ
+
+abbrev prepend : Term → ℚ → ℚ
+prepend t q = t.1 + q
+
+exchange : (t u : Term) (q : ℚ) → prepend t (prepend u q) ≡ prepend u (prepend t q)
+exchange t u q = sym (add_assoc t.1 u.1 q) ∙ ap (λ v. v + q) (add_comm t.1 u.1)
+    ∙ add_assoc u.1 t.1 q
+
+collect : (a : ℚ) (ts : Terms) → target a ts ≡ a + foldr prepend 𝟘 ts
+collect a [] = sym (add-zero a)
+collect a (t ∷ ts) = collect (a + t.1) ts ∙ add_assoc a t.1 (foldr prepend 𝟘 ts)
+
+pub exact_total : (xs ys : Terms) → Perm xs ys → target 𝟘 xs ≡ target 𝟘 ys
+exact_total xs ys p = collect 𝟘 xs
+    ∙ ap (λ q. 𝟘 + q) (Perm.foldr-eq ℚ_set prepend exchange p 𝟘)
+    ∙ sym (collect 𝟘 ys)
+
+distance : (x y : Float) (a e f : ℚ) → Within x a e → Within y a f → abs (val x - val y) ≤ e + f
+distance x y a e f h k =
+    let l = sides x a e h in
+    let r = sides y a f k in
+    abs-≤ ℚ_algebra (val x - val y) (e + f)
+        (lin (l.0 & r.1) (reify atom) unfold follows in tt)
+        (lin (l.1 & r.0) (reify atom) unfold follows in tt)
+
+pub reorder : (xs ys : Terms) → Perm xs ys → Valid xs → Valid ys
+    → budget xs ≤ nat 1048576 → budget ys ≤ nat 1048576
+    → (target 𝟘 xs ≡ target 𝟘 ys)
+      × (abs (val (sum zero xs) - val (sum zero ys)) ≤ uncertainty 𝟘 xs + uncertainty 𝟘 ys)
+unfolding tests val computes
+reorder xs ys p v w h k =
+    let eq = exact_total xs ys p in
+    let x = (sum_error zero 𝟘 𝟘 xs ((tt, tt), tt) v (initial_budget (budget xs) h)).0 in
+    let y = (sum_error zero 𝟘 𝟘 ys ((tt, tt), tt) w (initial_budget (budget ys) k)).0 in
+    (eq, distance (sum zero xs) (sum zero ys) (target 𝟘 xs)
+        (uncertainty 𝟘 xs) (uncertainty 𝟘 ys) x (rw eq y))

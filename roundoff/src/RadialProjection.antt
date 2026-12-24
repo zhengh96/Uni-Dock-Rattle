@@ -1,0 +1,174 @@
+-- At r=0 projection is defined by convention, without evaluating g/r.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.RadialProjectionBounds use component, factor, positive
+from Physics use radial_axis, radial_factor, same, zero
+from RattleFloats.Ieee use Float, binary64, div, eq, fin, mul
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+use reals.Field.CompleteField as R
+from reals.Field.CompleteField use
+    abs as absℝ, rat, ◌*◌ as ◌*ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use
+    abs, computes, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Result → Type 0
+Contract r g x y z result =
+    same result.0 (radial_factor r g) ×
+    same result.1 (radial_axis r result.0 x) ×
+    same result.2 (radial_axis r result.0 y) ×
+    same result.3 (radial_axis r result.0 z)
+
+abbrev pub Regular : Float → Float → Float → Float → Type 0
+Regular r x y z =
+    let span = nat 2 * val r in
+    (bit 537 ≤ val r) × Bounded x span × Bounded y span × Bounded z span
+
+abbrev pub Domain : Float → Float → Float → Float → Float → Type 0
+Domain r g x y z =
+    Bounded r (nat 8) × Bounded g (nat 4096) × ((val r ≡ 𝟘) ⊎ Regular r x y z)
+
+abbrev pub Exact : Float → Float → Float → Float → Float → Result → Type 0
+Exact r g x y z t =
+    Good t.0 × Good t.1 × Good t.2 × Good t.3 ×
+    (t.0 ≡ radial_factor r g) × (t.1 ≡ radial_axis r t.0 x) ×
+    (t.2 ≡ radial_axis r t.0 y) × (t.3 ≡ radial_axis r t.0 z)
+
+abbrev pub AtZero : Result → Type 0
+AtZero t = (t.0 ≡ zero) × (t.1 ≡ zero) × (t.2 ≡ zero) × (t.3 ≡ zero)
+
+abbrev pub Axis : Float → Float → Float → Float → Type 0
+Axis r g x y =
+    absℝ (real y -ℝ real g *ℝ real x *ℝ rat (inv (val r))) ≤ℝ rat (bit 38)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Result → Type 1
+Errors r g x y z t =
+    (real r *ℝ rat (inv (val r)) ≡ R.𝟙) ×
+    (absℝ (real t.0 *ℝ real r -ℝ real g) ≤ℝ rat (bit 40)) ×
+    Axis r g x t.1 × Axis r g y t.2 × Axis r g z t.3
+
+-- A large division error does not imply a large projection error.
+-- The rounded value of 2^537/3 has an absolute error of 2^483/3.
+pub large_factor_error :
+    let r = fin false 3 (negsuc 536) in
+    let one = fin false 1 (pos 0) in
+    let err = abs (val (radial_factor r one) - 𝟙 / val r) in
+    (err ≡ (2 ^ 483) // 3) × (nat (2 ^ 481) < err)
+unfolding val computes
+large_factor_error = (≤_antisymm _ _ tt tt, λ bad. bad)
+
+-- With the smallest positive g, the quotient underflows at r=8.
+-- The exact component at x=16 is positive even though the result is +0.
+pub tiny_projection :
+    let g = fin false 1 (negsuc 1073) in
+    let r = fin false 1 (pos 3) in
+    let x = fin false 1 (pos 4) in
+    (radial_axis r (radial_factor r g) x ≡ zero) ×
+    (val g * val x * inv (val r) ≡ bit 1073) × (𝟘 < bit 1073)
+unfolding val computes
+tiny_projection = (refl, ≤_antisymm _ _ tt tt, λ bad. bad)
+
+pub projection_edges :
+    let m = fin true 0 (pos 0) in
+    let one = fin false 1 (pos 0) in
+    let tiny = fin false 1 (negsuc 1073) in
+    let low = fin false 1 (negsuc 536) in
+    let hi = fin false 1 (pos 12) in
+    Contract m hi m one tiny (zero, zero, zero, zero) ×
+    Contract zero hi one m low (zero, zero, zero, zero) ×
+    Contract low hi (fin false 1 (negsuc 535)) (fin true 1 (negsuc 536)) tiny
+        (fin false 1 (pos 549), fin false 1 (pos 13), fin true 1 (pos 12), fin false 1 (negsuc 524)) ×
+    Contract (fin false 1 (pos 3)) tiny (fin false 1 (pos 4)) one tiny (zero, zero, zero, zero)
+projection_edges =
+    ((refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl))
+
+lift : (x y e : ℚ) → abs (x - y) ≤ e → absℝ (rat {R = ℝ} x -ℝ rat y) ≤ℝ rat e
+lift x y e h =
+    let path = rat-abs ℝ_algebra (x - y) ∙ ap absℝ (rat-sub x y) in
+    rw (← path) (rat_mono _ _ h)
+
+axis : (r g x y : Float) → abs (val y - val g * val x * inv (val r)) ≤ bit 38 → Axis r g x y
+axis r g x y h =
+    let a = val g * val x in
+    rw (← rat-mul (val g) (val x), ← rat-mul a (inv (val r)))
+       (lift (val y) (a * inv (val r)) (bit 38) h)
+
+-- Each multiplication consumes the returned quotient, including its sign.
+recover : (r g x y z : Float) (t : Result) → Contract r g x y z t
+    → (let k = radial_factor r g in
+       Good k × Good (radial_axis r k x) × Good (radial_axis r k y) × Good (radial_axis r k z))
+    → Exact r g x y z t
+recover r g x y z t c good =
+    let k = same_finite t.0 (radial_factor r g) good.0.0 c.0 in
+    let a = same_finite t.1 (radial_axis r t.0 x) (rw k good.1.0) c.1 in
+    let b = same_finite t.2 (radial_axis r t.0 y) (rw k good.2.0) c.2 in
+    let d = same_finite t.3 (radial_axis r t.0 z) (rw k good.3.0) c.3 in
+    (rw k good.0, rw (a, k) good.1, rw (b, k) good.2, rw (d, k) good.3, k, a, b, d)
+
+-- This branch needs no hypotheses about the slope or displacement.
+pub singular : (r g x y z : Float) (t : Result) → eq r zero ≡ true
+    → Contract r g x y z t → Exact r g x y z t × AtZero t
+unfolding tests
+singular r g x y z t hit c =
+    let p = recover r g x y z t c (rw hit ((tt, tt), (tt, tt), (tt, tt), (tt, tt))) in
+    (p, rw (p.5, p.6, p.7, p.4, hit) (refl, refl, refl, refl))
+
+apart : (r : ℚ) → bit 537 ≤ r → ¬ (r ≡ 𝟘)
+apart r low h = positive r low (rw h (unfold computes in tt))
+
+miss : (r : Float) (b : Bool) → Good r → bit 537 ≤ val r → eq r zero ≡ b → b ≡ false
+unfolding tests val
+miss r true R low h = absurd (apart (val r) low ((eq_iff r zero R.0 tt).0 (T_of_true _ h)))
+miss r false R low h = refl
+
+regular : (r g x y z : Float) (t : Result)
+    → Bounded r (nat 8) → Bounded g (nat 4096) → Regular r x y z
+    → Contract r g x y z t → Exact r g x y z t × Errors r g x y z t
+regular r g x y z t R₀ G h c =
+    let off = miss r _ R₀.0 h.0 refl in
+    let k = div binary64 g r in
+    let K = factor r g R₀ G h.0 in
+    let X = component (val r) (val g) k x K h.1 in
+    let Y = component (val r) (val g) k y K h.2 in
+    let Z = component (val r) (val g) k z K h.3 in
+    let p = recover r g x y z t c (rw off (K.0, X.0, Y.0, Z.0)) in
+    let inverse = mul-inv_of_pos (val r) (positive (val r) h.0) in
+    (p, rw (p.5, p.6, p.7, p.4, off)
+       (rw (← rat-mul (val r) (inv (val r))) (ap (rat {R = ℝ}) inverse),
+        rw (← rat-mul (val k) (val r)) (lift (val k * val r) (val g) (bit 40) K.3),
+        axis r g x (mul binary64 k x) X.1,
+        axis r g y (mul binary64 k y) Y.1,
+        axis r g z (mul binary64 k z) Z.1))
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Result → Type 1
+Guarantees r g x y z t =
+    Exact r g x y z t × (val r ≡ 𝟘 → AtZero t) × (bit 537 ≤ val r → Errors r g x y z t)
+
+pub radial_projection_error : (r g x y z : Float) (result : Result)
+    → Domain r g x y z → Contract r g x y z result → Guarantees r g x y z result
+unfolding tests val
+radial_projection_error r g x y z result (R₀, G, inl h) c =
+    let hit = true_of_T _ ((eq_iff r zero R₀.0.0 tt).1 h) in
+    let (p, v) = singular r g x y z result hit c in
+    (p, (λ _. v), λ low. absurd (apart (val r) low h))
+radial_projection_error r g x y z result (R₀, G, inr h) c =
+    let (p, v) = regular r g x y z result R₀ G h c in
+    (p, (λ zero_r. absurd (apart (val r) h.0 zero_r)), λ _. v)

@@ -1,0 +1,169 @@
+-- Error at the supplied rounded ray lengths, unit-vector components and
+-- cosine. The clamp and the normalization of the rays precede this kernel.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.ExplicitGain use gain, ideal
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use balanced, same, tangent
+from RattleFloats.Code use add, done, lit, mul, sub
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, mul_mono₂, neg-≤-abs, ≤-abs
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+abbrev setting : Setting
+setting = record { ranges = []; rules = []; rounds = 0; given = 5; small = 1 // (2 ^ 100) }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 1500000), limit (nat 1500000), limit 𝟙, limit (nat 2), limit (nat 2) ]
+
+abbrev args : List Expr
+args = [ var 0, var 1, var 2, var 3, var 4 ]
+
+abbrev code : List Step
+code = (mul 2 3 λ cu. sub 4 cu λ du. mul 0 du λ d.
+        mul 2 4 λ cv. sub 3 cv λ dv. mul 1 dv λ a.
+        add d a λ sum. lit 0xbff0000000000000 λ m. mul m sum λ _. done) 5
+
+abbrev donor : Expr
+donor = var 0 ⊗ (var 4 ⊕ ⊖ (var 2 ⊗ var 3))
+
+abbrev acceptor : Expr
+acceptor = var 1 ⊗ (var 3 ⊕ ⊖ (var 2 ⊗ var 4))
+
+abbrev claims : List Claim
+claims = [
+    record { computed = var 7; wanted = donor; most = 1 // (2 ^ 27); powers = [] },
+    record { computed = var 10; wanted = acceptor; most = 1 // (2 ^ 27); powers = [] },
+    record { computed = var 13; wanted = ⊖ (donor ⊕ acceptor); most = 1 // (2 ^ 26); powers = [] }
+]
+
+certificate : T (accepts setting atoms args code claims)
+unfolding tests
+certificate = tt
+
+abbrev component : ℚ → Float → Float → Float → ℚ
+component k c u v = k * (val v - val c * val u)
+
+rounded : (p q c u v : Float) → Bounded p (nat 1500000) → Bounded q (nat 1500000)
+    → Bounded c 𝟙 → Bounded u (nat 2) → Bounded v (nat 2) →
+    let d = tangent p c u v in let a = tangent q c v u in
+    let x = component (val p) c u v in let y = component (val q) c v u in
+    Within d x (1 // (2 ^ 27)) × Within a y (1 // (2 ^ 27)) ×
+    Within (balanced d a) (neg (x + y)) (1 // (2 ^ 26))
+unfolding tests eval
+rounded p q c u v P Q C U V =
+    let xs = [ p, q, c, u, v ] in
+    let (good, holds) = accurate setting atoms args code claims certificate []
+        [ val p, val q, val c, val u, val v ] xs tt refl
+        (size (nat 1500000) (val p) (unfold computes in tt) P.1, (size (nat 1500000) (val q) (unfold computes in tt) Q.1,
+          (size 𝟙 (val c) (unfold computes in tt) C.1, (size (nat 2) (val u) (unfold computes in tt) U.1,
+          (size (nat 2) (val v) (unfold computes in tt) V.1, tt))))) tt
+        ((P.0, refl), ((Q.0, refl), ((C.0, refl), ((U.0, refl), ((V.0, refl), tt))))) tt in
+    ((good_at (run code xs) 7 good, holds.0),
+     (good_at (run code xs) 10 good, holds.1.0),
+     (good_at (run code xs) 13 good, holds.1.1.0))
+
+
+-- Rounding in the gains is correlated with the submitted lengths.
+-- Multiply its envelope by the size of the tangent before adding errors.
+times : (x y m n : ℚ) → abs x ≤ m → abs y ≤ n → abs (x * y) ≤ m * n
+times x y m n X Y = rw (abs-mul ℚ_algebra x y)
+    (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) (abs_nonneg ℚ_algebra _) X Y)
+
+sides : (x : ℚ) → (x ≤ abs x) × (neg x ≤ abs x)
+sides x = (≤-abs ℚ_algebra x, neg-≤-abs ℚ_algebra x)
+
+lever : (c u v : ℚ) → abs c ≤ 𝟙 → abs u ≤ nat 2 → abs v ≤ nat 2 → abs (v - c * u) ≤ nat 4
+lever c u v C U V =
+    let p = times c u _ _ C U & sides (c * u) & V & sides v in
+    abs-≤ ℚ_algebra _ _ (lin p (reify atom) unfold follows in tt)
+                        (lin p (reify atom) unfold follows in tt)
+
+transfer : (k g z : ℚ) → abs k ≤ nat 1500000 → abs (k - g) ≤ bit 29 → abs z ≤ nat 4 →
+    (abs (k * z) ≤ nat 6000000) × (abs (k * z - g * z) ≤ bit 27)
+transfer k g z K G Z =
+    let u = times (k - g) z _ _ G Z & sides ((k - g) * z) in
+    (lin (times k z _ _ K Z) (reify atom) unfold follows in tt,
+     abs-≤ ℚ_algebra _ _ (lin u (reify atom) unfold follows in tt)
+                         (lin u (reify atom) unfold follows in tt))
+
+outer : (d : Float) (x y : ℚ) → Within d x (1 // (2 ^ 27)) →
+    (abs x ≤ nat 6000000) × (abs (x - y) ≤ bit 27) →
+    Bounded d (nat 8388608) × (abs (val d - y) ≤ bit 26)
+outer d x y R b =
+    let f = b & R.1 & sides (val d - x) & sides x & sides (x - y) in
+    ((R.0, abs-≤ ℚ_algebra _ _ (lin f (reify atom) unfold follows in tt)
+                               (lin f (reify atom) unfold follows in tt)),
+     abs-≤ ℚ_algebra _ _ (lin f (reify atom) unfold follows in tt)
+                         (lin f (reify atom) unfold follows in tt))
+
+middle : (h : Float) (x y p q : ℚ) → Within h (neg (x + y)) (1 // (2 ^ 26)) →
+    (abs x ≤ nat 6000000) × (abs (x - p) ≤ bit 27) →
+    (abs y ≤ nat 6000000) × (abs (y - q) ≤ bit 27) →
+    Bounded h (nat 16777216) × (abs (val h + (p + q)) ≤ bit 24)
+middle h x y p q R X Y =
+    let f = X & Y & R.1 & sides (val h - neg (x + y)) & sides x & sides y & sides (x - p) & sides (y - q) in
+    ((R.0, abs-≤ ℚ_algebra _ _ (lin f (reify atom) unfold follows in tt)
+                               (lin f (reify atom) unfold follows in tt)),
+     abs-≤ ℚ_algebra _ _ (lin f (reify atom) unfold follows in tt)
+                         (lin f (reify atom) unfold follows in tt))
+
+
+abbrev pub Axis : Float → Float → Float → Float → Float → Float → Float → Float → Type 0
+Axis l r c u v d h a =
+    let x = component (ideal (val l)) c u v in
+    let y = component (ideal (val r)) c v u in
+    (Bounded d (nat 8388608) × (abs (val d - x) ≤ bit 26)) ×
+    (Bounded h (nat 16777216) × (abs (val h + (x + y)) ≤ bit 24)) ×
+    (Bounded a (nat 8388608) × (abs (val a - y) ≤ bit 26))
+
+axis : (l r p q c u v d h a : Float) →
+    Bounded p (nat 1500000) × (abs (val p - ideal (val l)) ≤ bit 29) →
+    Bounded q (nat 1500000) × (abs (val q - ideal (val r)) ≤ bit 29) →
+    Bounded c 𝟙 → Bounded u (nat 2) → Bounded v (nat 2) →
+    same d (tangent p c u v) → same h (balanced d a) → same a (tangent q c v u) →
+    Axis l r c u v d h a
+axis l r p q c u v d h a P Q C U V D H A =
+    let x = component (val p) c u v in let y = component (val q) c v u in
+    let s = component (ideal (val l)) c u v in let t = component (ideal (val r)) c v u in
+    let X = transfer (val p) (ideal (val l)) (val v - val c * val u)
+        P.0.1 P.1 (lever _ _ _ C.1 U.1 V.1) in
+    let Y = transfer (val q) (ideal (val r)) (val u - val c * val v)
+        Q.0.1 Q.1 (lever _ _ _ C.1 V.1 U.1) in
+    let R = rounded p q c u v P.0 Q.0 C U V in
+    let left = same_finite d _ R.0.0.0 D in
+    let right = same_finite a _ R.1.0.0 A in
+    let both = same_finite h (balanced d a) (rw (left, right) R.2.0.0) H in
+    rw (both, left, right) (outer _ x s R.0 X, middle _ x y s t R.2 X Y, outer _ y t R.1 Y)
+
+abbrev pub Length : Float → Type 0
+Length r = Bounded r (nat 65536) × (99 // 100000000 ≤ val r)
+
+pub three_rows : (l r c a b d x y z : Float) (t : N.explicit_tangent_result) →
+    Length l → Length r → Bounded c 𝟙 →
+    Bounded a (nat 2) → Bounded b (nat 2) → Bounded d (nat 2) →
+    Bounded x (nat 2) → Bounded y (nat 2) → Bounded z (nat 2) →
+    N.explicit_tangent l r c a b d x y z t →
+    Axis l r c a x t.2.0 t.3.0 t.4.0 ×
+    Axis l r c b y t.2.1 t.3.1 t.4.1 ×
+    Axis l r c d z t.2.2 t.3.2 t.4.2
+three_rows l r c a b d x y z t L R C A B D X Y Z post =
+    let P = gain l t.0 L.0 L.1 post.0 in
+    let Q = gain r t.1 R.0 R.1 post.1 in
+    (axis l r t.0 t.1 c a x t.2.0 t.3.0 t.4.0 P Q C A X post.2 post.5 post.8,
+     axis l r t.0 t.1 c b y t.2.1 t.3.1 t.4.1 P Q C B Y post.3 post.6 post.9,
+     axis l r t.0 t.1 c d z t.2.2 t.3.2 t.4.2 P Q C D Z post.4 post.7 post.10)

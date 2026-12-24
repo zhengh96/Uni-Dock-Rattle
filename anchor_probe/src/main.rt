@@ -1,0 +1,47 @@
+#![dialect(Rust)]
+
+use physics::objective::{Anchor, Bias, RING, Search};
+use physics::score::{Ligand, Pocket, Receptor};
+use physics::topology::Site;
+use std::io::{self, Read};
+
+fn main() -> u8 {
+    let mut data = String::new();
+    if io::stdin().read_to_string(&mut data).is_err() { return 1; }
+    let rec = Receptor {
+        sites: vec![], xyz: vec![], heavy: vec![], grid: None,
+        pocket: Pocket { low: [-4096.0; 3], high: [4096.0; 3] },
+    };
+    let carbon = Site {
+        kind: 2, radius: 1.9, charge: 0.0, charged: false, polar: false,
+        aromatic: false, hydrophobic: true, donor: false, acceptor: false,
+        rotatable: false, antecedent: None, hydrogens: vec![],
+    };
+    let lig = Ligand { sites: vec![carbon], pairs: vec![], penalties: vec![], torsion_count: 0 };
+    for line in data.lines() {
+        let mut words = line.split_whitespace();
+        let mut row = [0.0; 5];
+        for v in &mut row {
+            let Some(s) = words.next() else { return 2; };
+            let Ok(b) = s.parse::<u64>() else { return 2; };
+            *v = f64::from_bits(b);
+            if !v.is_finite() { return 2; }
+        }
+        if words.next().is_some() || row[1] <= 0.0 { return 2; }
+        // Keep the ligand at the pocket centre so large offsets add no wall term.
+        let point = [0.0; 3];
+        let anchors = [Anchor {
+            atom: 0, target: [-row[2], -row[3], -row[4]], strength: 1.0, width_squared: row[1],
+        }];
+        let search = Search {
+            rec: &rec, lig: &lig, weights: physics::vina::SEARCH, angular: false,
+            inner: None, anchors: &anchors, rings: &[], ring_weights: RING,
+            bias: Bias::Gaussian(row[0]),
+        };
+        let mut g = [[f64::NAN; 3]];
+        let e = search.cartesian(&[point], &mut g);
+        println!("{} {} {} {}", e.to_bits(), g[0][0].to_bits(),
+                 g[0][1].to_bits(), g[0][2].to_bits());
+    }
+    0
+}

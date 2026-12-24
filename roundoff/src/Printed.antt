@@ -1,0 +1,82 @@
+-- Match a signed table in real coordinates to a permuted, rounded binary64 fold.
+from DockAnalysis.Alignment use amplitude, before, response, written
+from DockAnalysis.Displacement use Positions, Precision, offset, printed_error, projected, radius
+from DockAnalysis.Geometry use Vector, norm
+from DockRoundoff.Permutation use exact_total
+from DockRoundoff.Reduction use Terms, Valid, budget, initial_budget, sides, sum, sum_error, target, uncertainty
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌
+from reals.Field.FieldLaws use add-zero, algebra, rat-add, rat_mono, reify, zero-add, ≤_refl
+from reals.Field.Size use ≤±-sub_self, ≤±_of_≤-add
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌//◌
+from reals.Solver.Linear use lin, over, ◌&◌
+from reals.Solver.Poly use follows
+from std.List use List, Perm, [], ◌∷◌
+
+-- Per-row hypotheses distinguish argument/function approximation from
+-- floating evaluation. Each nonzero uncertainty is charged once.
+abbrev pub Entries : Type 1
+Entries = List ((Float × ℚ × ℚ) × (ℝ × Vector × Vector × Vector) × ℝ)
+
+abbrev pub terms : Entries → Terms
+terms [] = []
+terms (q ∷ qs) = q.0 ∷ terms qs
+
+abbrev pub points : Entries → Positions
+points [] = []
+points (q ∷ qs) = q.1 ∷ points qs
+
+abbrev pub gap : Entries → ℝ
+gap [] = 𝟘
+gap (q ∷ qs) = q.2 + gap qs
+
+abbrev pub Enclosed : Entries → Type 0
+Enclosed [] = Unit
+Enclosed (q ∷ qs) =
+    (rat q.0.1 - q.1.0 * response (norm (offset q.1.1 q.1.3)) ≤± q.2) × Enclosed qs
+
+pub row_total : (a : ℚ) (qs : Entries) → Enclosed qs
+    → rat (target a (terms qs)) - (rat a + before (projected (points qs))) ≤± gap qs
+row_total a [] h = rw (add-zero (rat {R = ℝ} a)) (≤±-sub_self _ _ (≤_refl _))
+row_total a (q ∷ qs) h =
+    step _ _ _ _ _ _ _ h.0 (rw (← rat-add {R = ℝ} a q.0.1) (row_total (Q.◌+◌ a q.0.1) qs h.1))
+  where
+    step : (a b c x y u v : ℝ) → b - x ≤± u → c - (a + b + y) ≤± v
+        → c - (a + (x + y)) ≤± u + v
+    step = over (algebra ℝ) 7 _ λ ρ. simp reify λ p q.
+        (lin (p.0 & q.0) unfold follows in tt, lin (p.1 & q.1) unfold follows in tt)
+
+pub addition_error : (ys : Terms) → Valid ys → Q.◌≤◌ (budget ys) (nat 1048576)
+    → rat {R = ℝ} (val (sum zero ys)) - rat (target Q.𝟘 ys) ≤± rat (uncertainty Q.𝟘 ys)
+unfolding tests val computes
+addition_error ys v b =
+    let h = (sum_error zero Q.𝟘 Q.𝟘 ys ((tt, tt), tt) v (initial_budget (budget ys) b)).0 in
+    let r = sides (sum zero ys) (target Q.𝟘 ys) (uncertainty Q.𝟘 ys) h in
+    ≤±_of_≤-add _ _ _
+        (rw (← rat-add {R = ℝ} (target Q.𝟘 ys) (uncertainty Q.𝟘 ys)) (rat_mono ℝ _ _ r.0))
+        (rw (← rat-add {R = ℝ} (val (sum zero ys)) (uncertainty Q.𝟘 ys)) (rat_mono ℝ _ _ r.1))
+
+pub label_error : (h p label : ℝ) (qs : Entries) (ys : Terms)
+    → Enclosed qs → Precision h (points qs)
+    → Perm (terms qs) ys → Valid ys → Q.◌≤◌ (budget ys) (nat 1048576)
+    → label - rat (val (sum zero ys)) ≤± p
+    → label - written (projected (points qs)) ≤±
+        p + rat (uncertainty Q.𝟘 ys) + gap qs
+        + (rat (3 // 4) * radius h) * amplitude (projected (points qs))
+label_error h p label qs ys enc prec perm valid small shown =
+    let original = before (projected (points qs)) in
+    let correct : rat (target Q.𝟘 ys) - original ≤± gap qs =
+        rw (← exact_total (terms qs) ys perm, ← zero-add original) (row_total Q.𝟘 qs enc) in
+    printed_error h _ label (points qs) prec
+        (chain _ _ _ _ _ _ _ shown (addition_error ys valid small) correct)
+  where
+    chain : (a b c d x y z : ℝ) → a - b ≤± x → b - c ≤± y → c - d ≤± z
+        → a - d ≤± x + y + z
+    chain = over (algebra ℝ) 7 _ λ ρ. simp reify λ u v w.
+        (lin (u.0 & v.0 & w.0) unfold follows in tt, lin (u.1 & v.1 & w.1) unfold follows in tt)

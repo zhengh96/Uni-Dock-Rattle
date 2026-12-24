@@ -1,0 +1,219 @@
+-- Saturation of the represented weight. An absolute error tolerance
+-- around an ideal value of one would allow larger binary64 weights.
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionRoles as R
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.VectorDirection as V
+from Physics use both_marked, dot3, explicit_lo, fall, response, same, unit, zero
+from RattleFloats.Ieee use Float, binary64, div, fin, le, sub
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use InRange, div_val, le_iff, sub_val
+from RattleFloats.Proofs.Rounding use fl_mono, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, inv, ℚ, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use mul_nonneg, total, ℚ_algebra, ≤_antisymm, ≤_trans
+from reals.Solver.Order use abs_of_nonneg, mul_mono
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Range : Float → Type 0
+Range w = IsFinite w × (𝟘 ≤ val w) × (val w ≤ val unit)
+
+abbrev width : Float
+width = sub binary64 zero explicit_lo
+
+small : (q : ℚ) → 𝟘 ≤ q → q ≤ 𝟙 → InRange binary64 q
+small q low high =
+    let abs_bound : abs q ≤ 𝟙 = rw (abs_of_nonneg ℚ_algebra q low) high in
+    in_range q (≤_trans _ 𝟙 _ abs_bound (unfold computes in tt))
+
+-- Rounding the numerator cannot exceed the represented width.
+numerator : (c : Float) → IsFinite c → val explicit_lo ≤ val c → val c ≤ val zero →
+    let n = sub binary64 zero c in
+    IsFinite n × (𝟘 ≤ val n) × (val n ≤ val width)
+numerator c finite lower upper =
+    let u = val zero - val c in
+    let v = val zero - val explicit_lo in
+    let low : 𝟘 ≤ u = lin upper (reify atom) unfold follows in tt in
+    let high : u ≤ v = lin lower (reify atom) unfold follows in tt in
+    let bound : v ≤ 𝟙 = unfold val computes in tt in
+    let op = sub_val binary64 zero c tt finite (small u low (≤_trans _ v _ high bound)) in
+    let exact : val width ≡ v = unfold val computes in ≤_antisymm _ _ tt tt in
+    let eq : fl binary64 v ≡ val width =
+        rw (← exact) (unfold tests in fl-val binary64 width tt tt) in
+    (op.0, rw op.1 (fl_nonneg binary64 u low),
+     rw (op.1, ← eq) (fl_mono binary64 u v high))
+
+-- The width is strictly positive. Round the quotient only after bounding
+-- its exact rational value using the rounded numerator and denominator.
+quotient : (n : Float) → IsFinite n → 𝟘 ≤ val n → val n ≤ val width →
+    Range (div binary64 n width)
+quotient n finite low high =
+    let v = val width in
+    let q = val n / v in
+    let pos : 𝟘 ≤ inv v = unfold val computes in tt in
+    let positive : 𝟘 < v = unfold val computes in λ bad. bad in
+    let nonzero : ¬ (v ≡ 𝟘) = λ eq. positive (rw eq (unfold computes in tt)) in
+    let left : 𝟘 ≤ q = mul_nonneg (val n) (inv v) low pos in
+    let right : q ≤ 𝟙 = ≤_trans _ (v * inv v) _
+        (mul_mono ℚ_algebra (val n) v (inv v) pos high)
+        (unfold val computes in tt) in
+    let d = div_val binary64 n width finite tt nonzero (small q left right) in
+    let fixed : fl binary64 𝟙 ≡ val unit = unfold tests val in fl-val binary64 unit tt tt in
+    (d.0, rw d.1 (fl_nonneg binary64 q left), rw (d.1, ← fixed) (fl_mono binary64 q 𝟙 right))
+
+inside : (c : Float) → IsFinite c → le c explicit_lo ≡ false → le zero c ≡ false →
+    Range (fall c explicit_lo zero)
+inside c finite lo hi =
+    let lower = total (val c) (val explicit_lo)
+        (λ left. false≢true (sym lo ∙ true_of_T _ ((le_iff c explicit_lo finite tt).1 left))) in
+    let upper = total (val zero) (val c)
+        (λ right. false≢true (sym hi ∙ true_of_T _ ((le_iff zero c tt finite).1 right))) in
+    let n = numerator c finite lower upper in
+    quotient (sub binary64 zero c) n.0 n.1 n.2
+
+branches : (c : Float) (a b : Bool) → IsFinite c → le c explicit_lo ≡ a → le zero c ≡ b →
+    Range (response c explicit_lo zero)
+branches c true b finite lo hi = rw lo (unfold val computes in (tt, tt, tt))
+branches c false true finite lo hi = rw (lo, hi) (unfold val computes in (tt, tt, tt))
+branches c false false finite lo hi = rw (lo, hi) (inside c finite lo hi)
+
+pub response_range : (c w : Float) → IsFinite c → same w (response c explicit_lo zero) → Range w
+response_range c w finite result =
+    let ok = branches c _ _ finite refl refl in
+    rw (same_finite w (response c explicit_lo zero) ok.0 result) ok
+
+-- Obtain finiteness of the represented dot product from the same six
+-- components. No small-angle or branch-margin assumption is needed.
+pub from_vectors : (a b c x y z : Float) (out : N.explicit_direction_result) →
+    V.Component a → V.Component b → V.Component c → V.Component x → V.Component y → V.Component z →
+    N.explicit_direction a b c x y z out → Range out.1
+from_vectors a b c x y z out A B D X Y Z post =
+    let dot = V.ordered_dot_error a b c x y z A B D X Y Z in
+    let eq = same_finite out.0 (dot3 a b c x y z) dot.0.0 post.0 in
+    response_range out.0 out.1 (rw eq dot.0.0) post.1
+
+-- Each candidate is either the constant zero of a degenerate ray or
+-- has the actual middle field of a direction call on two stored vectors.
+pub record Inputs : Type 0 where
+  pub a : Float
+  pub b : Float
+  pub c : Float
+  pub x : Float
+  pub y : Float
+  pub z : Float
+  pub cosine : Float
+  pub partial : Float
+
+abbrev pub Source : F.Candidate → Type 0
+Source p =
+    (p.0 ≡ F.constant zero) ⊎ ((v : Inputs) ×
+        V.Component v.a × V.Component v.b × V.Component v.c ×
+        V.Component v.x × V.Component v.y × V.Component v.z ×
+        N.explicit_direction v.a v.b v.c v.x v.y v.z (v.cosine, p.0.weight, v.partial))
+
+pub candidate : (p : F.Candidate) → Source p → Range p.0.weight
+candidate p (inl degenerate) = rw degenerate (unfold val computes in (tt, tt, tt))
+candidate p (inr (v, A, B, D, X, Y, Z, call)) =
+    from_vectors v.a v.b v.c v.x v.y v.z (v.cosine, p.0.weight, v.partial) A B D X Y Z call
+
+abbrev pub Sources : List F.Candidate → Type 0
+Sources [] = Unit
+Sources (p ∷ ps) = Source p × Sources ps
+
+abbrev pub full : F.Result
+full = (F.constant unit, none)
+
+pub candidates : (ps : List F.Candidate) → Sources ps → F.Finite ps × F.Upper full ps
+candidates [] sources = (tt, tt)
+candidates (p ∷ ps) sources =
+    let h = candidate p sources.0 in
+    let t = candidates ps sources.1 in
+    ((h.0, t.0), (h.2, t.1))
+
+first_bound : (y : F.Result) (ps : List F.Candidate) →
+    F.Upper full ps → F.First y ps → F.score y ≤ val unit
+first_bound y [] bounds impossible = absurd impossible
+first_bound y (p ∷ ps) bounds (inl eq) = rw eq bounds.0
+first_bound y (p ∷ ps) bounds (inr later) = first_bound y ps bounds.1 later.1
+
+winner_bound : (y : F.Result) (ps : List F.Candidate) →
+    F.Upper full ps →
+    ((y ≡ F.seed) ⊎ ((F.score F.seed < F.score y) × F.First y ps)) →
+    F.score y ≤ val unit
+winner_bound y ps bounds (inl empty) = rw empty (unfold val computes in tt)
+winner_bound y ps bounds (inr better) = first_bound y ps bounds better.1
+
+safe : (l r : C.Marks) (y : F.Result) (path : R.Route) → Range y.0.weight → R.Safe l r y path
+safe l r y R.stop range = λ _. range.2
+safe l r y (R.compare b) range = tt
+
+-- The nonrotatable donor without explicit hydrogens returns one,
+-- distinct from an all-zero nonempty fold.
+pub no_hydrogens : (l r : C.Marks) (path : R.Route) →
+    (full.0.weight ≡ unit) × Range full.0.weight × R.Safe l r full path
+no_hydrogens l r path =
+    let h : Range full.0.weight = unfold val computes in (tt, tt, tt) in
+    (refl, h, safe l r full path h)
+
+pub explicit_safe : (l r : C.Marks) (path : R.Route)
+    (h : F.Candidate) (tail : List F.Candidate) (answers : F.Replies (h ∷ tail)) →
+    let ps = h ∷ tail in
+    Sources ps → F.Calls F.seed ps answers →
+    let y = F.winner F.seed ps answers in
+    F.Maximum F.seed ps y × Range y.0.weight × R.Safe l r y path
+explicit_safe l r path h tail answers sources calls =
+    let ps = h ∷ tail in
+    let y = F.winner F.seed ps answers in
+    let bounds = candidates ps sources in
+    let maximum = (F.explicit ps answers bounds.0 calls).0 in
+    let range : Range y.0.weight =
+        (maximum.0, unfold val computes in maximum.1, winner_bound y ps bounds.1 maximum.3) in
+    (maximum, range, safe l r y path range)
+
+-- A skipped reverse role has no live comparison trace. The conclusion
+-- holds for every compatible counterfactual fold on the supplied list.
+pub early_explicit : (l r : C.Marks) (p : F.Result)
+    (h : F.Candidate) (tail : List F.Candidate) (answers : F.Replies (h ∷ tail)) →
+    IsFinite p.0.weight → N.reverse_donor r.donor l.acceptor p.0.weight false →
+    Sources (h ∷ tail) → F.Calls F.seed (h ∷ tail) answers →
+    ¬ R.Better l r p (F.winner F.seed (h ∷ tail) answers)
+early_explicit l r p h tail answers finite gate sources calls =
+    let bound = explicit_safe l r R.stop h tail answers sources calls in
+    let stop = (R.roles l r p.0.weight (both_marked l.donor r.acceptor) false finite refl gate).1 in
+    R.early l r p (F.winner F.seed (h ∷ tail) answers) stop bound.2
+
+-- Saturation is attained. Opposite unit rays give cosine -1 and a
+-- constant derivative. The fold attaches the hydrogen at index 7.
+pub saturated :
+    let p : F.Candidate = (F.constant unit, 7) in
+    Source p × F.Calls F.seed [ p ] (true, tt) ×
+    (F.winner F.seed [ p ] (true, tt) ≡ (F.constant unit, some 7))
+unfolding tests val computes
+saturated =
+    let v : Inputs = record {
+        a = fin true 1 (pos 0); b = zero; c = zero;
+        x = unit; y = zero; z = zero; cosine = fin true 1 (pos 0); partial = zero;
+    } in
+    (inr (v, ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt),
+          ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), (refl, refl, refl)),
+     (refl, tt), refl)
+
+-- A tolerance alone permits this larger finite weight. This witness
+-- makes no assertion that the implemented switch could return it.
+pub budget_counterexample :
+    let over = fin false 4503599627370497 (negsuc 51) in
+    IsFinite over × (val unit < val over) × (abs (val over - val unit) < bit 42)
+unfolding tests val computes
+budget_counterexample = (tt, λ bad. bad, λ bad. bad)

@@ -1,0 +1,98 @@
+-- Snapshot a strict record without changing the state of a search chain.
+from Prim.Native.Nat use ◌<◌ as ◌<ₙ◌
+from DockRoundoff.Buffer use blank
+from DockRoundoff.Carry use Neg, pass
+from DockRoundoff.Chain use Lower, Seen, Trace, Valid, Winner, fold, history, minimum, replay
+from DockRoundoff.Distance use Inside, Pairs, count
+from DockRoundoff.Expansion use sq
+from DockRoundoff.Guarded use guarded_rmsd, walk
+from DockRoundoff.Mask use collect, counter, total_distance
+from DockRoundoff.Optimization use Bounded
+from Physics use below, improve, limit2, move, rmsd_hi, rmsd_lo, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use nat, 𝟙, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev append : Trace → Trace → Trace
+append [] qs = qs
+append (p ∷ ps) qs = p ∷ append ps qs
+
+pub continuous : (e b : Float) (ps qs : Trace)
+    → let mid = replay e b ps in replay mid.0 mid.1 qs ≡ replay e b (append ps qs)
+continuous e b [] qs = refl
+continuous e b (p ∷ ps) qs =
+    continuous (cond (move e p.0 p.1) p.0 e) (cond (improve b p.0) p.0 b) ps qs
+
+pub record_bounds : (e : Float) (prefix tail : Trace) → Good e → Valid prefix → Valid tail
+    → let mid = replay e e prefix in
+      let final = replay mid.0 mid.1 tail in
+      Winner mid.0 mid.1 (history [ e ] prefix) ×
+      Winner final.0 final.1 (history (history [ e ] prefix) tail)
+record_bounds e prefix tail E P T =
+    let mid = replay e e prefix in
+    let first = minimum e prefix E P in
+    (first, fold mid.0 mid.1 (history [ e ] prefix) tail first T)
+
+old_seen : (earlier : Float) (ns : List Float) (ps : Trace) → Seen earlier ns → Seen earlier (history ns ps)
+old_seen earlier ns [] H = H
+old_seen earlier ns (p ∷ ps) H = old_seen earlier (p.0 ∷ ns) ps (inr H)
+
+pub minimum_order : (best earlier : Float) (ns : List Float)
+    → Lower best ns → Seen earlier ns → val best ≤ val earlier
+minimum_order best earlier [] H present = absurd (false≢true present)
+minimum_order best earlier (x ∷ ns) H (inl first) =
+    subst (λ y. val best ≤ val y) (sym first) H.0
+minimum_order best earlier (x ∷ ns) H (inr later) =
+    minimum_order best earlier ns H.1 later
+
+abbrev retained : Bool → Type 0 → Type 0
+retained false similar = ⊥
+retained true similar = ¬ similar
+
+abbrev Iff : Type 0 → Type 0 → Type 0
+Iff a b = (a → b) × (b → a)
+
+skip_duplicate : (b : Bool) (similar strict near : Type 0)
+    → Iff (b ≡ true) strict → Iff similar near
+    → Iff (retained b similar) (strict × (¬ near))
+skip_duplicate false similar strict near E D =
+    (λ h. absurd h, λ h. false≢true (E.1 h.0))
+skip_duplicate true similar strict near E D =
+    (λ h. (E.0 refl, λ n. h (D.1 n)), λ h s. h.1 (D.0 s))
+
+pub retention_rule : (best earlier : Float) (similar near : Type 0)
+    → Good best → Good earlier → Iff similar near
+    → Iff (retained (below best earlier) similar) ((val best < val earlier) × (¬ near))
+retention_rule best earlier similar near B E D =
+    skip_duplicate (below best earlier) similar (val best < val earlier) near
+        (val_strict best earlier B.0 E.0,
+         λ h. true_of_T _ ((lt_iff best earlier B.0 E.0).1 h)) D
+
+-- Given the pair list for the final record and the stored prefix,
+-- characterize survival of this single comparison before pool truncation.
+pub history_cluster : (e : Float) (prefix tail : Trace) (ps : Pairs) (r n : Float)
+    → Good e → Valid prefix → Valid tail → Inside ps → Bounded r (nat 8) → Bounded n (nat 8192)
+    → val n ≡ count ps → 𝟙 ≤ val n → counter ps <ₙ 18446744073709551616
+    → let mid = replay e e prefix in
+      let final = replay mid.0 mid.1 tail in
+      let exact = Neg (pass (pos 0) (collect ps r (blank 161))) in
+      let similar = walk (rmsd_lo (limit2 r n) n) (rmsd_hi (limit2 r n) n) zero ps exact in
+      let survives = retained (below final.1 mid.1) similar in
+      (final ≡ replay e e (append prefix tail)) × (val final.1 ≤ val mid.1) ×
+      Iff survives ((val final.1 < val mid.1) × (¬ (total_distance ps < sq (val r) * count ps)))
+history_cluster e prefix tail ps r n E P T H A N c positive fits =
+    let mid = replay e e prefix in
+    let final = replay mid.0 mid.1 tail in
+    let (first, last) = record_bounds e prefix tail E P T in
+    let prior = old_seen mid.1 (history [ e ] prefix) tail first.4 in
+    let order = minimum_order final.1 mid.1 (history (history [ e ] prefix) tail) last.3 prior in
+    let d = guarded_rmsd ps r n H A N c positive fits in
+    (continuous e e prefix tail, order, retention_rule final.1 mid.1 _ _ last.1 first.1 d)

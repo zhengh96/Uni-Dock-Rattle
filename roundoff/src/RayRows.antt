@@ -1,0 +1,78 @@
+-- Combine the native tangent rounding residuals and perturbation of the
+-- geometric inputs. Use the separately certified sum for the hydrogen.
+from DockRoundoff.ExplicitGain use ideal
+from DockRoundoff.ExplicitTangent use Axis
+from DockRoundoff.RayGain use gain
+from DockRoundoff.RayLever use perturb
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Path use refl, ◌≡◌
+
+abbrev term : ℚ → Float → Float → Float → ℚ
+term k c u v = k *ᵣ (val v -ᵣ val c *ᵣ val u)
+
+embedded : (k : ℚ) (c u v : Float) →
+    rat {R = ℝ} (term k c u v) ≡ rat k * (rat (val v) - rat (val c) * rat (val u))
+embedded k c u v =
+    rw (rat-mul k (val v -ᵣ val c *ᵣ val u), rat-sub (val v) (val c *ᵣ val u),
+        rat-mul (val c) (val u)) refl
+
+lift : (x e : ℚ) → Q.abs x ≤ᵣ e → abs (rat {R = ℝ} x) ≤ rat e
+lift x e h = rw (← rat-abs ℝ_algebra x) (rat_mono _ _ h)
+
+outer : (d s : ℚ) (D : ℝ) → Q.abs (d -ᵣ s) ≤ᵣ bit 26 → abs (rat s - D) ≤ rat (bit 11)
+    → abs (rat d - D) ≤ rat (bit 11) + rat (bit 26)
+outer d s D h close =
+    let local : abs (rat {R = ℝ} d - rat s) ≤ rat (bit 26) =
+        rw (← rat-sub d s) (lift _ _ h) in
+    let facts = of_abs_le _ _ local & of_abs_le _ _ close in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+middle : (h s u : ℚ) (D A : ℝ) → Q.abs (h +ᵣ (s +ᵣ u)) ≤ᵣ bit 24 →
+    abs (rat s - D) ≤ rat (bit 11) → abs (rat u - A) ≤ rat (bit 11) →
+    abs (rat h + (D + A)) ≤ rat (bit 10) + rat (bit 24)
+middle h s u D A rounding left right =
+    let local : abs (rat {R = ℝ} h + (rat s + rat u)) ≤ rat (bit 24) =
+        rw (← rat-add s u, ← rat-add h (s +ᵣ u)) (lift _ _ rounding) in
+    let facts = of_abs_le _ _ local & of_abs_le _ _ left & of_abs_le _ _ right in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub Gain : Float → ℚ → Type 0
+Gain r q = (abs (rat {R = ℝ} (ideal (val r))) ≤ rat (nat 1500000)) ×
+           (abs (rat (ideal (val r)) - gain q) ≤ rat (bit 24))
+
+abbrev pub Rows : ℚ → ℚ → ℝ → ℝ → ℝ → Float → Float → Float → Type 0
+Rows l r t x y d h a =
+    let D = gain l * (y - t * x) in
+    let A = gain r * (x - t * y) in
+    (abs (rat (val d) - D) ≤ rat (bit 11) + rat (bit 26)) ×
+    (abs (rat (val h) + (D + A)) ≤ rat (bit 10) + rat (bit 24)) ×
+    (abs (rat (val a) - A) ≤ rat (bit 11) + rat (bit 26))
+
+pub compose : (l r : ℚ) (t x y : ℝ) (left right c u v d h a : Float)
+    → Gain left l → Gain right r
+    → abs t ≤ 𝟙 → abs (rat (val c) - t) ≤ rat (bit 32)
+    → abs x ≤ 𝟙 → abs y ≤ 𝟙
+    → abs (rat (val u) - x) ≤ rat (bit 36) → abs (rat (val v) - y) ≤ rat (bit 36)
+    → Axis left right c u v d h a → Rows l r t x y d h a
+compose l r t x y left right c u v d h a P K T delta X Y U V H =
+    let p = ideal (val left) in let k = ideal (val right) in
+    let s = term p c u v in let j = term k c v u in
+    let D = gain l * (y - t * x) in let A = gain r * (x - t * y) in
+    let first : abs (rat s - D) ≤ rat (bit 11) =
+        rw (embedded p c u v) (perturb _ _ _ _ _ _ _ _ P.0 P.1 T delta X Y U V) in
+    let last : abs (rat j - A) ≤ rat (bit 11) =
+        rw (embedded k c v u) (perturb _ _ _ _ _ _ _ _ K.0 K.1 T delta Y X V U) in
+    (outer (val d) s D H.0.1 first, middle (val h) s j D A H.1.1 first last,
+     outer (val a) j A H.2.1 last)

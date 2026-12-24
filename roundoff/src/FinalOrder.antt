@@ -1,0 +1,321 @@
+-- Final ranking uses input ordinals, independent of the earlier chain IDs.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌≤◌
+from DockRoundoff.Distance use Pairs
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RetentionSelection use Keys
+use DockRoundoff.RetentionSelection as R
+use DockRoundoff.ScoreOrder as O
+use DockRoundoff.ShortlistTail as S
+from Physics use accumulate, unit, zero as origin
+from RattleFloats.Ieee use Float, binary64, down, fin, inf, lt, nan, neg, sum, up
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos
+from RattleSep.Proofs.Ieee.Fits use add-fits
+from native.Bool use ltb
+from native.List use length
+from native.Nat use add_comm, mul_comm
+from reals.Rational.Rat use nat, ◌//◌
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, Permᴰ, [], ◌∷◌
+use std.List.Permᴰ as D
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Row : Type 0 where
+  pub intra : Float
+  pub inter : Float
+  pub penalty : Float
+  pub bias : Float
+
+abbrev pub Table : Type 0
+Table = ℕ → Row
+
+abbrev pub score : Row → Float
+score p = accumulate (accumulate p.intra p.inter) p.penalty
+
+abbrev pub value : Table → S.Score
+value f i = accumulate (score (f i)) (f i).bias
+
+-- The host checks bias + pose.score() before sorting by pose.score() + bias.
+-- Reverse only this final addition. In particular, keep the sign of zero.
+opposite : (a b c : ℕ) →
+    sum binary64 false a true b c ≡ sum binary64 true b false a c
+opposite a b c = go (ltb a b) (ltb b a) refl refl
+  where
+    go : (x y : Bool) → ltb a b ≡ x → ltb b a ≡ y →
+        sum binary64 false a true b c ≡ sum binary64 true b false a c
+    go true true h g = absurd (grind_qf only (h, g))
+    go true false h g = rw (h, g) refl
+    go false true h g = rw (h, g) refl
+    go false false h g =
+        let equal : a ≡ b = grind_qf only (h, g) in
+        rw (h, g, equal) refl
+
+reverse : (s t : Bool) (a b c : ℕ) →
+    sum binary64 s a t b c ≡ sum binary64 t b s a c
+reverse false false a b c = rw (add_comm a b) refl
+reverse false true a b c = opposite a b c
+reverse true false a b c = sym (opposite b a c)
+reverse true true a b c = rw (add_comm a b) refl
+
+commute : (x y : Float) → accumulate x y ≡ accumulate y x
+commute (fin s m e) (fin t n d) =
+    rw (mul_comm (down e) (down d))
+        (reverse s t (m * up e * down d) (n * up d * down e) (down d * down e))
+commute (fin _ _ _) (inf _) = refl
+commute (fin _ _ _) (nan _ _ _) = refl
+commute (inf _) (fin _ _ _) = refl
+commute (inf false) (inf false) = refl
+commute (inf false) (inf true) = refl
+commute (inf true) (inf false) = refl
+commute (inf true) (inf true) = refl
+commute (inf _) (nan _ _ _) = refl
+commute (nan _ _ _) (inf _) = refl
+commute (nan _ _ _) (fin _ _ _) = refl
+commute (nan _ _ _) (nan _ _ _) = refl
+
+pub guarded : (f : Table) (i : ℕ) →
+    IsFinite (accumulate (f i).bias (score (f i))) → Good (value f i)
+guarded f i h =
+    (subst IsFinite (commute (f i).bias (score (f i))) h,
+     add-fits binary64 (score (f i)) (f i).bias)
+
+abbrev pub ordinals : ℕ → ℕ → Keys
+ordinals start zero = []
+ordinals start (suc n) = start ∷ ordinals (suc start) n
+
+abbrev pub Passed : Table → Keys → Type 0
+Passed f [] = Unit
+Passed f (i ∷ xs) = IsFinite (accumulate (f i).bias (score (f i))) × Passed f xs
+
+valid : (f : Table) (xs : Keys) → Passed f xs → S.Valid (value f) xs
+valid f [] h = tt
+valid f (i ∷ xs) h = (guarded f i h.0, valid f xs h.1)
+
+move : (v : S.Score) {xs ys : Keys} → Permᴰ xs ys → S.Valid v xs → S.Valid v ys
+move v D.nil _ = tt
+move v (D.cons e d) h = (subst (λ i. Good (v i)) e h.0, move v d h.1)
+move v (D.swap e f) h =
+    (subst (λ i. Good (v i)) f h.1.0, (subst (λ i. Good (v i)) e h.0, h.1.1))
+move v (D.trans p q) h = move v q (move v p h)
+
+-- The complete key order handles -0 before +0, even for reversed ordinals.
+-- For identical keys the earlier input occurrence wins.
+abbrev pub Earlier : S.Score → ℕ → Keys → Type 0
+Earlier v i [] = Unit
+Earlier v i (j ∷ ys) =
+    O.Dominates v i j × (O.key v i ≡ O.key v j → i ≤ j) × Earlier v i ys
+
+abbrev pub Stable : S.Score → Keys → Type 0
+Stable v [] = Unit
+Stable v (i ∷ xs) = Earlier v i xs × Stable v xs
+
+earlier : (v : S.Score) (i : ℕ) (xs : Keys) →
+    S.Valid v (i ∷ xs) → O.Sorted v (i ∷ xs) → Earlier v i xs
+earlier v i [] h p = tt
+earlier v i (j ∷ ys) h p =
+    (O.priority v i j h.0 h.1.0 p.0.0, λ e. p.0.0.1 (omega only e),
+     earlier v i ys (h.0, h.1.1) (p.0.1, p.1.1))
+
+pub stable : (v : S.Score) (xs : Keys) → S.Valid v xs → O.Sorted v xs → Stable v xs
+stable v [] h p = tt
+stable v (i ∷ xs) h p = (earlier v i xs h p, stable v xs h.1 p.1)
+
+-- No positive radius means no conflicts. Compare the entire greedy
+-- mask with the feasible all-true alternative at the full list length.
+abbrev ones : Keys → R.Bits
+ones [] = []
+ones (i ∷ xs) = true ∷ ones xs
+
+clear : (f : R.Hit) (xs : Keys) → ((i : ℕ) → ¬ f i) → R.Avoid f xs (ones xs)
+clear f [] h = tt
+clear f (i ∷ xs) h = (h i, clear f xs h)
+
+room : (xs : Keys) → R.Room (length xs) (ones xs)
+room [] = tt
+room (i ∷ xs) = room xs
+
+packed : (d : R.Edge) (xs : Keys) → ((i j : ℕ) → ¬ d i j) → R.Packed d xs (ones xs)
+packed d [] h = tt
+packed d (i ∷ xs) h = (clear (d i) xs (h i), packed d xs h)
+
+universal : (xs : Keys) (bs : R.Bits) →
+    R.Priority (R.cap (length xs) bs) (ones xs) → R.emit xs bs ≡ xs
+universal [] bs h = refl
+universal (i ∷ xs) [] h = absurd h
+universal (i ∷ xs) (false ∷ bs) h = absurd h
+universal (i ∷ xs) (true ∷ bs) h = ap (λ ys. i ∷ ys) (universal xs bs h)
+
+abbrev pub full : (d : R.Edge) → R.Total d → Keys → R.Bits
+full d T xs = R.sweep d T R.empty S.start xs
+
+pub disabled : (d : R.Edge) (T : R.Total d) (xs : Keys) →
+    ((i j : ℕ) → ¬ d i j) → R.emit xs (full d T xs) ≡ xs
+disabled d T xs h =
+    let possible : R.Feasible d R.empty (length xs) xs (ones xs) =
+        (clear R.empty xs (λ i bad. bad), packed d xs h, room xs) in
+    universal xs (full d T xs) ((R.best d T R.empty S.start xs (length xs)).1 (ones xs) possible)
+
+-- Mirror the three shortcuts in rank_poses. No distance call in those
+-- branches is required for the equivalence to the full capped scan.
+abbrev pub shortlist : (d : R.Edge) → R.Total d → Bool → ℕ → Keys → Keys
+shortlist d T enabled zero xs = []
+shortlist d T enabled (suc zero) xs = R.take 1 xs
+shortlist d T enabled (suc (suc n)) [] = []
+shortlist d T enabled (suc (suc n)) [ i ] = [ i ]
+shortlist d T enabled (suc (suc n)) (i ∷ j ∷ xs) =
+    let ys = i ∷ j ∷ xs in
+    R.take (suc (suc n)) (cond enabled (R.emit ys (full d T ys)) ys)
+
+pub shortcuts : (d : R.Edge) (T : R.Total d) (enabled : Bool) (n : ℕ) (xs : Keys) →
+    ((i j : ℕ) → d i j → enabled ≡ true) →
+    R.emit xs (R.cap n (full d T xs)) ≡ shortlist d T enabled n xs
+shortcuts d T enabled zero xs h = R.prefix xs (full d T xs) zero
+shortcuts d T enabled (suc zero) [] h = refl
+shortcuts d T enabled (suc zero) (i ∷ xs) h = R.first d T i xs
+shortcuts d T enabled (suc (suc n)) [] h = refl
+shortcuts d T enabled (suc (suc n)) [ i ] h = refl
+shortcuts d T true (suc (suc n)) (i ∷ j ∷ xs) h =
+    R.prefix (i ∷ j ∷ xs) (full d T (i ∷ j ∷ xs)) (suc (suc n))
+shortcuts d T false (suc (suc n)) (i ∷ j ∷ xs) h =
+    let ys = i ∷ j ∷ xs in
+    R.prefix ys (full d T ys) (suc (suc n)) ∙ ap (R.take (suc (suc n)))
+        (disabled d T ys (λ a b e. false≢true (h a b e)))
+
+abbrev pub run : (d : R.Edge) → R.Total d → Bool → Bool → Table → ℕ → ℕ → Keys
+run d T true enabled f count limit = R.take limit (ordinals 0 count)
+run d T false enabled f count limit =
+    shortlist d T enabled limit (O.sort (value f) (ordinals 0 count))
+
+all_kept : (start count limit : ℕ) → count ≤ limit →
+    R.take limit (ordinals start count) ≡ ordinals start count
+all_kept start zero zero h = refl
+all_kept start zero (suc n) h = refl
+all_kept start (suc m) zero h = absurd (omega only h)
+all_kept start (suc m) (suc n) h =
+    ap (λ xs. start ∷ xs) (all_kept (suc start) m n (omega only h))
+
+pub external : (d : R.Edge) (T : R.Total d) (enabled : Bool) (f : Table) (count limit : ℕ) →
+    count ≤ limit → run d T true enabled f count limit ≡ ordinals 0 count
+external d T enabled f count limit h = all_kept 0 count limit h
+
+-- Tags can be arbitrary payloads, even with repeated labels. Pair them
+-- with the original ordinal rather than reindexing them after the sort.
+abbrev pub tagged : {A : Type 0} → (ℕ → A) → Keys → List (ℕ × A)
+tagged payload [] = []
+tagged payload (i ∷ xs) = (i, payload i) ∷ tagged payload xs
+
+pub carried : {A : Type 0} (payload : ℕ → A) {xs ys : Keys} →
+    Permᴰ xs ys → Permᴰ (tagged payload xs) (tagged payload ys)
+carried payload D.nil = D.nil
+carried payload (D.cons h p) = D.cons (ap (λ i. (i, payload i)) h) (carried payload p)
+carried payload (D.swap h g) = D.swap (ap (λ i. (i, payload i)) h) (ap (λ i. (i, payload i)) g)
+carried payload (D.trans a b) = D.trans (carried payload a) (carried payload b)
+
+requires_radius : (r : Float) (ps : Pairs) → Good r →
+    R.conflict r ps → lt origin r ≡ true
+unfolding val ◌//◌
+requires_radius r [] B h = true_of_T _ ((lt_iff origin r tt B.0).1 h)
+requires_radius r (p ∷ ps) B h = true_of_T _ ((lt_iff origin r tt B.0).1 h.0)
+
+filtered : (v : S.Score) (xs : Keys) (bs : R.Bits) →
+    S.Valid v xs → S.Valid v (R.emit xs bs)
+filtered v [] bs V = tt
+filtered v (i ∷ xs) [] V = tt
+filtered v (i ∷ xs) (true ∷ bs) V = (V.0, filtered v xs bs V.1)
+filtered v (i ∷ xs) (false ∷ bs) V = filtered v xs bs V.1
+
+abbrev pub Ordered : S.Score → Keys → Type 0
+Ordered v xs = O.Sorted v xs × Stable v xs
+
+-- Mask positions belong to the sorted list. Pair arguments and returned
+-- ordinals refer to the original list of pose occurrences.
+pub internal : (f : Table) (count limit : ℕ) (r n : Float) (pairs : R.Pairing)
+    (B : Bounded r (nat 8)) (H : (i j : ℕ) → R.Fit n (pairs i j)) →
+    let xs = ordinals 0 count in
+    let v = value f in
+    let ys = O.sort v xs in
+    let d = R.edges r pairs in
+    let T : R.Total d = λ i j. R.judge r n (pairs i j) B (H i j) in
+    let bs = R.cap limit (full d T ys) in
+    let out = run d T false (lt origin r) f count limit in
+    Passed f xs →
+    Permᴰ xs ys × Ordered v ys × R.Best d R.empty limit ys bs ×
+    ((other : R.Bits) → R.Best d R.empty limit ys other → bs ≡ other) ×
+    (R.emit ys bs ≡ out) × Ordered v out
+internal f count limit r n pairs B H ok =
+    let xs = ordinals 0 count in
+    let v = value f in
+    let ys = O.sort v xs in
+    let d = R.edges r pairs in
+    let T : R.Total d = λ i j. R.judge r n (pairs i j) B (H i j) in
+    let bs = R.cap limit (full d T ys) in
+    let p = O.ranked v xs in
+    let Y = move v p.0 (valid f xs ok) in
+    let b = R.select r n pairs ys limit B H in
+    let equal = shortcuts d T (lt origin r) limit ys
+        (λ i j. requires_radius r (pairs i j) B.0) in
+    let scan = R.emit ys bs in
+    let order = subst (O.Sorted v) (O.unchanged v xs bs) (O.ranked v scan).1 in
+    (p.0, (p.1, stable v ys Y p.1), b.0, b.2, equal,
+     subst (Ordered v) equal (order, stable v scan (filtered v ys bs Y) order))
+
+-- A strictly earlier position has priority even if its attached label
+-- is larger. Positive zero follows negative zero regardless of position.
+abbrev tied : Table
+tied zero = record { intra = fin false 3 (pos 0); inter = unit; penalty = origin;
+                     bias = fin true 1 (pos 2) }
+tied (suc _) = record { intra = origin; inter = origin; penalty = origin; bias = origin }
+
+abbrev signed : Table
+signed zero = tied 1
+signed (suc _) = record { intra = neg origin; inter = neg origin;
+                          penalty = neg origin; bias = neg origin }
+
+pub identity_tie :
+    (O.sort (value tied) (ordinals 0 2) ≡ [ 0, 1 ]) ×
+    (O.sort (value signed) (ordinals 0 2) ≡ [ 1, 0 ])
+identity_tie = (refl, refl)
+
+pub cancellation :
+    let big = fin false 1 (pos 60) in
+    let t : Row = record { intra = big; inter = neg big; penalty = unit; bias = origin } in
+    (score t ≡ unit) × (accumulate big (accumulate (neg big) unit) ≡ origin)
+cancellation = (refl, refl)
+
+-- The same three exact site positions as RetentionSelection.refill, now
+-- reached from a tied four-component score and with an external control.
+abbrev x : ℕ → Float
+x zero = origin
+x (suc zero) = fin false 3 (negsuc 1)
+x (suc (suc i)) = unit
+
+abbrev sites : R.Pairing
+sites i j = [ (x i, origin, origin, x j, origin, origin) ]
+
+abbrev fit : (i j : ℕ) → R.Fit unit (sites i j)
+fit zero zero = R.fits 0 0
+fit zero (suc zero) = R.fits 0 1
+fit zero (suc (suc j)) = R.fits 0 2
+fit (suc zero) zero = R.fits 1 0
+fit (suc zero) (suc zero) = R.fits 1 1
+fit (suc zero) (suc (suc j)) = R.fits 1 2
+fit (suc (suc i)) zero = R.fits 2 0
+fit (suc (suc i)) (suc zero) = R.fits 2 1
+fit (suc (suc i)) (suc (suc j)) = R.fits 2 2
+
+abbrev labels : ℕ → ℕ
+labels zero = 7
+labels (suc zero) = 1
+labels (suc (suc i)) = 4
+
+pub refill :
+    let d = R.edges unit sites in
+    let T : R.Total d = λ i j. R.judge unit unit (sites i j) R.radius (fit i j) in
+    (tagged labels (run d T false true tied 3 2) ≡ [ (0, 7), (2, 4) ]) ×
+    (tagged labels (run d T true true tied 3 3) ≡ [ (0, 7), (1, 1), (2, 4) ])
+refill =
+    let h = internal tied 3 2 unit unit sites R.radius fit (tt, (tt, (tt, tt))) in
+    (ap (tagged labels) (sym h.4 ∙ R.refill.1), refl)

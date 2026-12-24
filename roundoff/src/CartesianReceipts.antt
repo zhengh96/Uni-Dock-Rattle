@@ -1,0 +1,83 @@
+-- Equal energy words alone do not identify a native return. At each
+-- position compare the entire search tuple with the original journal.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianJoint as G
+use DockRoundoff.CartesianJournal as J
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWriteback as B
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+abbrev entry : J.Extra → I.Key → (mode : T.Mode) → T.Outcome mode →
+    List B.Hit → List B.Hit → Type 0
+entry extra k (T.intra factor) result hs tail = ⊥
+entry extra k (T.inter d f x y scale charged) (inl idle) hs tail = hs ≡ tail
+entry extra k (T.inter d f x y scale charged) (inr (surface, out)) hs tail =
+    let u = extra k in
+    let h : B.Hit = record { search = out; derivative = u.derivative; updated = u.updated; side = u.side } in
+    hs ≡ h ∷ tail
+
+abbrev pub Bound : J.Extra → (ps : List T.Prepared) → T.Journal ps → Type 0
+Bound extra [] log = Unit
+Bound extra (p ∷ ps) log =
+    entry extra (p.left_index, p.right_index) p.mode log.0.1
+        (J.hits extra (J.items (p ∷ ps) log)) (J.hits extra (J.items ps log.1)) ×
+    Bound extra ps log.1
+
+abbrev Every : J.Extra → List T.Prepared → Type 0
+Every extra ps = (log : T.Journal ps) → Bound extra ps log
+
+receipt : (extra : J.Extra) (m : R.Model) (k : I.Key) (c : R.Choice) (ps : List T.Prepared)
+    → Every extra ps → Every extra (R.prepend c (R.prepare m k) ps)
+receipt extra m k (R.prune x y z) ps rest log = rest log
+receipt extra m k R.visit ps rest ((delta, inl idle, z), tail) = (refl, rest tail)
+receipt extra m k R.visit ps rest ((delta, inr (surface, out), z), tail) = (refl, rest tail)
+
+pub external_receipts : (extra : J.Extra) (m : R.Model) (g : R.Grid) (ks : List I.Key)
+    → (log : T.Journal (R.batch m g ks)) → Bound extra (R.batch m g ks) log
+external_receipts extra m g [] log = tt
+external_receipts extra m g (k ∷ ks) log =
+    receipt extra m k (g k) (R.batch m g ks) (external_receipts extra m g ks) log
+
+abbrev pub Receipts : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → J.Extra → Type 0
+Receipts m g [] ys logs extra = Unit
+Receipts m g (i ∷ xs) ys logs extra =
+    Bound extra (R.batch m g (I.row i ys)) logs.0.1 × Receipts m g xs ys logs.1 extra
+
+pub rows : (m : R.Model) (g : R.Grid) (xs ys : List ℕ)
+    (logs : R.Logs m g xs ys) (extra : J.Extra) → Receipts m g xs ys logs extra
+rows m g [] ys logs extra = tt
+rows m g (i ∷ xs) ys logs extra =
+    (external_receipts extra m g (I.row i ys) logs.0.1, rows m g xs ys logs.1 extra)
+
+pub ledger : (m : R.Model) (g : R.Grid) (xs ys : List ℕ)
+    (logs : R.Logs m g xs ys) (wall : G.Wall) (extra : J.Extra) →
+    G.Layout m g xs ys logs wall extra (G.blocks m g xs ys logs wall extra) ×
+    Receipts m g xs ys logs extra
+ledger m g xs ys logs wall extra =
+    (G.layout m g xs ys logs wall extra, rows m g xs ys logs extra)
+
+abbrev direct : (t : L.Inputs) → I.Key → T.Outcome (T.intra t.intra) →
+    List W.Block → List W.Block → Type 0
+direct t k (inl idle) bs tail = bs ≡ tail
+direct t k (inr (surface, out)) bs tail = bs ≡ W.inner_pair k.0 k.1 out ∷ tail
+
+abbrev pub Internal : (t : L.Inputs) (ks : List I.Key) → T.Journal (L.batch t ks) → Type 0
+Internal t [] log = Unit
+Internal t (k ∷ ks) log =
+    direct t k log.0.1 (L.blocks (L.pairs t (k ∷ ks) log)) (L.blocks (L.pairs t ks log.1)) ×
+    Internal t ks log.1
+
+pub internal_receipts : (t : L.Inputs) (ks : List I.Key) (log : T.Journal (L.batch t ks))
+    → Internal t ks log
+internal_receipts t [] log = tt
+internal_receipts t (k ∷ ks) ((delta, inl idle, z), tail) =
+    (refl, internal_receipts t ks tail)
+internal_receipts t (k ∷ ks) ((delta, inr (surface, out), z), tail) =
+    (refl, internal_receipts t ks tail)

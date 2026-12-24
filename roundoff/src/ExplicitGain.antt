@@ -1,0 +1,138 @@
+-- The signed gain of one explicit direction ray on the open ramp.
+-- Bound the effect of rounding the denominator before the division.
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use explicit_lo, same, tangent_gain
+from RattleFloats.Ieee use Float, binary64, div, fin, mul, neg as flip
+from RattleFloats.Proofs.ErrorFree use div-fits, in_range, mul_good
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error, fl_error_of_result
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use
+    abs, computes, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌/◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from std.Bool use false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub width : ℚ
+width = 6899914909066481 // 9007199254740992
+
+abbrev pub ideal : ℚ → ℚ
+ideal r = neg 𝟙 / (width * r)
+
+abbrev minus : Float
+minus = fin true 1 (pos 0)
+
+abbrev denominator : Float → Float
+denominator r = mul binary64 (flip explicit_lo) r
+
+pub represented_width : val (flip explicit_lo) ≡ width
+unfolding val
+represented_width = refl
+
+-- The stored 1e-6 guard is slightly below the decimal number.
+pub minimum :
+    let m = fin false 4722366482869645 (negsuc 71) in
+    (99 // 100000000 ≤ val m) × (val m < 1 // 1000000)
+unfolding val computes
+minimum = (tt, λ bad. bad)
+
+-- An error budget of 2^-33 fails eighteen binary64 steps above the guard.
+pub tightening_fails :
+    let r = fin false 4722366482869663 (negsuc 71) in
+    Bounded r (nat 65536) × (99 // 100000000 ≤ val r) ×
+    (bit 33 < abs (val (tangent_gain r) - ideal (val r)))
+unfolding val computes tests
+tightening_fails = (((tt, tt), tt), tt, λ bad. bad)
+
+abbrev Stable : ℚ → ℚ → Type 0
+Stable x y = (3 // 4000000 ≤ x) × (73 // 100000000 ≤ y) × (abs (y - x) ≤ bit 52 * y)
+
+-- First recover a positive lower bound for the rounded product. At
+-- this magnitude the underflow term fits inside the extra relative bit.
+pub product : (r : Float) → Bounded r (nat 65536) → 99 // 100000000 ≤ val r →
+    Good (denominator r) × Stable (width * val r) (val (denominator r))
+product r R low =
+    let x = width * val r in
+    let y = val (denominator r) in
+    let floor : 3 // 4000000 ≤ x = lin low (reify atom) unfold follows in tt in
+    let high = R.1 & ≤-abs ℚ_algebra (val r) in
+    let exact = abs_of_nonneg ℚ_algebra x (lin floor (reify atom) unfold follows in tt) in
+    let w : Good (flip explicit_lo) = unfold tests in (tt, tt) in
+    let op = mul_good (flip explicit_lo) r w R.0
+        (rw represented_width (lin (exact & high) (reify atom) unfold follows in tt)) in
+    let eq : y ≡ fl binary64 x = rw (← represented_width) op.1 in
+    let bound : 73 // 100000000 ≤ y =
+        lin (floor & exact & fl_error binary64 x & eq) (reify atom) unfold follows in tt in
+    let mag = abs_of_nonneg ℚ_algebra y (lin bound (reify atom) unfold follows in tt) in
+    let err = fl_error_of_result binary64 x & eq & ap abs eq & mag & bound in
+    (op.0, (floor, bound, abs-≤ ℚ_algebra _ _
+        (lin err (reify atom) unfold follows in tt) (lin err (reify atom) unfold follows in tt)))
+
+-- For the exact quotient q of the already rounded denominator y,
+-- |q| y = 1. This avoids amplifying a global absolute product bound
+-- by two independent worst-case inverse lengths.
+pub inverse : (x y : ℚ) → Stable x y →
+    let p = neg 𝟙 / x in let q = neg 𝟙 / y in
+    (abs q ≤ nat 1400000) × (abs (p - q) ≤ bit 31)
+inverse x y h =
+    let p = neg 𝟙 / x in let q = neg 𝟙 / y in
+    let px : 𝟘 < x = lin h.0 (reify atom) unfold follows in tt in
+    let py : 𝟘 < y = lin h.1 (reify atom) unfold follows in tt in
+    let exact : p * x ≡ neg 𝟙 = lin (mul-inv_of_pos x px) (reify atom) unfold follows in tt in
+    let first : q * y ≡ neg 𝟙 = lin (mul-inv_of_pos y py) (reify atom) unfold follows in tt in
+    let one : abs (neg 𝟙) ≡ 𝟙 = unfold computes in ≤_antisymm _ _ tt tt in
+    let length = abs-mul ℚ_algebra q y ∙ ap (λ z. abs q * z) (abs_of_nonneg ℚ_algebra y (total y 𝟘 py)) in
+    let unit : abs q * y ≡ 𝟙 = sym length ∙ ap abs first ∙ one in
+    let eq : (p - q) * x ≡ q * (y - x) = lin (exact & first) (reify atom) unfold follows in tt in
+    let size = abs_nonneg ℚ_algebra q in
+    let loss : abs (p - q) * x ≤ bit 52 =
+        let scale = abs-mul ℚ_algebra (p - q) x ∙
+            ap (λ z. abs (p - q) * z) (abs_of_nonneg ℚ_algebra x (total x 𝟘 px)) in
+        rw (← scale, eq, abs-mul ℚ_algebra q (y - x))
+            (lin (size ✕ h.2 & unit) (reify atom) unfold follows in tt) in
+    (lin (size ✕ h.1 & unit) (reify atom) unfold follows in tt,
+     lin (abs_nonneg ℚ_algebra (p - q) ✕ h.0 & loss) (reify atom) unfold follows in tt)
+
+pub divide : (d : Float) → Good d → 73 // 100000000 ≤ val d →
+    let q = neg 𝟙 / val d in abs q ≤ nat 1400000 →
+    let k = div binary64 minus d in
+    Bounded k (nat 1500000) × (abs (val k - q) ≤ bit 32)
+divide d D floor bound =
+    let q = neg 𝟙 / val d in
+    let positive : 𝟘 < val d = lin floor (reify atom) unfold follows in tt in
+    let apart : ¬ (val d ≡ 𝟘) = λ e. positive (rw e (unfold computes in tt)) in
+    let room = in_range q (lin bound (reify atom) unfold follows in tt) in
+    let step = div_val binary64 minus d tt D.0 apart (unfold val in room) in
+    let k = val (div binary64 minus d) in
+    let eq : k ≡ fl binary64 q = unfold val in step.1 in
+    let round = eq & fl_error binary64 q & bound in
+    let mag = round & ≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q in
+    (((step.0, div-fits binary64 minus d), abs-≤ ℚ_algebra k _
+        (lin mag (reify atom) unfold follows in tt) (lin mag (reify atom) unfold follows in tt)),
+     abs-≤ ℚ_algebra _ _ (lin round (reify atom) unfold follows in tt)
+                         (lin round (reify atom) unfold follows in tt))
+
+pub gain : (r k : Float) → Bounded r (nat 65536) → 99 // 100000000 ≤ val r →
+    same k (tangent_gain r) → Bounded k (nat 1500000) × (abs (val k - ideal (val r)) ≤ bit 29)
+gain r k R low returned =
+    let d = denominator r in
+    let y = val d in
+    let q = neg 𝟙 / y in
+    let p = ideal (val r) in
+    let h = product r R low in
+    let exact = inverse (width * val r) y h.1 in
+    let out = divide d h.0 h.1.1 exact.0 in
+    let u = val (tangent_gain r) in
+    let err = out.1 & exact.1 & ≤-abs ℚ_algebra (u - q) & neg-≤-abs ℚ_algebra (u - q)
+            & ≤-abs ℚ_algebra (p - q) & neg-≤-abs ℚ_algebra (p - q) in
+    rw (same_finite k (tangent_gain r) out.0.0.0 returned)
+       (out.0, abs-≤ ℚ_algebra _ _ (lin err (reify atom) unfold follows in tt)
+                                   (lin err (reify atom) unfold follows in tt))

@@ -1,0 +1,10 @@
+{
+  "name": "proofs",
+  "mounts": {
+    "Rattle.gaussian.crate.proofs": ".",
+    "Rattle.core.specs": "../core",
+    "RattleGenerated": "../../../../toolchain/rattle/logic/generated",
+    "RattleSep": "../../../../toolchain/rattle/logic/sep",
+    "std": "../../../../toolchain/antt/lib"
+  }
+}

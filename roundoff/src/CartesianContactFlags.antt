@@ -1,0 +1,95 @@
+-- Pair eligibility is determined by markings, before radial or angular gates.
+-- All eight markings vary independently. Neither direction has priority in
+-- the mathematical predicate, even when both atoms can donate and accept.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.GradientNative as N
+from Physics use both_marked, complementary
+from std.Bool use Bool, So, and-eq-true_iff, and_comm, cond, false, false≢true,
+    or_comm, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ⊎_elim, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Marks : Type 0 where
+  pub hydro : Bool
+  pub aromatic : Bool
+  pub donor : Bool
+  pub acceptor : Bool
+
+abbrev pub Flags : Type 0
+Flags = Bool × Bool × Bool
+
+abbrev pub Donates : Marks → Marks → Type 0
+Donates x y = So x.donor × So y.acceptor
+
+abbrev pub Meaning : Marks → Marks → Flags → Type 0
+Meaning x y f =
+    (So f.0 ↔ (So x.hydro × So y.hydro)) ×
+    (So f.1 ↔ (So x.aromatic × So y.aromatic)) ×
+    (So f.2 ↔ (Donates x y ⊎ Donates y x))
+
+-- Use the three postconditions extracted from physics::contact_flags.
+abbrev pub Contract : Marks → Marks → Flags → Type 0
+Contract x y f =
+    N.contact_flags x.hydro x.aromatic x.donor x.acceptor
+        y.hydro y.aromatic y.donor y.acceptor f
+
+either : (a b : Bool) → So (a || b) ↔ (So a ⊎ So b)
+either true b = (λ _. inl refl, λ _. refl)
+either false b = (λ e. inr e, λ h. ⊎_elim (λ bad. absurd (false≢true bad)) (λ good. good) h)
+
+both : (a b c : Bool) → c ≡ both_marked a b → So c ↔ (So a × So b)
+both a b c h = subst (λ t. So t ↔ (So a × So b)) (sym h) (and-eq-true_iff a b)
+
+compatible : (x y : Marks) → So (complementary x.donor x.acceptor y.donor y.acceptor) ↔
+    (Donates x y ⊎ Donates y x)
+compatible x y =
+    let left = and-eq-true_iff x.donor y.acceptor in
+    let right = and-eq-true_iff x.acceptor y.donor in
+    let split = either (x.donor && y.acceptor) (x.acceptor && y.donor) in
+    (λ h. ⊎_elim (λ a. inl (left.0 a))
+                 (λ b. let pair = right.0 b in inr (pair.1, pair.0)) (split.0 h),
+     λ h. split.1 (⊎_elim (λ a. inl (left.1 a))
+                          (λ b. inr (right.1 (b.1, b.0))) h))
+
+pub classification : (x y : Marks) (f : Flags) → Contract x y f → Meaning x y f
+classification x y f result =
+    (both x.hydro y.hydro f.0 result.0, both x.aromatic y.aromatic f.1 result.1,
+     subst (λ t. So t ↔ (Donates x y ⊎ Donates y x)) (sym result.2) (compatible x y))
+
+pub exchange : (x y : Marks) (f g : Flags) → Contract x y f → Contract y x g → f ≡ g
+exchange x y f g xy yx =
+    let h = xy.0 ∙ and_comm x.hydro y.hydro ∙ sym yx.0 in
+    let a = xy.1 ∙ and_comm x.aromatic y.aromatic ∙ sym yx.1 in
+    let l = x.donor && y.acceptor in
+    let r = x.acceptor && y.donor in
+    let b = xy.2 ∙ or_comm l r ∙ ap (λ t. t || l) (and_comm x.acceptor y.donor) ∙
+            ap (λ t. (y.donor && x.acceptor) || t) (and_comm x.donor y.acceptor) ∙ sym yx.2 in
+    let slots : f ≡ g = λ i. (h i, a i, b i) in
+    slots
+
+-- Count enabled bond slots for this pair, independently of its gap.
+abbrev pub bond_slots : Flags → ℕ
+bond_slots f = cond f.2 1 0
+
+pub dual_once : (x y : Marks) (f : Flags) → Contract x y f →
+    Donates x y → Donates y x → bond_slots f ≡ 1
+dual_once x y f result forward reverse =
+    ap (λ b. cond b 1 0) ((classification x y f result).2.1 (inl forward))
+
+abbrev pub fields : T.Prepared → Flags
+fields p = (p.hydro, p.aromatic, p.bond)
+
+-- Each premise is a returned triple's contract, not an eligibility oracle.
+pub receptor_pair : (m : R.Model) (ligand receptor : ℕ → Marks) (k : I.Key) →
+    Contract (ligand k.0) (receptor k.1) (m.flags k) →
+    Meaning (ligand k.0) (receptor k.1) (fields (R.prepare m k))
+receptor_pair m ligand receptor k = classification (ligand k.0) (receptor k.1) (m.flags k)
+
+-- The internal loop uses ligand indices on both sides of the prepared pair.
+pub ligand_pair : (ligand : ℕ → Marks) (p : T.Prepared) →
+    Contract (ligand p.left_index) (ligand p.right_index) (fields p) →
+    Meaning (ligand p.left_index) (ligand p.right_index) (fields p)
+ligand_pair ligand p = classification (ligand p.left_index) (ligand p.right_index) (fields p)

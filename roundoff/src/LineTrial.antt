@@ -1,0 +1,233 @@
+-- One unbounded Workspace::minimize line search. Slots include trials
+-- skipped before evaluation. The caller supplies the search direction,
+-- callback results and the Boolean returned by each live Rattle call.
+from Prim.Native.Nat use ℕ, suc, zero as nil
+use DockRoundoff.Optimization as O
+from Physics use accept, accumulate, diff, product, square, threshold, unit, zero
+from RattleFloats.Ieee use Float, eq, fin, finite, inf, le, lt, neg
+from RattleFloats.Proofs.Bounds use T_of_true, val_strict
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc
+from native.List use length
+from reals.Rational.Rat use abs, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌, 𝟙
+from reals.Rational.RatFacts use <_irrefl
+from std.Bool use Bool, and-eq-true_iff, and-false, cond, false, true, true≢false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record State : Type 0 where
+  pub x : List Float
+  pub g : List Float
+  pub energy : Float
+
+pub record Trial : Type 0 where
+  pub next : State
+  pub returned : Bool
+  pub arm : Bool
+
+-- Consume the displacement that was actually tried. A shape mismatch
+-- cannot supply a negative prediction. Rust slices have the same length.
+abbrev pub slope : Float → List Float → List Float → List Float → Float
+slope p [] [] [] = p
+slope p (x ∷ xs) (g ∷ gs) (y ∷ ys) =
+    slope (accumulate p (product (diff y x) g)) xs gs ys
+slope p _ _ _ = zero
+
+abbrev pub predicted : State → Trial → Float
+predicted s a = slope zero s.x s.g a.next.x
+
+abbrev pub coordinates : List Float → Bool
+coordinates [] = true
+coordinates (x ∷ xs) = finite x && coordinates xs
+
+abbrev pub squares : Float → List Float → Float
+squares q [] = q
+squares q (v ∷ vs) = squares (accumulate q (square v)) vs
+
+abbrev pub norm : State → Float
+norm s = squares (neg zero) s.g
+
+-- The unbounded projection returns true. A None result and an uncalled
+-- evaluator need no evidence about their placeholder energy or gradient.
+abbrev pub live : State → Trial → Bool
+live s a = lt (predicted s a) zero &&
+    (coordinates a.next.x && (a.returned && finite a.next.energy))
+
+abbrev pub Contract : State → Trial → Type 0
+Contract s a = live s a ≡ true → a.arm ≡ accept s.energy a.next.energy (predicted s a)
+
+abbrev pub keep : State → Trial → Bool
+keep s a = live s a && (a.arm && finite (norm a.next))
+
+abbrev pub eligible : State → Trial → Bool
+eligible s a = live s a &&
+    (accept s.energy a.next.energy (predicted s a) && finite (norm a.next))
+
+pub matches : (s : State) (a : Trial) → Contract s a → keep s a ≡ eligible s a
+matches s a c = go (live s a) refl
+  where
+    go : (b : Bool) → live s a ≡ b →
+        (b && (a.arm && finite (norm a.next))) ≡
+        (b && (accept s.energy a.next.energy (predicted s a) && finite (norm a.next)))
+    go false h = refl
+    go true h = ap (λ z. z && finite (norm a.next)) (c h)
+
+abbrev pub Descent : State → Trial → Type 0
+Descent s a =
+    IsFinite a.next.energy × IsFinite (norm a.next) ×
+    (accept s.energy a.next.energy (predicted s a) ≡ true) ×
+    (val a.next.energy < val s.energy)
+
+pub decreases : (s : State) (a : Trial) → IsFinite s.energy →
+    eligible s a ≡ true → Descent s a
+decreases s a current admitted =
+    let e = s.energy in let n = a.next.energy in let p = predicted s a in
+    let test = accept e n p in
+    let gate = (and-eq-true_iff (live s a) (test && finite (norm a.next))).0 admitted in
+    let ok = (and-eq-true_iff test (finite (norm a.next))).0 gate.1 in
+    let pre = (and-eq-true_iff (lt p zero) (coordinates a.next.x && (a.returned && finite n))).0 gate.0 in
+    let reply = (and-eq-true_iff (coordinates a.next.x) (a.returned && finite n)).0 pre.1 in
+    let valid = T_of_true (finite n) ((and-eq-true_iff a.returned (finite n)).0 reply.1).1 in
+    let strict = ((and-eq-true_iff (lt n e) (le n (threshold e p))).0 ok.0).0 in
+    (valid, T_of_true (finite (norm a.next)) ok.1, ok.0, val_strict n e valid current strict)
+
+-- Reuse the existing Armijo error theorem only on its own bounded domain.
+pub margin : (s : State) (a : Trial) → Descent s a →
+    O.Energy s.energy → Good a.next.energy → O.Prediction (predicted s a) →
+    let bound = threshold s.energy (predicted s a) in
+    val a.next.energy ≤ val bound ×
+    abs (val bound - (val s.energy + (1 // 10000) * val (predicted s a))) ≤ (1 // 2147483648) * 𝟙
+margin s a d e n p = O.sufficient _ _ _ e n p d.2
+
+denied : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+denied false impossible = refl
+denied true impossible = absurd (impossible refl)
+
+pub equal : (s : State) (a : Trial) → IsFinite s.energy →
+    val a.next.energy ≡ val s.energy → eligible s a ≡ false
+equal s a old same = denied (eligible s a) λ hit.
+    <_irrefl (val s.energy)
+        (subst (λ t. t < val s.energy) same (decreases s a old hit).3)
+
+pub bad_norm : (s : State) (a : Trial) → finite (norm a.next) ≡ false → eligible s a ≡ false
+bad_norm s a bad =
+    let test = accept s.energy a.next.energy (predicted s a) in
+    ap (λ b. live s a && b) (ap (λ b. test && b) bad ∙ and-false test) ∙ and-false (live s a)
+
+abbrev pub scan : State → List Trial → Bool × State
+scan s [] = (false, s)
+scan s (a ∷ rest) = cond (keep s a) (true, a.next) (scan s rest)
+
+-- Stop demanding contracts once the host stops reading the trace.
+abbrev pub Calls : State → List Trial → Type 0
+Calls s [] = Unit
+Calls s (a ∷ rest) = Contract s a × (keep s a ≡ false → Calls s rest)
+
+abbrev pub Miss : State → List Trial → Type 0
+Miss s [] = Unit
+Miss s (a ∷ rest) = (eligible s a ≡ false) × Miss s rest
+
+pub rejected : (s : State) (a : Trial) (rest : List Trial) → Contract s a →
+    eligible s a ≡ false → scan s (a ∷ rest) ≡ scan s rest
+rejected s a rest c miss = rw (matches s a c ∙ miss) refl
+
+pub exhausted : (s : State) (rows : List Trial) → Calls s rows → Miss s rows →
+    scan s rows ≡ (false, s)
+exhausted s [] log misses = refl
+exhausted s (a ∷ rest) log misses =
+    rejected s a rest log.0 misses.0 ∙
+    exhausted s rest (log.1 (matches s a log.0 ∙ misses.0)) misses.1
+
+abbrev pub First : State → List Trial → Trial → Type 0
+First s [] winner = ⊥
+First s (a ∷ rest) winner =
+    ((a ≡ winner) × (eligible s a ≡ true)) ⊎ ((eligible s a ≡ false) × First s rest winner)
+
+abbrev pub Outcome : State → List Trial → (Bool × State) → Type 0
+Outcome s rows result =
+    (Miss s rows × (result ≡ (false, s))) ⊎
+    ((a : Trial) × First s rows a × (result ≡ (true, a.next)) × Descent s a)
+
+pub ordered : (s : State) (rows : List Trial) → IsFinite s.energy → Calls s rows →
+    Outcome s rows (scan s rows)
+ordered s [] finite_old log = inl (tt, refl)
+ordered s (a ∷ rest) finite_old log =
+    go (keep s a) refl (λ h. ordered s rest finite_old (log.1 h))
+  where
+    lift : eligible s a ≡ false → Outcome s rest (scan s rest) →
+        Outcome s (a ∷ rest) (scan s rest)
+    lift miss (inl (others, end)) = inl ((miss, others), end)
+    lift miss (inr (w, first, end, descent)) = inr (w, inr (miss, first), end, descent)
+
+    go : (b : Bool) → keep s a ≡ b → (keep s a ≡ false → Outcome s rest (scan s rest)) →
+        Outcome s (a ∷ rest) (cond b (true, a.next) (scan s rest))
+    go false h ih = lift (sym (matches s a log.0) ∙ h) (ih h)
+    go true h ih =
+        let passed = sym (matches s a log.0) ∙ h in
+        inr (a, inl (refl, passed), refl, decreases s a finite_old passed)
+
+-- Responses are indexed by alpha, distinct on these sixteen attempts.
+-- They cannot supply a replacement for the host-generated position.
+pub record Reply : Type 0 where
+  pub some : Bool
+  pub energy : Float
+  pub gradient : List Float
+  pub decision : Bool
+
+pub record Plan : Type 0 where
+  pub direction : List Float
+  pub reply : Float → Reply
+
+abbrev pub shift : Float → List Float → List Float → List Float
+shift alpha (x ∷ xs) (d ∷ ds) = diff x (product alpha d) ∷ shift alpha xs ds
+shift alpha _ _ = []
+
+abbrev pub attempt : State → Plan → Float → Trial
+attempt s p alpha =
+    let r = p.reply alpha in
+    record { next = record { x = shift alpha s.x p.direction; g = r.gradient; energy = r.energy };
+             returned = r.some; arm = r.decision }
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub schedule : ℕ → State → Plan → Float → List Trial
+schedule nil s p alpha = []
+schedule (suc n) s p alpha = attempt s p alpha ∷ schedule n s p (product alpha half)
+
+abbrev pub trials : State → Plan → List Trial
+trials s p = schedule 16 s p unit
+
+pub budget : (s : State) (p : Plan) → length (trials s p) ≡ 16
+budget s p = refl
+
+pub halved : (n : ℕ) (s : State) (p : Plan) (alpha : Float) →
+    Contract s (attempt s p alpha) → eligible s (attempt s p alpha) ≡ false →
+    scan s (schedule (suc n) s p alpha) ≡ scan s (schedule n s p (product alpha half))
+halved n s p alpha c miss = rejected s (attempt s p alpha) _ c miss
+
+abbrev pub search : State → Plan → Bool × State
+search s p = scan s (trials s p)
+
+pub unbounded : (s : State) (p : Plan) → IsFinite s.energy → Calls s (trials s p) →
+    Outcome s (trials s p) (search s p)
+unbounded s p = ordered s (trials s p)
+
+-- Both candidates decrease the stored energy from one to zero. An infinite
+-- gradient dismisses the full step, and the half step starts from zero.
+abbrev start : State
+start = record { x = [ zero ]; g = [ unit ]; energy = unit }
+
+abbrev script : Plan
+script = record { direction = [ unit ];
+    reply = λ alpha. record { some = true; energy = zero;
+        gradient = [ cond (eq alpha unit) (inf false) zero ]; decision = true } }
+
+pub witness :
+    Calls start (trials start script) ×
+    (eligible start (attempt start script unit) ≡ false) ×
+    (search start script ≡ (true, record { x = [ neg half ]; g = [ zero ]; energy = zero }))
+witness = ((λ live_first. refl, λ miss. (λ live_second. refl, λ bad. absurd (true≢false bad))),
+           refl, refl)

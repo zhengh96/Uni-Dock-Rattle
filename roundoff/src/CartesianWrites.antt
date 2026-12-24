@@ -1,0 +1,118 @@
+-- One Cartesian component, indexed by original ligand site.
+from Prim.Native.Nat use ℕ
+from Physics use accumulate, diff, step_direction, step_sum
+from RattleFloats.Ieee use Float
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Field : Type 0
+Field = ℕ → Float
+
+abbrev pub store : Field → ℕ → Float → Field
+store g i x j = cond (eqb j i) x (g j)
+
+pub at_site : (g : Field) (i : ℕ) (x : Float) → store g i x i ≡ x
+at_site g i x =
+    let same : eqb i i ≡ true = grind_qf in
+    ap (λ b. cond b x (g i)) same
+
+pub frame : (g : Field) (i : ℕ) (x : Float) (j : ℕ)
+    → j ≢ i → store g i x j ≡ g j
+frame g i x j apart =
+    let other : eqb j i ≡ false = grind_qf in
+    ap (λ b. cond b x (g j)) other
+
+-- Host add/sub are binary64 operations. A cone accumulates the rounded
+-- product only when its represented angular partial is nonzero.
+pub data Change : Type 0 where
+  plus minus : Float → Change
+  cone : Float → Float → Change
+
+abbrev pub effect : Change → Float → Float
+effect (plus v) old = accumulate old v
+effect (minus v) old = diff old v
+effect (cone angular derivative) old = step_sum angular old (step_direction angular derivative)
+
+abbrev pub Write : Type 0
+Write = ℕ × Change
+
+abbrev pub issue : Field → Write → Field
+issue g w = store g w.0 (effect w.1 (g w.0))
+
+abbrev pub execute : Field → List Write → Field
+execute g [] = g
+execute g (w ∷ ws) = execute (issue g w) ws
+
+-- Independent single-site reference. Filter before folding. In particular,
+-- changes at repeated destinations survive in their original order.
+abbrev pick : Bool → Change → List Change → List Change
+pick true c cs = c ∷ cs
+pick false c cs = cs
+
+abbrev pub history : ℕ → List Write → List Change
+history i [] = []
+history i (w ∷ ws) = pick (eqb i w.0) w.1 (history i ws)
+
+abbrev pub fold : Float → List Change → Float
+fold x [] = x
+fold x (c ∷ cs) = fold (effect c x) cs
+
+project_one : (i : ℕ) (g : Field) (w : Write) (cs : List Change) (b : Bool)
+    → eqb i w.0 ≡ b → fold (issue g w i) cs ≡ fold (g i) (pick b w.1 cs)
+project_one i g w cs false test =
+    ap (λ b. fold (cond b (effect w.1 (g w.0)) (g i)) cs) test
+project_one i g w cs true test =
+    let equal : i ≡ w.0 = grind_qf in
+    ap (λ b. fold (cond b (effect w.1 (g w.0)) (g i)) cs) test ∙
+    ap (λ j. fold (effect w.1 (g j)) cs) (sym equal)
+
+pub project : (i : ℕ) (g : Field) (ws : List Write)
+    → execute g ws i ≡ fold (g i) (history i ws)
+project i g [] = refl
+project i g (w ∷ ws) =
+    project i (issue g w) ws ∙ project_one i g w (history i ws) _ refl
+
+pub untouched : (i : ℕ) (g : Field) (ws : List Write)
+    → history i ws ≡ [] → execute g ws i ≡ g i
+untouched i g ws empty = project i g ws ∙ ap (fold (g i)) empty
+
+pub repeated : (g : Field) (i : ℕ) (a b : Change)
+    → execute g [ (i, a), (i, b) ] i ≡ effect b (effect a (g i))
+repeated g i a b =
+    let next = issue g (i, a) in
+    at_site next i (effect b (next i)) ∙ ap (effect b) (at_site g i (effect a (g i)))
+
+abbrev pub finish : Field → ℕ → Float → Field
+finish g i local = issue g (i, plus local)
+
+-- The row's local value is added to the live destination after all earlier
+-- writes, including any earlier donor's attached-site updates to i.
+pub preserve : (g : Field) (ws : List Write) (i : ℕ) (local : Float)
+    → finish (execute g ws) i local i ≡ accumulate (fold (g i) (history i ws)) local
+preserve g ws i local =
+    at_site (execute g ws) i (accumulate (execute g ws i) local) ∙
+    ap (λ old. accumulate old local) (project i g ws)
+
+abbrev pub internal : Field → ℕ → ℕ → Float → Field
+internal g i j v = execute g [ (i, plus v), (j, minus v) ]
+
+pub two_sites : (g : Field) (i j : ℕ) (v : Float) → i ≢ j
+    → (internal g i j v i ≡ accumulate (g i) v) ×
+      (internal g i j v j ≡ diff (g j) v) ×
+      ((k : ℕ) → k ≢ i → k ≢ j → internal g i j v k ≡ g k)
+two_sites g i j v apart =
+    let a = accumulate (g i) v in
+    let next = store g i a in
+    let b = diff (next j) v in
+    (frame next j b i apart ∙ at_site g i a,
+     at_site next j b ∙ ap (λ old. diff old v) (frame g i a j (λ eq. apart (sym eq))),
+     λ k ki kj. frame next j b k kj ∙ frame g i a k ki)
+
+-- Even if a malformed pair aliases, the second read sees the first
+-- rounded write. IEEE addition followed by subtraction can lose a bit.
+pub aliased : (g : Field) (i : ℕ) (v : Float)
+    → internal g i i v i ≡ diff (accumulate (g i) v) v
+aliased g i v = repeated g i (plus v) (minus v)

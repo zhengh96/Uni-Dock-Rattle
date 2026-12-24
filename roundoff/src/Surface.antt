@@ -1,0 +1,79 @@
+-- Separation of the stored atomic surfaces, including both rounded operations.
+from DockRoundoff.Cap use Within
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Norm use norm_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Root use rounded_root
+from Physics use accumulate, diff, radius
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, add_good, sub_good
+from RattleFloats.Proofs.FloatOps use root_squares
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-sub
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+use RattleFloats.Solve.Real as L
+from RattleFloats.Value use fl, root, val
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as Real
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, ≤_of_squares
+
+abbrev pub Atomic : Float → Type 0
+Atomic x = Good x × (17 // 16 ≤ val x) × (val x ≤ 5 // 2)
+
+contact_root : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ nat 65
+    → val (radius s) ≤ 81 // 10
+contact_root s good pos limit =
+    let h : root (val s) ≤ 129 // 16 = ≤_of_squares ℚ_algebra _ _ (unfold computes in tt)
+        (lin ((root_squares _ pos).0 & limit) (reify atom) unfold follows in tt) in
+    let (_, _, close) = rounded_root s good pos (lin limit (reify atom) unfold follows in tt) in
+    lin (h & close) (reify atom) unfold follows in tt
+
+pub rounded_gap : (r a b : Float) → Good r → 𝟘 ≤ val r → val r ≤ 81 // 10 → Atomic a → Atomic b
+    → let g = diff r (accumulate a b) in
+      Bounded g (nat 6) × Within g (val r - (val a + val b)) (bit 47)
+rounded_gap r a b good pos limit A B =
+    let x = val a + val b in
+    let bounds = A.1 & A.2 & B.1 & B.2 in
+    let m = abs-≤ ℚ_algebra x (nat 5) (lin bounds (reify atom) unfold follows in tt)
+        (lin bounds (reify atom) unfold follows in tt) in
+    let (ab, eq) = add_good a b A.0 B.0 (lin m (reify atom) unfold follows in tt) in
+    let h = bounds & m & fl_error binary64 x & pos & limit in
+    let y = val r - val (accumulate a b) in
+    let d : abs y ≤ nat 6 = rw eq (abs-≤ ℚ_algebra _ _
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)) in
+    let (ok, round) = sub_good r (accumulate a b) good ab (lin d (reify atom) unfold follows in tt) in
+    let z = val r - fl binary64 x in
+    let f : abs z ≤ nat 6 = abs-≤ ℚ_algebra _ _
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let all = h & f & fl_error binary64 z in
+    ((ok, rw (round, eq) (abs-≤ ℚ_algebra _ _
+        (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt))),
+     (ok, rw (round, eq) (abs-≤ ℚ_algebra _ _
+        (lin all (reify atom) unfold follows in tt) (lin all (reify atom) unfold follows in tt))))
+
+pub surface_error : (q : ℚ) (s a b : Float) → Good s → val s ≤ nat 65
+    → Envelope q (val s) (bit 49) (bit 95) → Atomic a → Atomic b
+    → let g = diff (radius s) (accumulate a b) in
+      Bounded g (nat 6) × Real.◌≤◌
+        (Real.abs (Real.◌-◌ (Real.rat {R = ℝ} (val g))
+            (Real.◌-◌ (sqrt (Real.rat q)) (Real.rat (val a + val b))))) (Real.rat (bit 37))
+surface_error q s a b good small env A B =
+    let (ok, pos, err) = norm_error q s good (lin (small & env) (reify atom) unfold follows in tt) env in
+    let lim = contact_root s good env.1 small in
+    let (bounded, gap) = rounded_gap (radius s) a b ok.0 pos lim A B in
+    let u = val (radius s) in
+    let v = val a + val b in
+    let estimate = lift_error _ (u - v) (bit 47) gap in
+    let lifted : Real.◌≤◌ (Real.abs (Real.◌-◌
+        (Real.rat {R = ℝ} (val (diff (radius s) (accumulate a b))))
+        (Real.◌-◌ (Real.rat u) (Real.rat v)))) (Real.rat (bit 47)) =
+        rw (← rat-sub u v) estimate in
+    let facts = L.◌&◌ (of_abs_le _ _ lifted) (of_abs_le _ _ err) in
+    (bounded, abs_le _ _ (L.lin facts (reify L.atom) unfold L.follows in tt)
+        (L.lin facts (reify L.atom) unfold L.follows in tt))

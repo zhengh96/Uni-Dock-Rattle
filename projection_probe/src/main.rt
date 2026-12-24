@@ -1,0 +1,46 @@
+#![dialect(Rust)]
+
+// RR-16 diagnostic. Use the production parser, ordered trial, objective and projection.
+use physics::input::parse;
+use physics::objective::{Bias, RING, Search};
+use physics::pose::Pose;
+use std::io::{self, Read};
+
+fn run(data: &str) -> Option<()> {
+    let batch = parse(data).ok()?;
+    if batch.inputs.len() != 1 { return None; }
+    let mol = &batch.inputs[0];
+    let rot = &mol.rotations;
+    if rot.len() != 2 { return None; }
+    for t in rot {
+        let points = t.atoms.map(|i| mol.xyz[i]);
+        let actual = physics::torsion::dihedral(points)?.0;
+        if (actual - t.start).abs() > 1.0e-12 { return None; }
+    }
+    let obj = Search {
+        rec: &batch.receptor, lig: &mol.ligand, weights: physics::vina::SEARCH,
+        angular: batch.angular, inner: None, anchors: &[], rings: &[],
+        ring_weights: RING, bias: Bias::Off,
+    };
+    let base = Pose::initial(&mol.xyz, rot);
+    let mut trial = base.clone();
+    let mut g = vec![[0.0; 3]; mol.xyz.len()];
+    let mut energy = [0.0; 3];
+    let mut derivative = [0.0; 2];
+    let step = 1.0 / 262144.0;
+    for (j, alpha) in [-step, 0.0, step].into_iter().enumerate() {
+        let u = [alpha, std::f64::consts::FRAC_PI_2];
+        trial.trial(&base, rot, true, &u)?;
+        energy[j] = obj.cartesian(&trial.xyz, &mut g);
+        if j == 1 { trial.project(rot, true, &u, &g, &mut derivative, 0.0)?; }
+    }
+    println!("{} {} {} {}", energy[0].to_bits(), energy[1].to_bits(),
+             energy[2].to_bits(), derivative[0].to_bits());
+    Some(())
+}
+
+fn main() -> u8 {
+    let mut data = String::new();
+    if io::stdin().read_to_string(&mut data).is_err() { return 1; }
+    if run(&data).is_some() { 0 } else { 2 }
+}

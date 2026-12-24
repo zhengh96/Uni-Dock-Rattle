@@ -1,0 +1,228 @@
+-- The signed Cartesian Gaussian, over exact reals. Coordinates are
+-- displacements from a fixed target. The precision k is 1 / variance.
+from DockAnalysis.Geometry use Vector, Velocity, dot, dot_slope
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.Exp use exp, exp-add, exp-pos, exp_deriv
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, mul-one, mul-pos, reify
+from reals.Field.Strict use inv-pos, inv_unique
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Bool use Bool, cond, false, true
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub energy : ℝ → ℝ → Vector → ℝ
+energy a k d = a * exp (neg k * dot d d)
+
+abbrev pub partial : ℝ → ℝ → ℝ → ℝ
+partial x k e = neg (𝟙 + 𝟙) * x * k * e
+
+abbrev pub gradient : ℝ → ℝ → Vector → Vector
+gradient a k d =
+    let e = energy a k d in
+    (partial d.0 k e, partial d.1 k e, partial d.2 k e)
+
+-- Multiplication by the indicated reciprocal models exact division.
+abbrev pub reciprocal : (s : ℝ) → 𝟘 < s → ℝ
+reciprocal s pos = inv s (inr pos)
+
+pub precision : (s v : ℝ) (pos : 𝟘 < s) (positive : 𝟘 < v) → v ≡ s * s →
+    reciprocal v positive ≡ reciprocal s pos * reciprocal s pos
+precision s v pos positive width =
+    let i = reciprocal s pos in
+    let fix = mul-inv s (inr pos) in
+    let square : v * (i * i) ≡ 𝟙 =
+        rw (width, regroup s i, fix) (mul-one 𝟙) in
+    inv_unique v (i * i) (inr positive) square
+  where
+    regroup : (s i : ℝ) → s * s * (i * i) ≡ s * i * (s * i)
+    regroup = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub quarter : Vector → ℝ → ℝ
+quarter d i =
+    let u = d.0 * i in
+    let v = d.1 * i in
+    let w = d.2 * i in
+    neg (rat (1 // 4)) * ((u * u + v * v) + w * w)
+
+abbrev pub four : ℝ → ℝ
+four t = t * t * t * t
+
+pub exponent : (d : Vector) (i : ℝ) →
+    four (exp (quarter d i)) ≡ exp (neg (i * i) * dot d d)
+exponent d i =
+    let h = quarter d i in
+    rw (← exp-add h h, ← exp-add (h + h) h, ← exp-add (h + h + h) h)
+      (ap exp (combine d.0 d.1 d.2 i))
+  where
+    combine : (x y z i : ℝ) →
+        let d : Vector = (x, y, z) in
+        let h = quarter d i in
+        h + h + h + h ≡ neg (i * i) * dot d d
+    combine = over (algebra ℝ) 4 _ λ ρ.
+        simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- The two predicates selecting the product and scale orders can vary
+-- independently on each axis. Their thresholds do not enter the identity.
+abbrev pub product : Bool → ℝ → ℝ → ℝ → ℝ
+product raw x i p = cond raw ((x * p) * i) ((x * i) * p)
+
+pub product_order : (raw : Bool) (x i p : ℝ) → product raw x i p ≡ (x * i) * p
+product_order true = over (algebra ℝ) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+product_order false = λ x i p. refl
+
+abbrev pub scale : Bool → ℝ → ℝ → ℝ → ℝ
+scale early b q t =
+    let n = neg (𝟙 + 𝟙) in
+    cond early (n * b * q * t * t) (b * t * t * (n * q))
+
+pub scale_order : (early : Bool) (b q t : ℝ) →
+    scale early b q t ≡ neg (𝟙 + 𝟙) * b * q * t * t
+scale_order true = λ b q t. refl
+scale_order false = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub Choices : Type 0
+Choices = Bool × Bool × Bool
+
+abbrev pub axis : Choices → ℝ → ℝ → ℝ → ℝ → ℝ
+axis choices a x i t =
+    let q = t * i in
+    let p = a * t in
+    let u = x * i in
+    cond choices.0 (neg (𝟙 + 𝟙) * u * q * t * t * t * a)
+        (scale choices.2 (product choices.1 x i p) q t)
+
+pub axis_order : (choices : Choices) (a x i t : ℝ) →
+    axis choices a x i t ≡ partial x (i * i) (a * four t)
+axis_order (true, raw, early) = over (algebra ℝ) 4 _ λ ρ.
+    simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+axis_order (false, raw, early) = λ a x i t.
+    let b = product raw x i (a * t) in
+    scale_order early b (t * i) t ∙
+        ap (λ v. neg (𝟙 + 𝟙) * v * (t * i) * t * t) (product_order raw x i (a * t)) ∙
+        group a x i t
+  where
+    group : (a x i t : ℝ) →
+        neg (𝟙 + 𝟙) * ((x * i) * (a * t)) * (t * i) * t * t ≡ partial x (i * i) (a * four t)
+    group = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- Differentiate the independent potential, not the factorized program.
+-- Squared distance avoids a singular norm derivative at the centre.
+mod _ {κ} {D : ℝ → Type κ} where
+  fixed : (v x : ℝ) (h : D x) → DerivAt (λ y (k : D y). v) x h 𝟘
+  fixed v x h = DerivAt-of_DerivEverywhere (λ _. v) (λ _. 𝟘) (λ a b. constant v) x h
+
+  varying : (x : ℝ) (h : D x) → DerivAt (λ y (k : D y). y) x h 𝟙
+  varying x h = DerivAt-of_DerivEverywhere (λ u. u) (λ _. 𝟙) (λ a b. identity) x h
+
+  pub along : (a k : ℝ) (d : (y : ℝ) → D y → Vector) (x : ℝ) (h : D x) (v : Vector) →
+      Velocity d x h v →
+      DerivAt (λ y b. energy a k (d y b)) x h (dot (gradient a k (d x h)) v)
+  along a k d x h v velocity =
+      let sq = λ (y : ℝ) (b : D y). dot (d y b) (d y b) in
+      let arg = λ (y : ℝ) (b : D y). neg k * sq y b in
+      let ds = dot_slope d d x h v v velocity velocity in
+      let dg = DerivAt-mul (λ y b. neg k) sq x h _ _ (fixed (neg k) x h) ds in
+      let de = DerivAt-after (λ u (b : u ≡ u). exp u) arg (λ y b. refl) x h _ _
+          (DerivAt-of_DerivEverywhere exp exp exp_deriv (arg x h) refl) dg in
+      let de₀ = DerivAt-mul (λ y b. a) (λ y b. exp (arg y b)) x h _ _ (fixed a x h) de in
+      let p = d x h in
+      DerivAt-same _ x h _ _
+          (group a k (exp (arg x h)) p.0 p.1 p.2 v.0 v.1 v.2) de₀
+    where
+      group : (a k e x y z u v w : ℝ) →
+          let p : Vector = (x, y, z) in
+          let t : Vector = (u, v, w) in
+          let g : Vector = (partial x k (a * e), partial y k (a * e), partial z k (a * e)) in
+          𝟘 * e + a * (e * (𝟘 * dot p p + neg k * (dot t p + dot p t))) ≡ dot g t
+      group = over (algebra ℝ) 9 _ λ ρ.
+          simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub Partials : ℝ → ℝ → Vector → Vector → Type 1
+Partials a k d g =
+    DerivAt (λ u (h : Unit {0}). energy a k (u, d.1, d.2)) d.0 tt g.0 ×
+    DerivAt (λ u (h : Unit {0}). energy a k (d.0, u, d.2)) d.1 tt g.1 ×
+    DerivAt (λ u (h : Unit {0}). energy a k (d.0, d.1, u)) d.2 tt g.2
+
+pub partials : (a k : ℝ) (d : Vector) → Partials a k d (gradient a k d)
+partials a k d =
+    let g = gradient a k d in
+    let dx : ℝ → Unit {0} → Vector = λ u h. (u, d.1, d.2) in
+    let dy : ℝ → Unit {0} → Vector = λ u h. (d.0, u, d.2) in
+    let dz : ℝ → Unit {0} → Vector = λ u h. (d.0, d.1, u) in
+    (DerivAt-same _ d.0 tt _ _ (first g.0 g.1 g.2)
+       (along a k dx d.0 tt (𝟙, 𝟘, 𝟘)
+          (varying d.0 tt, fixed d.1 d.0 tt, fixed d.2 d.0 tt)),
+     DerivAt-same _ d.1 tt _ _ (second g.0 g.1 g.2)
+       (along a k dy d.1 tt (𝟘, 𝟙, 𝟘)
+          (fixed d.0 d.1 tt, varying d.1 tt, fixed d.2 d.1 tt)),
+     DerivAt-same _ d.2 tt _ _ (third g.0 g.1 g.2)
+       (along a k dz d.2 tt (𝟘, 𝟘, 𝟙)
+          (fixed d.0 d.2 tt, fixed d.1 d.2 tt, varying d.2 tt)))
+  where
+    first : (x y z : ℝ) → x * 𝟙 + y * 𝟘 + z * 𝟘 ≡ x
+    first = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    second : (x y z : ℝ) → x * 𝟘 + y * 𝟙 + z * 𝟘 ≡ y
+    second = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    third : (x y z : ℝ) → x * 𝟘 + y * 𝟘 + z * 𝟙 ≡ z
+    third = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub Orders : Type 0
+Orders = Choices × Choices × Choices
+
+abbrev pub components : Orders → ℝ → ℝ → ℝ → Vector → Vector
+components order a i t d =
+    (axis order.0 a d.0 i t, axis order.1 a d.1 i t, axis order.2 a d.2 i t)
+
+abbrev pub value : ℝ → ℝ → ℝ
+value a t = a * t * t * t * t
+
+pub value_order : (a t : ℝ) → value a t ≡ a * four t
+value_order = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+-- The ordinary branch can divide the energy before or after doubling.
+abbrev pub ordinary : Bool → ℝ → ℝ → ℝ → ℝ
+ordinary divide_first x k e =
+    let n = neg (𝟙 + 𝟙) in
+    cond divide_first (n * (e * k)) (n * e * k) * x
+
+pub ordinary_order : (divide_first : Bool) (x k e : ℝ) →
+    ordinary divide_first x k e ≡ partial x k e
+ordinary_order true = over (algebra ℝ) 3 _ λ ρ.
+    simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+ordinary_order false = over (algebra ℝ) 3 _ λ ρ.
+    simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- t/s is strictly positive over the reals. The machine's zero guard
+-- requires separate underflow analysis, even when the inputs are finite.
+pub real_anchor : (a s : ℝ) (pos : 𝟘 < s) (d : Vector) (order : Orders) →
+    let v = s * s in
+    let k = reciprocal v (mul-pos s s pos pos) in
+    let i = reciprocal s pos in
+    let t = exp (quarter d i) in
+    let g = components order a i t d in
+    (𝟘 < t * i) × (value a t ≡ energy a k d) ×
+    (g ≡ gradient a k d) × Partials a k d g
+real_anchor a s pos d order =
+    let v = s * s in
+    let positive = mul-pos s s pos pos in
+    let k = reciprocal v positive in
+    let i = reciprocal s pos in
+    let t = exp (quarter d i) in
+    let ki = precision s v pos positive refl in
+    let factorized : energy a k d ≡ a * four t =
+        rw ki (ap (λ e. a * e) (sym (exponent d i))) in
+    let scalar : (choice : Choices) (x : ℝ) →
+            axis choice a x i t ≡ partial x k (energy a k d) =
+        λ choice x. rw (factorized, ki) (axis_order choice a x i t) in
+    let together : components order a i t d ≡ gradient a k d =
+        λ j. (scalar order.0 d.0 j, scalar order.1 d.1 j, scalar order.2 d.2 j) in
+    (mul-pos t i (exp-pos _) (inv-pos s (inr pos) pos),
+     value_order a t ∙ sym factorized, together, subst (Partials a k d) (sym together) (partials a k d))

@@ -1,0 +1,97 @@
+-- Scale the error near the normal-square guard without dividing by a
+-- potentially vanishing determinant. The squared norm has units of Å⁴.
+from DockRoundoff.CartesianWallArithmetic use sides
+from DockRoundoff.DihedralMargin use Decisions
+from DockRoundoff.DihedralMinor use Normal, times
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Spatial use spatial
+use Physics as P
+from Physics use accumulate, dot3, same
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use add_good, mul_good
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-add, abs_of_nonneg, abs-≤
+
+-- Expand both squares (x ± 2^16 (y-x))² to control the mixed term.
+pub component : (x y : ℚ) → abs (y - x) ≤ bit 44 →
+    Envelope (x * x) (y * y) (bit 16) (bit 71)
+component x y error =
+    let d = y - x in
+    let bound = times d d _ _ error error & sides (d * d) & square d in
+    let facts = bound & square (x + nat 65536 * d) & square (x - nat 65536 * d) in
+    (square x, square y, lin facts (reify atom) unfold follows in tt,
+        lin facts (reify atom) unfold follows in tt)
+
+-- For a well-separated plane use a different Young inequality.
+-- The guard envelope is retained for nearly collinear points.
+pub precise_component : (x y : ℚ) → abs (y - x) ≤ bit 44 →
+    Envelope (x * x) (y * y) (bit 41) (bit 46)
+precise_component x y error =
+    let d = y - x in
+    let bound = times d d _ _ error error & sides (d * d) & square d in
+    let facts = bound & square (x + nat 2199023255552 * d) & square (x - nat 2199023255552 * d) in
+    (square x, square y, lin facts (reify atom) unfold follows in tt,
+        lin facts (reify atom) unfold follows in tt)
+
+abbrev pub Relative : ℚ → ℚ → Type 0
+Relative q s = bit 2 ≤ q → abs (s - q) ≤ bit 40 * q
+
+pub relative_square : (a b c u v w s : ℚ) →
+    Envelope a u (bit 41) (bit 46) → Envelope b v (bit 41) (bit 46) →
+    Envelope c w (bit 41) (bit 46) →
+    Envelope (u + v + w) s (bit 49) (bit 95) → Relative (a + b + c) s
+relative_square a b c u v w s A B C env floor =
+    let facts = A & B & C & env & floor in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                         (lin facts (reify atom) unfold follows in tt)
+
+squares : (a : Float) (x : ℚ) → Normal a x →
+    let u = val a in let r = P.square a in
+    Good r × (abs (val r) ≤ nat 2810) × Envelope (u * u) (val r) (bit 50) (bit 99)
+squares a x A =
+    let u = val a in let q = u * u in
+    let size = times u u _ _ A.1 A.1 in
+    let op = mul_good a a A.0 A.0 (lin size (reify atom) unfold follows in tt) in
+    let facts = fl_error binary64 q & size & sides q & square u & abs_of_nonneg ℚ_algebra q (square u) in
+    (op.0, rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                       (lin facts (reify atom) unfold follows in tt)),
+     (square u, rw op.1 (fl_nonneg binary64 _ (square u)),
+     rw op.1 (lin facts (reify atom) unfold follows in tt),
+     rw op.1 (lin facts (reify atom) unfold follows in tt)))
+
+pub norm : (a b c out : Float) (x y z : ℚ) → Normal a x → Normal b y → Normal c z →
+    same out (dot3 a b c a b c) →
+    Good out × Envelope (x * x + y * y + z * z) (val out) (bit 15) (bit 69) ×
+    Relative (x * x + y * y + z * z) (val out)
+norm a b c out x y z A B C post =
+    let X = squares a x A in let Y = squares b y B in let Z = squares c z C in
+    let r = P.square a in let s = P.square b in let t = P.square c in
+    let sum = accumulate r s in
+    let size = abs-add ℚ_algebra (val r) (val s) & X.1 & Y.1 in
+    let first = add_good r s X.0 Y.0 (lin size (reify atom) unfold follows in tt) in
+    let q = val r + val s in
+    let facts = size & sides q & fl_error binary64 q in
+    let fit : abs (val sum) ≤ nat 5621 = rw first.1 (abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt)) in
+    let room = abs-add ℚ_algebra (val sum) (val t) & fit & Z.1 in
+    let last = add_good sum t first.0 Z.0 (lin room (reify atom) unfold follows in tt) in
+    let word = same_finite out (dot3 a b c a b c) last.0.0 post in
+    let u = val a in let v = val b in let w = val c in
+    let env = spatial (u * u) (v * v) (w * w) r s t X.0 Y.0 Z.0 first.0 last.0 X.2 Y.2 Z.2 in
+    let all = env & component x u A.2 & component y v B.2 & component z w C.2 in
+    let sharp = relative_square _ _ _ _ _ _ _ (precise_component x u A.2)
+        (precise_component y v B.2) (precise_component z w C.2) env in
+    rw word (last.0, (lin all (reify atom) unfold follows in tt, env.1,
+        lin all (reify atom) unfold follows in tt, lin all (reify atom) unfold follows in tt), sharp)
+
+pub separate : (q s : ℚ) → Envelope q s (bit 15) (bit 69) → Decisions q s (bit 15) (bit 69)
+separate q s env =
+    (λ low. lin (env.3 & low) (reify atom) unfold follows in tt,
+     λ high. lin (env.2 & high) (reify atom) unfold follows in tt)

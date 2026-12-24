@@ -1,0 +1,113 @@
+-- Non-pair calls. The input plan fixes a slot for each compulsory
+-- outer addition. In particular a disabled bias still contributes +0.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.GradientNative as N
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub Log : List S.Operand → Type 0
+Log [] = Unit
+Log (x ∷ xs) = Float × Log xs
+
+abbrev pub Run : Float → (xs : List S.Operand) → Log xs → Type 0
+Run s [] log = Unit
+Run s (x ∷ xs) log =
+    S.Accurate x × N.accumulate s x.word log.0 × Run log.0 xs log.1
+
+abbrev pub last : Float → (xs : List S.Operand) → Log xs → Float
+last s [] log = s
+last s (x ∷ xs) log = last log.0 xs log.1
+
+abbrev pub events : (xs : List S.Operand) → Log xs → E.Events
+events [] log = []
+events (x ∷ xs) log = S.event x log.0 ∷ events xs log.1
+
+abbrev pub words : List S.Operand → List Float
+words [] = []
+words (x ∷ xs) = x.word ∷ words xs
+
+pub linked : (s : Float) (xs : List S.Operand) (log : Log xs) → Run s xs log
+    → S.Linked s (events xs log) (words xs) (last s xs log)
+linked s [] log run = (tt, tt, refl, refl)
+linked s (x ∷ xs) log run =
+    S.prepend s log.0 (last log.0 xs log.1) x (events xs log.1) (words xs)
+        run.0 run.1 (linked log.0 xs log.1 run.2)
+
+pub data Bias : Type 0 where
+  disabled gaussian alignment : Bias
+
+pub record Plan : Type 1 where
+  pub has_inner : Bool
+  pub inner_wall : S.Operand
+  pub bias : Bias
+  pub anchors : S.Operand
+  pub rings : List S.Operand
+  pub strain_weight : Float
+  pub strain : S.Operand
+
+abbrev pub inactive : S.Operand
+inactive = record { word = zero; target = 𝟘; cost = 𝟘 }
+
+pub exact_inactive : S.Accurate inactive
+exact_inactive = (E.start.0.0, E.start.1)
+
+abbrev pub inner : Bool → List ℕ → S.Operand → List S.Operand
+inner false inds x = []
+inner true [] x = []
+inner true (i ∷ inds) x = x ∷ []
+
+abbrev pub middle : Plan → List ℕ → List S.Operand
+middle p inds = inner p.has_inner inds p.inner_wall
+
+abbrev pub suffix : Bias → S.Operand → List S.Operand → List S.Operand → List S.Operand
+suffix disabled x rings rest = inactive ∷ rest
+suffix gaussian x rings rest = x ∷ rest
+suffix alignment x rings rest = x ∷ (rings ++ rest)
+
+abbrev pub ending : Plan → List S.Operand
+ending p = suffix p.bias p.anchors p.rings (cond (eq p.strain_weight zero) [] (p.strain ∷ []))
+
+-- Independent word-level description of the host branch structure.
+abbrev pub middle_words : Bool → List ℕ → Float → List Float
+middle_words b [] x = []
+middle_words b (i ∷ inds) x = cond b (x ∷ []) []
+
+pub inner_order : (b : Bool) (inds : List ℕ) (x : S.Operand)
+    → words (inner b inds x) ≡ middle_words b inds x.word
+inner_order false [] x = refl
+inner_order true [] x = refl
+inner_order false (i ∷ inds) x = refl
+inner_order true (i ∷ inds) x = refl
+
+abbrev pub outer_words : Bias → Float → List Float → List Float → List Float
+outer_words disabled x rings tail = zero ∷ tail
+outer_words gaussian x rings tail = x ∷ tail
+outer_words alignment x rings tail = x ∷ (rings ++ tail)
+
+abbrev pub final_words : Plan → List Float
+final_words p = outer_words p.bias p.anchors.word (words p.rings)
+    (cond (eq p.strain_weight zero) [] (p.strain.word ∷ []))
+
+append_words : (xs ys : List S.Operand) → words (xs ++ ys) ≡ words xs ++ words ys
+append_words [] ys = refl
+append_words (x ∷ xs) ys = ap (λ ws. x.word ∷ ws) (append_words xs ys)
+
+suffix_order : (b : Bias) (x : S.Operand) (rings : List S.Operand) (off : Bool) (t : S.Operand)
+    → words (suffix b x rings (cond off [] (t ∷ [])))
+      ≡ outer_words b x.word (words rings) (cond off [] (t.word ∷ []))
+suffix_order disabled x rings false t = refl
+suffix_order disabled x rings true t = refl
+suffix_order gaussian x rings false t = refl
+suffix_order gaussian x rings true t = refl
+suffix_order alignment x rings false t = ap (λ ws. x.word ∷ ws) (append_words rings (t ∷ []))
+suffix_order alignment x rings true t = ap (λ ws. x.word ∷ ws) (append_words rings [])
+
+pub ending_order : (p : Plan) → words (ending p) ≡ final_words p
+ending_order p = suffix_order p.bias p.anchors p.rings (eq p.strain_weight zero) p.strain

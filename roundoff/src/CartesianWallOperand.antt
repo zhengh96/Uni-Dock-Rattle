@@ -1,0 +1,63 @@
+-- One generated four-word receipt determines both the energy operand
+-- and the vector supplied to the per-site gradient fold.
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianWallArithmetic as A
+use DockRoundoff.CartesianWallBox as B
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+
+abbrev pub Triple : Type 0
+Triple = Float × Float × Float
+
+abbrev pub at_axis : Triple → W.Point
+at_axis p axis = C.pick axis p.0 p.1 p.2
+
+abbrev pub gradient : N.box_wall_result → W.Point
+gradient out axis = C.pick axis out.1 out.2 out.3
+
+abbrev pub Receipt : Triple → Triple → Triple → N.box_wall_result → Type 0
+Receipt p lo hi out =
+    B.Domain p.0 p.1 p.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2 ×
+    N.box_wall p.0 p.1 p.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2 A.slope out
+
+abbrev pub operand : Triple → Triple → Triple → N.box_wall_result → S.Operand
+operand p lo hi out = record {
+    word = out.0;
+    target = B.target p.0 p.1 p.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2;
+    cost = rat (bit 31) }
+
+abbrev pub Subgradient : Triple → Triple → Triple → ℝ → W.Point → Type 1
+Subgradient p lo hi t g =
+    (u v w : ℝ) →
+    t + real (g C.first) * (u - real p.0) + real (g C.second) * (v - real p.1)
+      + real (g C.third) * (w - real p.2)
+    ≤ B.value u v w (real lo.0) (real lo.1) (real lo.2) (real hi.0) (real hi.1) (real hi.2)
+
+abbrev pub Components : Triple → Triple → Triple → W.Point → Type 1
+Components p lo hi g = (axis : C.Coordinate) →
+    B.Component (at_axis p axis) (at_axis lo axis) (at_axis hi axis) (g axis)
+
+axes : (p lo hi : Triple) (out : N.box_wall_result)
+    → B.Component p.0 lo.0 hi.0 out.1 → B.Component p.1 lo.1 hi.1 out.2
+    → B.Component p.2 lo.2 hi.2 out.3 → Components p lo hi (gradient out)
+axes p lo hi out X Y Z C.first = X
+axes p lo hi out X Y Z C.second = Y
+axes p lo hi out X Y Z C.third = Z
+
+pub verified : (p lo hi : Triple) (out : N.box_wall_result) → Receipt p lo hi out
+    → S.Accurate (operand p lo hi out)
+      × Subgradient p lo hi (operand p lo hi out).target (gradient out)
+      × Components p lo hi (gradient out)
+verified p lo hi out ok =
+    let proof = B.box_wall p.0 p.1 p.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2 out ok.0 ok.1 in
+    ((proof.0, proof.1),
+     B.support (real p.0) (real p.1) (real p.2) (real lo.0) (real lo.1) (real lo.2)
+         (real hi.0) (real hi.1) (real hi.2) (real out.1) (real out.2) (real out.3)
+         proof.2.1 proof.3.1 proof.4.1,
+     axes p lo hi out proof.2 proof.3 proof.4)

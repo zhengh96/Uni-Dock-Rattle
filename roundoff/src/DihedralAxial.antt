@@ -1,0 +1,147 @@
+-- Ordered axial projections for the signed dihedral, starting at the
+-- represented coordinates. A near-perpendicular bond needs an absolute
+-- numerator bound. A relative estimate is singular at zero.
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.DihedralGuard as D
+from DockRoundoff.DihedralMinor use Bond, bond, mult, times
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.Envelope use Envelope
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from Physics use accumulate, dot3, product, quotient, same
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Proofs.ErrorFree use add_good, div-fits, in_range
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc
+from std.Bool use false
+from reals.Rational.Rat use abs, computes, inv, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, abs_of_nonneg, mul_cancel
+from std.Path use ◌≡◌
+
+abbrev pub Dot : Float → ℚ → Type 0
+Dot n z = Good n × (abs (val n) ≤ nat 80) × (abs (val n - z) ≤ bit 43)
+
+pub numerator : (x y z i j k n : Float) (a b c u v w : ℚ) →
+    Bond x a → Bond y b → Bond z c → Bond i u → Bond j v → Bond k w →
+    same n (dot3 x y z i j k) → Dot n (a * u + b * v + c * w)
+numerator x y z i j k n a b c u v w X Y Z I J K post =
+    let A = mult x i a u X I in let B = mult y j b v Y J in let C = mult z k c w Z K in
+    let p = product x i in let q = product y j in let r = product z k in
+    let h = val p + val q in let m = accumulate p q in
+    let terms = A.1 & B.1 & sides (val p) & sides (val q) in
+    let bound = abs-≤ ℚ_algebra h (nat 52)
+        (lin terms (reify atom) unfold follows in tt) (lin terms (reify atom) unfold follows in tt) in
+    let first = add_good p q A.0 B.0 (lin bound (reify atom) unfold follows in tt) in
+    let mid = terms & bound & first.1 & fl_error binary64 h & C.1 & sides (val r) in
+    let t = val m + val r in
+    let size = abs-≤ ℚ_algebra t (nat 79)
+        (lin mid (reify atom) unfold follows in tt) (lin mid (reify atom) unfold follows in tt) in
+    let second = add_good m r first.0 C.0 (lin size (reify atom) unfold follows in tt) in
+    let eq = same_finite n (dot3 x y z i j k) second.0.0 post in
+    let limits = mid & size & fl_error binary64 t in
+    let errors = limits & A.2 & sides (val p - a * u) & B.2 & sides (val q - b * v)
+        & C.2 & sides (val r - c * w) in
+    rw eq (second.0,
+        rw second.1 (abs-≤ ℚ_algebra _ _ (lin limits (reify atom) unfold follows in tt)
+                                         (lin limits (reify atom) unfold follows in tt)),
+        rw second.1 (abs-≤ ℚ_algebra _ _ (lin errors (reify atom) unfold follows in tt)
+                                         (lin errors (reify atom) unfold follows in tt)))
+
+-- s is the represented central squared length and q its exact value
+-- on the stored endpoints. Scaling by q avoids subtracting reciprocals.
+pub projection : (s n r : Float) (q z : ℚ) → Good s → Envelope q (val s) (bit 49) (bit 95) →
+    bit 2 ≤ q → Dot n z → same r (quotient n s) →
+    Good r × (abs (val r - z * inv q) ≤ bit 36)
+projection s n r q z S E lower H post =
+    let x = val s in let y = val n in let t = y * inv x in let goal = z * inv q in
+    let lo : bit 3 ≤ x = lin (lower & E.3) (reify atom) unfold follows in tt in
+    let pos : 𝟘 < x = lin lo (reify atom) unfold follows in tt in
+    let exact : 𝟘 < q = lin lower (reify atom) unfold follows in tt in
+    let apart : ¬ (x ≡ 𝟘) = λ eq. pos (rw eq (unfold computes in tt)) in
+    let num : t * x ≡ y =
+        lin (multiple y (mul-inv_of_pos x pos)) (reify atom) unfold follows in tt in
+    let ref : goal * q ≡ z =
+        lin (multiple z (mul-inv_of_pos q exact)) (reify atom) unfold follows in tt in
+    let bounds = num & H.1 & sides y & lo in
+    let size = abs-≤ ℚ_algebra t (nat 1024)
+        (mul_cancel ℚ_algebra _ _ x pos (lin bounds (reify atom) unfold follows in tt))
+        (mul_cancel ℚ_algebra _ _ x pos (lin bounds (reify atom) unfold follows in tt)) in
+    let scale = bit 49 * q + bit 95 in
+    let input = abs-≤ ℚ_algebra (q - x) scale
+        (lin E.3 (reify atom) unfold follows in tt) (lin E.2 (reify atom) unfold follows in tt) in
+    let error = times t (q - x) _ _ size input in
+    let facts = num & ref & lower & error & sides (t * (q - x)) & H.2 & sides (y - z) in
+    let near = abs-≤ ℚ_algebra (t - goal) (bit 38)
+        (mul_cancel ℚ_algebra _ _ q exact (lin facts (reify atom) unfold follows in tt))
+        (mul_cancel ℚ_algebra _ _ q exact (lin facts (reify atom) unfold follows in tt)) in
+    let op = div_val binary64 n s H.0.0 S.0 apart
+        (in_range t (lin size (reify atom) unfold follows in tt)) in
+    let same_word = same_finite r (quotient n s) op.0 post in
+    let rounded = size & near & sides (t - goal) & fl_error binary64 t in
+    rw same_word ((op.0, div-fits binary64 n s),
+        rw op.1 (abs-≤ ℚ_algebra _ _ (lin rounded (reify atom) unfold follows in tt)
+                                     (lin rounded (reify atom) unfold follows in tt)))
+
+abbrev Point : Type 0
+Point = Float × Float × Float
+
+abbrev pub ordered : Point → Point → Float → Type 0
+ordered u v n = same n (dot3 u.0 u.1 u.2 v.0 v.1 v.2)
+
+abbrev exact_dot : Point → Point → Point → Point → ℚ
+exact_dot a b c d =
+    (val b.0 - val a.0) * (val d.0 - val c.0) +
+    (val b.1 - val a.1) * (val d.1 - val c.1) +
+    (val b.2 - val a.2) * (val d.2 - val c.2)
+
+abbrev report : Float → Float → ℚ → ℚ → Type 0
+report n r q z = Dot n z × (bit 2 ≤ q → Good r × (abs (val r - z * inv q) ≤ bit 36))
+
+abbrev pub Both : D.Points → D.Frame → Float → Float → Float → Float → Type 0
+Both x f uv wv alpha beta =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let q = (T.exact x f).0 in
+    report uv alpha q (exact_dot a b b c) × report wv beta q (exact_dot c d b c)
+
+abbrev pub Jacobian : D.Frame → Float → Float → N.dihedral_jacobian_result → Type 0
+Jacobian f uv wv J =
+    let s = f.result.5 in let l = f.result.3 in let r = f.result.4 in
+    N.dihedral_jacobian s.0 s.1 s.2 uv wv l.0 l.1 l.2 r.0 r.1 r.2 J
+
+pub axial : (x : D.Points) (f : D.Frame) (uv wv : Float) (J : N.dihedral_jacobian_result) →
+    T.Domain x f → D.Native x f →
+    ordered f.result.0 f.result.1 uv → ordered f.result.2 f.result.1 wv →
+    Jacobian f uv wv J → Both x f uv wv J.3 J.4
+axial x f uv wv J h post U W jac =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let u = f.result.0 in let v = f.result.1 in let w = f.result.2 in
+    let i = bond b.0 a.0 u.0 h.0.3.0 h.1 h.7.0 post.0 in
+    let j = bond b.1 a.1 u.1 h.0.4.0 h.2 h.7.1 post.1 in
+    let k = bond b.2 a.2 u.2 h.0.5.0 h.3 h.7.2 post.2 in
+    let p = bond c.0 b.0 v.0 h.0.0.0 h.0.3.0 h.8.0 post.3 in
+    let q = bond c.1 b.1 v.1 h.0.1.0 h.0.4.0 h.8.1 post.4 in
+    let m = bond c.2 b.2 v.2 h.0.2.0 h.0.5.0 h.8.2 post.5 in
+    let g = bond d.0 c.0 w.0 h.4 h.0.0.0 h.9.0 post.6 in
+    let e = bond d.1 c.1 w.1 h.5 h.0.1.0 h.9.1 post.7 in
+    let z = bond d.2 c.2 w.2 h.6 h.0.2.0 h.9.2 post.8 in
+    let left = numerator _ _ _ _ _ _ uv _ _ _ _ _ _ i j k p q m U in
+    let right = numerator _ _ _ _ _ _ wv _ _ _ _ _ _ g e z p q m W in
+    let axis = (T.measured x f h post).0 in
+    ((left, λ lo. projection f.result.5.0 uv J.3 _ _ axis.0 axis.1 lo left jac.3),
+     (right, λ lo. projection f.result.5.0 wv J.4 _ _ axis.0 axis.1 lo right jac.4))
+
+-- u = (1,1,0), v = (h,0,0), w = (0,1,0). All three squares are
+-- exactly 9 * 2^-52. The first ratio errs by 2^-28 / 3.
+pub short_axis :
+    let h = fin false 3 (negsuc 25) in
+    let ratio = quotient h (product h h) in
+    nat 67108864 - nat 3 * val ratio ≡ bit 28
+unfolding computes val
+short_axis = ≤_antisymm _ _ tt tt

@@ -1,0 +1,185 @@
+-- A receipt concerns an acceptance comparison only. The proposal and its
+-- mutation have already completed. The probability is the stored host output.
+use DockRoundoff.Chain as C
+from Physics use improve, move, unit, zero as origin
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌ as ◌<ₙ◌
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Sample : Type 0 where
+  skipped : Sample
+  taken : Float → Float → Sample
+
+abbrev pub used : Sample → Bool
+used skipped = false
+used (taken u p) = true
+
+abbrev pub win : Sample → Bool
+win skipped = false
+win (taken u p) = lt u p
+
+pub record Receipt : Type 0 where
+  pub trial : Float
+  pub sample : Sample
+  pub draw : Bool
+  pub result : Bool × Bool
+
+-- The two clauses on physics::mc_step, in result order.
+abbrev pub Contract : Float → Float → Float → Bool → Bool × Bool → Type 0
+Contract current best trial draw result =
+    (result.0 ≡ move current trial draw) × (result.1 ≡ improve best trial)
+
+-- Operational short circuit. A failed toss differs from an omitted one.
+abbrev pub Guard : Float → Float → Sample → Bool → Type 0
+Guard e n skipped d = (lt e n ≡ false) × (d ≡ false)
+Guard e n (taken u p) d = (lt e n ≡ true) × (d ≡ lt u p)
+
+resolve : (e n : Float) (s : Sample) (d : Bool) → Guard e n s d →
+    (used s ≡ lt e n) × (d ≡ win s)
+resolve e n skipped d h = (sym h.0, h.1)
+resolve e n (taken u p) d h = (sym h.0, h.1)
+
+pub charged : (e n : Float) (s : Sample) (d : Bool) → Good e → Good n → Guard e n s d →
+    ((used s ≡ true) → val e < val n) × ((val e < val n) → used s ≡ true)
+charged e n s d E N g =
+    let f = (resolve e n s d g).0 in
+    (λ h. val_strict e n E.0 N.0 (sym f ∙ h),
+     λ h. f ∙ true_of_T _ ((lt_iff e n E.0 N.0).1 h))
+
+pub toss : (e n u p : Float) (d : Bool) → Good u → Good p → Guard e n (taken u p) d →
+    ((d ≡ true) → val u < val p) × ((val u < val p) → d ≡ true)
+toss e n u p d U P g =
+    (λ h. val_strict u p U.0 P.0 (sym g.1 ∙ h),
+     λ h. g.1 ∙ true_of_T _ ((lt_iff u p U.0 P.0).1 h))
+
+pub no_draw : (e b n : Float) (s : Sample) (d : Bool) (r : Bool × Bool) →
+    Good e → Good n → Guard e n s d → Contract e b n d r → val n ≤ val e →
+    (used s ≡ false) × (d ≡ false) × (r.0 ≡ true)
+no_draw e b n skipped d r E N g k le =
+    (refl, g.1, k.0 ∙ C.downhill e n d E N le)
+no_draw e b n (taken u p) d r E N g k le =
+    absurd (val_strict e n E.0 N.0 g.0 le)
+
+-- Thread the actual return bits through both successor slots. Only the
+-- independently replayed trace below uses the specification for each update.
+abbrev pub Run : Float → Float → List Receipt → Type 0
+Run e b [] = Unit
+Run e b (r ∷ rs) =
+    Good r.trial × Guard e r.trial r.sample r.draw × Contract e b r.trial r.draw r.result ×
+    Run (cond r.result.0 r.trial e) (cond r.result.1 r.trial b) rs
+
+abbrev pub finish : Float → Float → List Receipt → Float × Float
+finish e b [] = (e, b)
+finish e b (r ∷ rs) = finish (cond r.result.0 r.trial e) (cond r.result.1 r.trial b) rs
+
+abbrev pub trace : List Receipt → C.Trace
+trace [] = []
+trace (r ∷ rs) = (r.trial, win r.sample) ∷ trace rs
+
+abbrev pub charges : List Receipt → List Bool
+charges [] = []
+charges (r ∷ rs) = used r.sample ∷ charges rs
+
+abbrev pub rises : Float → C.Trace → List Bool
+rises e [] = []
+rises e (p ∷ ps) = lt e p.0 ∷ rises (cond (move e p.0 p.1) p.0 e) ps
+
+pub trajectory : (e b : Float) (rs : List Receipt) → Run e b rs →
+    C.Valid (trace rs) × (finish e b rs ≡ C.replay e b (trace rs)) ×
+    (charges rs ≡ rises e (trace rs))
+trajectory e b [] h = (tt, refl, refl)
+trajectory e b (r ∷ rs) h =
+    let (charge, same) = resolve e r.trial r.sample r.draw h.1 in
+    let current = cond r.result.0 r.trial e in
+    let best = cond r.result.1 r.trial b in
+    let next = cond (move e r.trial (win r.sample)) r.trial e in
+    let now = ap (λ a. cond a r.trial e) (h.2.0 ∙ ap (move e r.trial) same) in
+    let low = ap (λ a. cond a r.trial b) h.2.1 in
+    let tail = trajectory current best rs h.3 in
+    let states = ap (λ x. C.replay x best (trace rs)) now ∙
+                 ap (λ x. C.replay next x (trace rs)) low in
+    let flags = ap (λ xs. used r.sample ∷ xs) (tail.2 ∙ ap (λ x. rises x (trace rs)) now) in
+    ((h.0, tail.0), tail.1 ∙ states, flags ∙ ap (λ f. f ∷ rises next (trace rs)) charge)
+
+pub minimum : (e : Float) (rs : List Receipt) → Good e → Run e e rs →
+    let last = finish e e rs in C.Winner last.0 last.1 (C.history [ e ] (trace rs))
+minimum e rs E h =
+    let t = trajectory e e rs h in
+    subst (λ s. C.Winner s.0 s.1 (C.history [ e ] (trace rs))) (sym t.1) (C.minimum e _ E t.0)
+
+abbrev pub count : List Bool → ℕ
+count [] = 0
+count (b ∷ bs) = cond b (suc (count bs)) (count bs)
+
+pub consumption : (e b : Float) (rs : List Receipt) → Run e b rs →
+    count (charges rs) ≡ count (rises e (trace rs))
+consumption e b rs h = ap count (trajectory e b rs h).2
+
+-- The first call after randomized seeding is an optimization without
+-- acceptance. Warm starts keep the initial energy outside the step budget.
+abbrev pub first : Bool → ℕ → ℕ
+first mode zero = 0
+first false (suc n) = 0
+first true (suc n) = 1
+
+abbrev pub Loop : ℕ → ℕ → List Receipt → Type 0
+Loop i n [] = i ≡ n
+Loop i n (r ∷ rs) = (i <ₙ n) × Loop (suc i) n rs
+
+abbrev pub calls : List Receipt → ℕ
+calls [] = 0
+calls (r ∷ rs) = suc (calls rs)
+
+abbrev pub expected : Bool → ℕ → ℕ
+expected mode zero = 0
+expected false (suc n) = suc n
+expected true (suc n) = n
+
+range_size : (i n : ℕ) (rs : List Receipt) → Loop i n rs → i + calls rs ≡ n
+range_size i n [] h = omega h
+range_size i n (r ∷ rs) h = omega (range_size (suc i) n rs h.1)
+
+pub budget : (mode : Bool) (n : ℕ) (rs : List Receipt) → Loop (first mode n) n rs →
+    calls rs ≡ expected mode n
+budget mode zero rs h = omega (range_size 0 0 rs h)
+budget false (suc n) rs h = omega (range_size 0 (suc n) rs h)
+budget true (suc n) rs h = omega (range_size 1 (suc n) rs h)
+
+abbrev pub row : Float → Sample → Bool → Bool → Bool → Receipt
+row n sample draw accepted improved =
+    record { trial = n; sample = sample; draw = draw; result = (accepted, improved) }
+
+-- Closed contract-level controls. The threshold is supplied as a word,
+-- independent of the host exp implementation.
+abbrev half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev low : Float
+low = fin true 1 (pos 0)
+
+abbrev pub example : List Receipt
+example = [ row origin skipped false true false,
+            row unit (taken half half) false false false,
+            row unit (taken origin half) true true false,
+            row low skipped false true true ]
+
+pub example_run : Run origin origin example
+unfolding RattleFloats.Ieee.fits
+example_run = ((tt, tt), (refl, refl), (refl, refl),
+              ((tt, tt), (refl, refl), (refl, refl),
+              ((tt, tt), (refl, refl), (refl, refl),
+              ((tt, tt), (refl, refl), (refl, refl), tt))))
+
+pub example_result :
+    (charges example ≡ [ false, true, true, false ]) ×
+    (finish origin origin example ≡ (low, low)) ×
+    (expected true 4 ≡ 3) × (expected false 4 ≡ 4) × (expected true 0 ≡ 0)
+example_result = (refl, refl, refl, refl, refl)

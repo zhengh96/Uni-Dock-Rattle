@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "dock",
+    fallback = False,
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//physics:physics",
+        "@rattle//library/std",
+    ],
+)

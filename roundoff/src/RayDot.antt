@@ -1,0 +1,35 @@
+-- Exact real products of represented components. Arithmetic rounding of
+-- the executable dot product is an independent error contribution.
+from RattleFloats.Proofs.Real use abs_le, of_abs_le
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Size use ≤±-mul
+
+-- ax - AX = (a-A)X + A(x-X) + (a-A)(x-X).
+dot_term : (a x A X e : ℝ)
+    → abs A ≤ 𝟙 → abs X ≤ 𝟙 → abs (a - A) ≤ e → abs (x - X) ≤ e
+    → abs (a * x - A * X) ≤ e + e + e * e
+dot_term a x A X e left right da dx =
+    let u = of_abs_le _ _ da in
+    let v = of_abs_le _ _ dx in
+    let facts = ≤±-mul _ _ _ _ u (of_abs_le _ _ right) &
+                ≤±-mul _ _ _ _ (of_abs_le _ _ left) v &
+                ≤±-mul _ _ _ _ u v in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+pub perturb : (a b c x y z A B C X Y Z : ℝ)
+    → abs A ≤ 𝟙 → abs B ≤ 𝟙 → abs C ≤ 𝟙 → abs X ≤ 𝟙 → abs Y ≤ 𝟙 → abs Z ≤ 𝟙
+    → abs (a - A) ≤ rat (bit 36) → abs (b - B) ≤ rat (bit 36) → abs (c - C) ≤ rat (bit 36)
+    → abs (x - X) ≤ rat (bit 36) → abs (y - Y) ≤ rat (bit 36) → abs (z - Z) ≤ rat (bit 36)
+    → abs ((a * x + b * y + c * z) - (A * X + B * Y + C * Z)) ≤ rat (bit 33)
+perturb a b c x y z A B C X Y Z p q r s t w da db dc dx dy dz =
+    let first = dot_term a x A X _ p s da dx in
+    let second = dot_term b y B Y _ q t db dy in
+    let third = dot_term c z C Z _ r w dc dz in
+    let facts = of_abs_le _ _ first & of_abs_le _ _ second & of_abs_le _ _ third in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)

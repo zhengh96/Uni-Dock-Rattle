@@ -1,0 +1,186 @@
+-- Bind a winning forward explicit direction to the same contact and
+-- live ligand field. An absent direction and a zero angular update differ.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as B
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionRoles as R
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayChoice as C
+use DockRoundoff.RayHit as H
+use DockRoundoff.RayPair as M
+use DockRoundoff.RaySample as S
+use DockRoundoff.RayScatter as T
+use DockRoundoff.RaySlot as L
+from DockRoundoff.RayWeight use weight
+use DockRoundoff.RayWrite as V
+from DockRoundoff.Surface use Atomic
+from Physics use step_direction, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use computes, nat
+from std.Bool use false, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Event : Type 0 where
+  pub model : B.Model
+  pub key : I.Key
+  pub extra : K.Extra
+  pub delta : N.displacement2_result
+  pub surface : N.contact_surface_result
+  pub result : N.search_gradient_result
+  pub axis : G.Coordinate
+  pub field : Z.Field
+
+abbrev pos : B.Site → S.Site
+pos s = (s.x, s.y, s.z)
+
+abbrev pub donor : Event → S.Site
+donor e = pos (e.model.ligand e.key.0)
+
+abbrev pub acceptor : Event → S.Site
+acceptor e = pos (e.model.receptor e.key.1)
+
+abbrev pub positions : Event → C.Positions
+positions e j = pos (e.model.ligand j)
+
+abbrev operand : Event → A.Operand
+operand e =
+    let contact = K.make e.extra (e.key, e.result) in
+    (e.model.direction e.key, contact.derivative, contact.side)
+
+abbrev pub Ready : Event → Type 0
+Ready e =
+    let m = e.model in let k = e.key in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    S.Valid (donor e) × S.Valid (acceptor e) × S.Near (donor e) (acceptor e) ×
+    Atomic l.radius × Atomic r.radius ×
+    Bounded m.gauss1 (nat 1) × Bounded m.gauss2 (nat 1) × Bounded m.repulsion (nat 1) ×
+    Bounded m.hydrophobic (nat 1) × Bounded m.hbond (nat 1) × Bounded m.elec (nat 1) ×
+    P.Domain l.charge r.charge m.scale ×
+    N.displacement2 l.x l.y l.z r.x r.y r.z e.delta ×
+    N.contact_surface e.delta.3 l.radius r.radius e.surface ×
+    A.Forwarded m e.extra k e.delta e.surface e.result (operand e) ×
+    W.SideCheck e.axis e.field e.result.0.2.2 (operand e).2
+
+abbrev terms : Event → M.Terms
+terms e =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    M.pair e.surface.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond
+        flags.0 flags.1 flags.2 e.surface.0 m.elec l.charge r.charge m.scale l.charged
+
+abbrev corrected : Event → ℕ → W.Point → Float → Type 0
+corrected e j v w =
+    let axis = e.axis in let field = e.field in
+    let d = donor e in let h = positions e j in let a = acceptor e in
+    let side = (operand e).2 in let angular = e.result.0.2.2 in
+    let next = W.scatter axis field side in
+    V.Corrected (terms e) false (field j) (v axis) (next j)
+        e.surface.0 (G.pick axis e.delta.0 e.delta.1 e.delta.2) angular
+        (real w) (weight (S.angle_at d h a))
+        (L.ideal L.hydrogen axis (S.reference d h a)) (L.budget L.hydrogen)
+
+abbrev pub Answer : Event → ℕ → Type 0
+Answer e j =
+    let side = (operand e).2 in
+    T.Frame e.field e.result.0.2.2 j (W.scatter e.axis e.field side) ×
+    (v : W.Point) × (R.side side ≡ some (j, v)) ×
+    corrected e j v (e.model.direction e.key)
+
+abbrev pub MainCall : Event → Float → Type 0
+MainCall e old =
+    let h = K.make e.extra (e.key, e.result) in
+    W.Check true old (W.radial e.axis h) (W.angular h) (h.derivative e.axis) (h.updated e.axis)
+
+abbrev primary : Event → ℕ → Float → Float → Float → Type 0
+primary e j old derivative w =
+    let axis = e.axis in let h = K.make e.extra (e.key, e.result) in
+    let d = donor e in let hpos = positions e j in let a = acceptor e in
+    V.Corrected (terms e) true old derivative (h.updated axis).2
+        e.surface.0 (G.pick axis e.delta.0 e.delta.1 e.delta.2) e.result.0.2.2
+        (real w) (weight (S.angle_at d hpos a))
+        (L.ideal L.donor axis (S.reference d hpos a)) (L.budget L.donor)
+
+abbrev pub Primary : Event → ℕ → Float → Type 0
+Primary e j old =
+    primary e j old ((operand e).1 e.axis) (e.model.direction e.key)
+
+abbrev pub Applies : Event → ℕ → F.Result → Type 0
+Applies e j z =
+    let d = donor e in let h = positions e j in let a = acceptor e in
+    R.packet (operand e) ≡ R.ligand z →
+    S.Valid h → S.Near d h → S.Near a h → S.Ramp d h a →
+    (old : Float) → MainCall e old →
+    Primary e j old × (Bounded (e.field j) (nat 1073741824) → Answer e j)
+
+one : (e : Event) (p : F.Candidate) → Ready e →
+    C.Open (donor e) (positions e) (acceptor e) p → Applies e p.1 (F.offer p)
+one e p ready source copy valid first second ramp old main =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let axis = e.axis in let field = e.field in let j = p.1 in
+    let call = source ready.0 valid ready.1 first second ramp in
+    let angle = call.2 in let g = call.3 in
+    let exact = copy ∙ ap (λ row. R.ligand (F.offer (row, j))) call.5 in
+    let tied : m.direction k ≡ angle.1 = ap (λ o. o.0) exact in
+    let v : W.Point = λ i. L.word L.hydrogen i g in
+    let side = (operand e).2 in
+    let chosen : R.side side ≡ some (j, v) = ap (λ o. o.2) exact in
+    let angular = e.result.0.2.2 in
+    let changed = T.scatter axis field angular j v side ready.15 chosen in
+    let next = W.scatter axis field side in
+    let out : N.gradient_update_result =
+        (field j, step_direction angular (v axis), next j) in
+    let bounded : Bounded zero (nat 1) = unfold tests val computes in ((tt, tt), tt) in
+    let h = K.make e.extra (k, e.result) in
+    let deriv : h.derivative axis ≡ L.word L.donor axis g = ap (λ o. o.1 axis) exact in
+    let primaryStep = H.hit L.donor axis (donor e) (positions e j) (acceptor e)
+        call.0 call.1 angle g l.radius r.radius e.delta e.surface
+        m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond flags.0 flags.1 flags.2
+        m.elec l.charge r.charge m.scale l.charged e.result old (h.updated axis)
+        ready.0 valid ready.1 first second ramp call.4 ready.3 ready.4
+        ready.5 ready.6 ready.7 ready.8 bounded ready.9 ready.10 ready.11 main.0.0
+        ready.2 ready.12 ready.13 (rw (← tied) ready.14.0) (rw (← deriv) main.1) in
+    let donorBound = subst (primary e j old (h.derivative axis)) (sym tied)
+        (subst (λ t. primary e j old t angle.1) (sym deriv) primaryStep) in
+    (donorBound, λ prior.
+    let update = H.hit L.hydrogen axis (donor e) (positions e j) (acceptor e)
+        call.0 call.1 angle g l.radius r.radius e.delta e.surface
+        m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond flags.0 flags.1 flags.2
+        m.elec l.charge r.charge m.scale l.charged e.result (field j) out
+        ready.0 valid ready.1 first second ramp call.4 ready.3 ready.4
+        ready.5 ready.6 ready.7 ready.8 bounded ready.9 ready.10 ready.11 prior
+        ready.2 ready.12 ready.13 (rw (← tied) ready.14.0) changed.2 in
+    (changed.0, v, chosen, subst (corrected e j v) (sym tied) update))
+
+abbrev pub Routed : Event → F.Result → Type 0
+Routed e z = (z ≡ F.seed) ⊎ ((p : F.Candidate) × (z ≡ F.offer p) × Applies e p.1 z)
+
+route : (e : Event) (z : F.Result) → Ready e →
+    ((z ≡ F.seed) ⊎ C.Chosen (donor e) (positions e) (acceptor e) z) → Routed e z
+route e z ready (inl none) = inl none
+route e z ready (inr (p, here, source)) = inr (p, here, subst (Applies e p.1) (sym here) (one e p ready source))
+
+pub attached : (e : Event) (head : F.Candidate) (tail : List F.Candidate)
+    (answers : F.Replies (head ∷ tail)) → Ready e →
+    let ps = head ∷ tail in
+    F.Finite ps → F.Calls F.seed ps answers → C.Log (donor e) (positions e) (acceptor e) ps →
+    let z = F.winner F.seed ps answers in
+    F.Maximum F.seed ps z × Routed e z
+attached e head tail answers ready finite calls log =
+    let winner = C.choice (donor e) (positions e) (acceptor e) (head ∷ tail)
+        answers finite calls log in
+    (winner.0, route e _ ready winner.1)

@@ -1,0 +1,260 @@
+-- Project the stored array only at the endpoints. This specification
+-- does not count writes or assume a distinct destination for any pair.
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌ as ◌<ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular, ScalarPath, Velocity
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralDifferentialInterval as I
+use DockRoundoff.DihedralDifferentialNative as M
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V, dot
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSequence as L
+use DockRoundoff.StrainSweep as X
+use DockRoundoff.StrainWork as W
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ≤_refl
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, to_≡, ◌&◌
+from RattleFloats.Tracked use Good
+from native.Nat use eq-or-lt_of_le
+from reals.Analysis.Deriv use constant
+from reals.Analysis.DerivUnique use DerivAt-unique
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵣ◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ⊎_elim, ◌≢◌
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+
+abbrev pub sum : ℕ → (ℕ → ℝ) → ℝ
+sum zero p = 𝟘
+sum (suc n) p = sum n p + p n
+
+outside : (n i : ℕ) (p q : ℕ → ℝ) →
+    ((j : ℕ) → j ≢ i → p j ≡ q j) → n ≤ₙ i → sum n p ≡ sum n q
+outside zero i p q fixed far = refl
+outside (suc n) i p q fixed far =
+    rw (outside n i p q fixed omega, fixed n (λ eq. omega)) refl
+
+single : (n i : ℕ) (p q : ℕ → ℝ) →
+    ((j : ℕ) → j ≢ i → p j ≡ q j) → i <ₙ n →
+    sum n p - sum n q ≡ p i - q i
+single zero i p q fixed valid = absurd (omega)
+single (suc n) i p q fixed valid =
+    ⊎_elim
+        (λ eq. to_≡ (lin (of_≡ (outside n i p q fixed omega) &
+                             of_≡ (ap p eq) & of_≡ (ap q eq)) (reify atom) unfold follows in tt))
+        (λ less. to_≡ (lin (of_≡ (single n i p q fixed less) &
+                               of_≡ (fixed n (λ eq. omega))) (reify atom) unfold follows in tt))
+        (eq-or-lt_of_le {n = i} {m = n} omega)
+
+abbrev at_atom : X.Field → ℕ → M.Word
+at_atom g i = (g G.first i, g G.second i, g G.third i)
+
+abbrev pub project : ℕ → (ℕ → V) → X.Field → ℝ
+project n v g = sum n (λ i. dot (M.point (at_atom g i)) (v i))
+
+unchanged : (g : X.Field) (e : X.Entry) (j : ℕ) → j ≢ e.index →
+    at_atom (X.next g e) j ≡ at_atom g j
+unchanged g e j ne =
+    rw (Z.frame (g G.first) e.index e.out.4 j ne,
+        Z.frame (g G.second) e.index e.out.5 j ne,
+        Z.frame (g G.third) e.index e.out.6 j ne) refl
+
+updated : (g : X.Field) (e : X.Entry) →
+    at_atom (X.next g e) e.index ≡ (e.out.4, e.out.5, e.out.6)
+updated g e =
+    rw (Z.at_site (g G.first) e.index e.out.4,
+        Z.at_site (g G.second) e.index e.out.5,
+        Z.at_site (g G.third) e.index e.out.6) refl
+
+pub write : (n : ℕ) (v : ℕ → V) (g : X.Field) (e : X.Entry) (i : ℕ) →
+    e.index ≡ i → i <ₙ n →
+    project n v (X.next g e) - project n v g ≡ W.change (L.read g i e) (v i)
+write n v g e i key valid =
+    let work = λ (h : X.Field) (j : ℕ). dot (M.point (at_atom h j)) (v j) in
+    let exact = single n e.index (work (X.next g e)) (work g)
+        (λ j ne. ap (λ r. dot (M.point r) (v j)) (unchanged g e j ne)) (rw key valid) in
+    let saved = ap (λ r. dot (M.point r) (v e.index) - work g e.index) (updated g e) in
+    rw (← key) (exact ∙ saved ∙ (ring (reify atom) unfold alike in tt))
+
+abbrev pub Fits : ℕ → D.Frame → Type 0
+Fits n f = (f.ids.0 <ₙ n) × (f.ids.1 <ₙ n) × (f.ids.2 <ₙ n) × (f.ids.3 <ₙ n)
+
+abbrev pub after : X.Field → R.Term → X.Field
+after g t = X.final g (R.entries (R.active t ∷ []))
+
+abbrev pub work : (ℕ → V) → X.Field → D.Frame → R.Term → ℝ
+work v g f t =
+    let r = L.sites g f t in
+    W.change r.0 (v f.ids.0) + W.change r.1 (v f.ids.1) +
+    W.change r.2 (v f.ids.2) + W.change r.3 (v f.ids.3)
+
+telescope : (a b c d e p q r s : ℝ) →
+    b - a ≡ p → c - b ≡ q → d - c ≡ r → e - d ≡ s →
+    e - a ≡ p + q + r + s
+telescope a b c d e p q r s i j k l =
+    to_≡ (lin (of_≡ i & of_≡ j & of_≡ k & of_≡ l) (reify atom) unfold follows in tt)
+
+pub four : (n : ℕ) (v : ℕ → V) (g : X.Field) (f : D.Frame) (t : R.Term) →
+    Fits n f → t.a.index ≡ f.ids.0 → t.b.index ≡ f.ids.1 →
+    t.c.index ≡ f.ids.2 → t.d.index ≡ f.ids.3 →
+    project n v (after g t) - project n v g ≡ work v g f t
+four n v g f t valid a b c d =
+    let i = R.at_site t t.a in let j = R.at_site t t.b in
+    let k = R.at_site t t.c in let l = R.at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let z = X.next u k in
+    telescope (project n v g) (project n v h) (project n v u) (project n v z)
+        (project n v (after g t)) _ _ _ _
+        (write n v g i f.ids.0 a valid.0) (write n v h j f.ids.1 b valid.1)
+        (write n v u k f.ids.2 c valid.2) (write n v z l f.ids.3 d valid.3)
+
+-- One physical motion for the whole list. No angle or projected work
+-- value is supplied by this record.
+pub record Motion : Type 1 where
+  pub n : ℕ
+  pub x : D.Points
+  pub time : ℝ
+  pub radius : ℝ
+  pub positive : 𝟘 < radius
+  pub path : ℕ → Curve {D = I.Window time radius}
+  pub v : ℕ → V
+
+abbrev center : (p : Motion) → I.Window p.time p.radius p.time
+center p = I.center p.time p.radius p.positive
+
+abbrev pub At : Motion → ℕ → Type 1
+At p i = (p.path i p.time (center p) ≡ M.point (p.x i)) ×
+    Velocity (p.path i) p.time (center p) (p.v i)
+
+abbrev axis : (p : Motion) → ℕ → ℕ → Curve {D = I.Window p.time p.radius}
+axis p i j = ray (p.path j) (p.path i)
+
+pub record Live (p : Motion) (f : D.Frame) (t : R.Term) : Type 1 where
+  pub valid : Fits p.n f
+  pub a : At p f.ids.0
+  pub b : At p f.ids.1
+  pub c : At p f.ids.2
+  pub d : At p f.ids.3
+  pub regular : Regular (axis p f.ids.1 f.ids.2)
+  pub cut : Admissible (axis p f.ids.0 f.ids.1) (axis p f.ids.1 f.ids.2)
+      (axis p f.ids.2 f.ids.3) regular
+  pub domain : T.Domain p.x f
+  pub lo : Q.𝟙 ≤ᵣ (T.exact p.x f).0
+  pub hi : (T.exact p.x f).0 ≤ᵣ Q.nat 4
+  pub left : bit 2 ≤ᵣ (T.exact p.x f).1
+  pub right : bit 2 ≤ᵣ (T.exact p.x f).2
+  pub first : Float
+  pub last : Float
+  pub J : N.dihedral_jacobian_result
+  pub i : A.ordered f.result.0 f.result.1 first
+  pub j : A.ordered f.result.2 f.result.1 last
+  pub jac : A.Jacobian f first last J
+  pub ops : L.Operands t J
+
+abbrev pub Inputs : Motion → List D.Decision → Type 1
+Inputs p [] = Unit
+Inputs p (D.drop f ∷ ds) = Inputs p ds
+Inputs p (D.take f t ∷ ds) = Live p f t × Inputs p ds
+
+abbrev pub angle_at : (p : Motion) (f : D.Frame) (t : R.Term) → Live p f t →
+    ScalarPath {D = I.Window p.time p.radius}
+angle_at p f t l = angle (axis p f.ids.0 f.ids.1) (axis p f.ids.1 f.ids.2)
+    (axis p f.ids.2 f.ids.3) l.regular l.cut
+
+-- Linear in the real angles, with coefficients frozen at the center.
+abbrev pub frozen : (p : Motion) → Float → (ds : List D.Decision) → Inputs p ds →
+    ScalarPath {D = I.Window p.time p.radius}
+frozen p w [] laws y k = 𝟘
+frozen p w (D.drop f ∷ ds) laws y k = frozen p w ds laws y k
+frozen p w (D.take f t ∷ ds) laws y k =
+    real w * t.derivative.0 * angle_at p f t laws.0 y k + frozen p w ds laws.1 y k
+
+abbrev speed : Motion → D.Frame → ℝ
+speed p f = M.ideal p.x f (p.v f.ids.0) (p.v f.ids.1) (p.v f.ids.2) (p.v f.ids.3)
+
+abbrev pub reference : Motion → Float → List D.Decision → ℝ
+reference p w [] = 𝟘
+reference p w (D.drop f ∷ ds) = reference p w ds
+reference p w (D.take f t ∷ ds) = real w * t.derivative.0 * speed p f + reference p w ds
+
+abbrev cost : (p : Motion) → Float → X.Field → (f : D.Frame) (t : R.Term) → Live p f t → ℝ
+cost p w g f t l =
+    let rows = L.sites g f t in
+    W.paid (S.target w t.rate (real w, 𝟘) t.derivative) l.J rows.0 rows.1 rows.2 rows.3
+        (p.v f.ids.0) (p.v f.ids.1) (p.v f.ids.2) (p.v f.ids.3)
+
+abbrev pub budget : (p : Motion) → Float → X.Field → (ds : List D.Decision) → Inputs p ds → ℝ
+budget p w g [] laws = 𝟘
+budget p w g (D.drop f ∷ ds) laws = budget p w g ds laws
+budget p w g (D.take f t ∷ ds) laws =
+    cost p w g f t laws.0 + budget p w (after g t) ds laws.1
+
+constant_rate : (p : Motion) (a : ℝ) →
+    DerivAt (λ y (k : I.Window p.time p.radius y). a) p.time (center p) 𝟘
+constant_rate p a =
+    DerivAt-of_DerivEverywhere (λ _. a) (λ _. 𝟘) (λ x h. constant a) p.time (center p)
+
+weighted : (p : Motion) (a : ℝ) (u : ScalarPath {D = I.Window p.time p.radius}) (s : ℝ) →
+    DerivAt u p.time (center p) s → DerivAt (λ y k. a * u y k) p.time (center p) (a * s)
+weighted p a u s slope =
+    let rule = DerivAt-mul (λ y k. a) u p.time (center p) 𝟘 s (constant_rate p a) slope in
+    DerivAt-same _ p.time (center p) (𝟘 * u p.time (center p) + a * s) (a * s)
+        (ring (reify atom) unfold alike in tt) rule
+
+join : (x y z a b r s u : ℝ) →
+    y - x ≡ u → abs (u - a) ≤ r → abs (z - y - b) ≤ s →
+    abs (z - x - (a + b)) ≤ r + s
+join x y z a b r s u step first rest =
+    let facts = of_≡ step & of_abs_le _ _ first & of_abs_le _ _ rest in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+empty : (x : ℝ) → abs (x - x - 𝟘) ≤ 𝟘
+empty x = abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                      (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+
+pub total : (p : Motion) (w : Float) (g : X.Field) (s : Float) (m : ℚ)
+    (ds : List D.Decision) (laws : Inputs p ds) →
+    Good w → L.Ready g → D.Calls p.x ds → R.Receipts w g s m (D.rows ds) →
+    DerivAt (frozen p w ds laws) p.time (center p) (reference p w ds) ×
+    (abs (project p.n p.v (L.before g ds) - project p.n p.v g - reference p w ds)
+        ≤ budget p w g ds laws)
+total p w g s m [] laws weight ready frames receipts =
+    (constant_rate p 𝟘, empty (project p.n p.v g))
+total p w g s m (D.drop f ∷ ds) laws weight ready frames receipts =
+    total p w g s m ds laws weight ready frames.3 receipts
+total p w g s m (D.take f t ∷ ds) laws weight ready frames receipts =
+    let l = laws.0 in
+    let local = L.along p.time p.radius p.positive p.x f p.path p.v l.regular l.cut
+        l.first l.last l.J w g s m [] ds t l.a.0 l.b.0 l.c.0 l.d.0 l.a.1 l.b.1 l.c.1 l.d.1
+        l.domain l.i l.j l.jac l.lo l.hi l.left l.right weight ready frames receipts l.ops in
+    let next = L.focus p.x w g s m (D.take f t ∷ []) ds weight ready frames receipts in
+    let rest = total p w (after g t) t.total (E.advance m t.energy) ds laws.1
+        weight next.1 next.0 receipts.7 in
+    let scale = real w * t.derivative.0 in
+    let row = weighted p scale (angle_at p f t l) (speed p f) local.0 in
+    let eq = four p.n p.v g f t l.valid frames.3.0 frames.3.1 frames.3.2 frames.3.3 in
+    (DerivAt-add (λ y k. scale * angle_at p f t l y k) (frozen p w ds laws.1) p.time
+        (center p) (scale * speed p f) (reference p w ds) row rest.0,
+     join (project p.n p.v g) (project p.n p.v (after g t))
+        (project p.n p.v (L.before (after g t) ds)) (scale * speed p f) (reference p w ds)
+        (cost p w g f t l) (budget p w (after g t) ds laws.1) (work p.v g f t) eq local.2 rest.1)
+
+pub unique : (p : Motion) (w : Float) (ds : List D.Decision) (laws : Inputs p ds) (d e : ℝ) →
+    DerivAt (frozen p w ds laws) p.time (center p) d →
+    DerivAt (frozen p w ds laws) p.time (center p) e → d ≡ e
+unique p w ds laws d e =
+    DerivAt-unique (frozen p w ds laws) p.time (center p) d e (I.limit p.time p.radius p.positive)

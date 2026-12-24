@@ -1,0 +1,7 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Operators ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleSep.Proofs.Floats use rounded_same
+
+pub ruleset default_tactic = (auto, rounded_same)

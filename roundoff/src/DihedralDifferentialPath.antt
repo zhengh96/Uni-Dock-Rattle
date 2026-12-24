@@ -1,0 +1,127 @@
+-- Differentiate both arguments on the same four point paths.
+from DockAnalysis.ExplicitDifferential use ray, ray_velocity
+from DockAnalysis.Geometry use
+    Curve, Regular, ScalarPath, Velocity, dot_slope, reciprocal, reciprocal_slope
+from DockRoundoff.DihedralDifferential use differential, embed, reference
+use DockRoundoff.DihedralDifferential as G
+from DockRoundoff.DihedralDifferentialPlane use V, change, cross, dot, minus, triple
+from DockRoundoff.DihedralDifferentialPolar use Open, atan2_derivative
+from DockRoundoff.DihedralDifferentialWork use Rate, arguments
+use DockRoundoff.DihedralTransfer as T
+from RattleFloats.Solve.Real use alike, atom, ring
+from reals.Analysis.Atan use atan2
+from reals.Analysis.Partial use DerivAt, DerivAt-mul, DerivAt-same
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt, sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use neg, ½, ◌*◌, ◌+◌, ◌-◌
+from reals.Field.FieldLaws use mul_comm
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ◌<◌ as ◌<ᵣ◌
+from std.Logic use inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev repeat : ℝ → V
+repeat x = (x, x, x)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  difference : (F H : ScalarPath) (t : ℝ) (z : D t) (x y : ℝ) →
+      DerivAt F t z x → DerivAt H t z y → DerivAt (λ s h. F s h - H s h) t z (x - y)
+  difference F H t z x y df dh =
+      (ray_velocity (λ s h. repeat (F s h)) (λ s h. repeat (H s h)) t z
+          (repeat x) (repeat y) (df, df, df) (dh, dh, dh)).0
+
+  minor : (A B C E : ScalarPath) (t : ℝ) (z : D t) (a b c e : ℝ) →
+      DerivAt A t z a → DerivAt B t z b → DerivAt C t z c → DerivAt E t z e →
+      DerivAt (λ s h. A s h * B s h - C s h * E s h) t z
+          (a * B t z - c * E t z + (A t z * b - C t z * e))
+  minor A B C E t z a b c e da db dc de =
+      DerivAt-same _ t z _ _ (group (a * B t z) (A t z * b) (c * E t z) (C t z * e))
+        (difference (λ s h. A s h * B s h) (λ s h. C s h * E s h) t z _ _
+          (DerivAt-mul A B t z a b da db) (DerivAt-mul C E t z c e dc de))
+    where
+      group : (x y z w : ℝ) → x + y - (z + w) ≡ x - z + (y - w)
+      group x y z w = ring (reify atom) unfold alike in tt
+
+  abbrev pub normal : Curve {D = D} → Curve {D = D} → Curve {D = D}
+  normal A B s h = cross (A s h) (B s h)
+
+  pub cross_velocity : (A B : Curve) (t : ℝ) (z : D t) (a b : V) →
+      Velocity A t z a → Velocity B t z b →
+      Velocity (normal A B) t z (change (A t z) (B t z) a b)
+  cross_velocity A B t z a b da db =
+      (minor (λ s h. (A s h).1) (λ s h. (B s h).2) (λ s h. (A s h).2) (λ s h. (B s h).1)
+          t z _ _ _ _ da.1 db.2 da.2 db.1,
+       minor (λ s h. (A s h).2) (λ s h. (B s h).0) (λ s h. (A s h).0) (λ s h. (B s h).2)
+          t z _ _ _ _ da.2 db.0 da.0 db.2,
+       minor (λ s h. (A s h).0) (λ s h. (B s h).1) (λ s h. (A s h).1) (λ s h. (B s h).0)
+          t z _ _ _ _ da.0 db.1 da.1 db.0)
+
+  abbrev pub run : Curve {D = D} → Curve {D = D} → ScalarPath {D = D}
+  run A B s h = dot (A s h) (B s h)
+
+  abbrev pub rise : Curve {D = D} → Curve {D = D} → (v : Curve {D = D}) → Regular v → ScalarPath {D = D}
+  rise A B v ok s h = triple (A s h) (B s h) (v s h) * reciprocal v ok s h
+
+  pub rise_slope : (A B v : Curve) (ok : Regular v) (t : ℝ) (z : D t) (a b dv : V) →
+      Velocity A t z a → Velocity B t z b → Velocity v t z dv →
+      let u = A t z in let w = B t z in let s = v t z in
+      let i = reciprocal v ok t z in
+      let dY = triple a w s + triple u b s + triple u w dv in
+      DerivAt (rise A B v ok) t z ((dY - (triple u w s * i) * (i * dot s dv)) * i)
+  rise_slope A B v ok t z a b dv da db ds =
+      let dn = cross_velocity A B t z a b da db in
+      let step = dot_slope (normal A B) v t z _ dv dn ds in
+      DerivAt-same _ t z _ _ (arrange (A t z) (B t z) (v t z) a b dv (reciprocal v ok t z))
+        (DerivAt-mul (run (normal A B) v) (reciprocal v ok) t z _ _ step (reciprocal_slope v ok t z dv ds))
+    where
+      arrange : (u w s a b dv : V) (i : ℝ) →
+          (dot (change u w a b) s + triple u w dv) * i +
+            triple u w s * (neg (i * i) * (½ * i * (dot dv s + dot s dv))) ≡
+          ((triple a w s + triple u b s + triple u w dv) - (triple u w s * i) * (i * dot s dv)) * i
+      arrange u w s a b dv i = ring (reify atom) unfold alike in tt
+
+  same_inverse : (V0 : Curve) (ok : Regular V0) (t : ℝ) (z : D t) (v : T.Vector) →
+      V0 t z ≡ embed v → Q.𝟘 <ᵣ T.square v → reciprocal V0 ok t z ≡ inv_sqrt (T.square v)
+  same_inverse V0 ok t z v equal pos =
+      let i = inv_sqrt (T.square v) in
+      let r = sqrt (dot (V0 t z) (V0 t z)) in
+      let root = ap sqrt (ap (λ e. dot e e) equal ∙ G.embed_square v) in
+      inv_unique r i (inr (sqrt-pos _ (ok t z)))
+        (mul_comm r i ∙ ap (λ s. i * s) root ∙ inv_sqrt-mul-sqrt (T.square v) pos)
+
+  abbrev pub Admissible : (U V0 W : Curve {D = D}) → Regular V0 → Type (1 ⊔ κ)
+  Admissible U V0 W ok =
+      let A = normal U V0 in let B = normal V0 W in
+      Open (run A B) (rise A B V0 ok)
+
+  abbrev pub angle : (U V0 W : Curve {D = D}) (ok : Regular V0) → Admissible U V0 W ok → ScalarPath {D = D}
+  angle U V0 W ok cut t z =
+      let A = normal U V0 in let B = normal V0 W in
+      atan2 (rise A B V0 ok t z) (run A B t z) (cut t z)
+
+  pub dihedral_derivative : (A B C E : Curve) (ok : Regular (ray C B))
+      (cut : Admissible (ray B A) (ray C B) (ray E C) ok) (t : ℝ) (z : D t)
+      (u v w : T.Vector) (p h k r : V) →
+      ray B A t z ≡ embed u → ray C B t z ≡ embed v → ray E C t z ≡ embed w →
+      Q.𝟘 <ᵣ T.square v → Q.𝟘 <ᵣ T.square (T.cross u v) → Q.𝟘 <ᵣ T.square (T.cross v w) →
+      Velocity A t z p → Velocity B t z h → Velocity C t z k → Velocity E t z r →
+      DerivAt (angle (ray B A) (ray C B) (ray E C) ok cut) t z (reference u v w p h k r)
+  dihedral_derivative A B C E ok cut t z u v w p h k r eu ev ew pos first last dA dB dC dE =
+      let U = ray B A in let V0 = ray C B in let W = ray E C in
+      let a = normal U V0 in let b = normal V0 W in
+      let du = ray_velocity B A t z h p dB dA in
+      let dv = ray_velocity C B t z k h dC dB in
+      let dw = ray_velocity E C t z r k dE dC in
+      let da = cross_velocity U V0 t z _ _ du dv in
+      let db = cross_velocity V0 W t z _ _ dv dw in
+      let dx = dot_slope a b t z _ _ da db in
+      let dy = rise_slope a b V0 ok t z _ _ _ da db dv in
+      let i = same_inverse V0 ok t z v ev pos in
+      let e : arguments (U t z) (V0 t z) (W t z) (minus h p) (minus k h) (minus r k)
+                (reciprocal V0 ok t z) ≡ G.input u v w p h k r =
+          λ j. arguments (eu j) (ev j) (ew j) (minus h p) (minus k h) (minus r k) (i j) in
+      let m = G.reciprocal u v w in let ω = reference u v w p h k r in
+      let rate = subst (λ jet. Rate jet m ω) (sym e) (differential u v w p h k r pos first last) in
+      atan2_derivative (run a b) (rise a b V0 ok) cut t z _ _ m ω dx dy rate

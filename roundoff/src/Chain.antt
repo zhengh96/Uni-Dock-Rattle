@@ -1,0 +1,90 @@
+-- A chain retains the best *evaluated* pose even when it leaves that pose.
+-- Each proposal includes the outcome of the uphill draw. No distribution
+-- assumption or accuracy of the exponential is needed by this invariant.
+from Physics use improve, move
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use le_iff, lt_iff
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Rational.Rat use ◌≤◌
+from reals.Rational.RatLaws use stable, total, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Seen : Float → List Float → Type 0
+Seen b [] = false ≡ true
+Seen b (n ∷ ns) = (b ≡ n) ⊎ Seen b ns
+
+abbrev pub Lower : Float → List Float → Type 0
+Lower b [] = Unit
+Lower b (n ∷ ns) = (val b ≤ val n) × Lower b ns
+
+abbrev pub Winner : Float → Float → List Float → Type 0
+Winner e b ns = Good e × Good b × (val b ≤ val e) × Lower b ns × Seen b ns
+
+below : (n b : Float) (ns : List Float) → val n ≤ val b → Lower b ns → Lower n ns
+below n b [] p old = tt
+below n b (y ∷ ys) p old =
+    (≤_trans _ (val b) _ p old.0, below n b ys p old.1)
+
+pub downhill : (e n : Float) (d : Bool) → Good e → Good n → val n ≤ val e → move e n d ≡ true
+downhill e n d E N p =
+    ap (λ v. v || d) (true_of_T _ ((le_iff n e N.0 E.0).1 p))
+
+pub record_move : (e b n : Float) (ns : List Float) (d : Bool)
+    → Winner e b ns → Good n → improve b n ≡ true → move e n d ≡ true
+record_move e b n ns d w N better =
+    downhill e n d w.0 N (≤_trans _ (val b) _
+      (total (val b) (val n) (val_strict n b N.0 w.1.0 better)) w.2)
+
+advance : (e b n : Float) (ns : List Float) (a c : Bool)
+    → Winner e b ns → Good n → improve b n ≡ c
+    → Winner (cond a n e) (cond c n b) (n ∷ ns)
+advance e b n ns a true w N better =
+    let p = total (val b) (val n) (val_strict n b N.0 w.1.0 better) in
+    let tail = below n b ns p w.3 in
+    let self = ≤_refl ℚ_algebra (val n) in
+    keep a p (self, tail)
+  where
+    keep : (k : Bool) → val n ≤ val b → Lower n (n ∷ ns) → Winner (cond k n e) n (n ∷ ns)
+    keep true p low = (N, N, ≤_refl ℚ_algebra (val n), low, inl refl)
+    keep false p low = (w.0, N, ≤_trans _ (val b) _ p w.2, low, inl refl)
+advance e b n ns a false w N old =
+    keep a (stable (val b) (val n) λ smaller.
+        false≢true (sym old ∙ true_of_T _ ((lt_iff n b N.0 w.1.0).1 smaller)))
+  where
+    keep : (k : Bool) → val b ≤ val n → Winner (cond k n e) b (n ∷ ns)
+    keep true p = (N, w.1, p, (p, w.3), inr w.4)
+    keep false p = (w.0, w.1, w.2, (p, w.3), inr w.4)
+
+abbrev pub Trace : Type 0
+Trace = List (Float × Bool)
+
+abbrev pub Valid : Trace → Type 0
+Valid [] = Unit
+Valid (p ∷ ps) = Good p.0 × Valid ps
+
+abbrev pub history : List Float → Trace → List Float
+history ns [] = ns
+history ns (p ∷ ps) = history (p.0 ∷ ns) ps
+
+abbrev pub replay : Float → Float → Trace → Float × Float
+replay e b [] = (e, b)
+replay e b (p ∷ ps) = replay (cond (move e p.0 p.1) p.0 e) (cond (improve b p.0) p.0 b) ps
+
+pub fold : (e b : Float) (ns : List Float) (ps : Trace) → Winner e b ns → Valid ps
+    → Winner (replay e b ps).0 (replay e b ps).1 (history ns ps)
+fold e b ns [] w ok = w
+fold e b ns (p ∷ ps) w ok =
+    fold (cond (move e p.0 p.1) p.0 e) (cond (improve b p.0) p.0 b) (p.0 ∷ ns) ps
+      (advance e b p.0 ns (move e p.0 p.1) (improve b p.0) w ok.0 refl) ok.1
+
+pub minimum : (e : Float) (ps : Trace) → Good e → Valid ps
+    → Winner (replay e e ps).0 (replay e e ps).1 (history [ e ] ps)
+minimum e ps E ok =
+    let p = ≤_refl ℚ_algebra (val e) in
+    fold e e [ e ] ps (E, E, p, (p, tt), inl refl) ok

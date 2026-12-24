@@ -1,0 +1,76 @@
+-- Squared length relative to the square of the returned binary64 radius.
+from DockRoundoff.DirectionRay use ray_from_source
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+from DockRoundoff.Envelope use Envelope
+use DockRoundoff.GradientNative as N
+from Physics use distance2, radius
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good, in_range
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Value use root, root_to_round, val
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_of_nonneg, mul_mono₂, ≤_of_squares
+
+-- Enclose both endpoints of the rational square-root interval before
+-- squaring. The lower guard absorbs root_slack and the subnormal allowance.
+root_band : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ nat 81
+    → let r = val (radius s) in bit 20 ≤ r →
+        ((𝟙 - bit 48) * (r * r) ≤ val s) × (val s ≤ (𝟙 + bit 48) * (r * r))
+root_band s good sign small guard =
+    let x = val s in
+    let r = val (radius s) in
+    let t = root_to_round x in
+    let near = root_to_round_near x in
+    let bounds = root_squares x sign in
+    let low = root_nonneg x in
+    let high = ≤_of_squares ℚ_algebra (root x) (nat 9) (unfold computes in tt)
+        (lin (bounds.0 & small) (reify atom) unfold follows in tt) in
+    let positive : 𝟘 ≤ t = lin (low & near.0) (reify atom) unfold follows in tt in
+    let size = abs_of_nonneg ℚ_algebra t positive in
+    let room = in_range t (lin (high & near.1 & size) (reify atom) unfold follows in tt) in
+    let exact = (sqrt_val binary64 s good.0 sign room).1 in
+    let limits = exact & fl_error binary64 t & size & near & guard in
+    let a = (𝟙 - bit 50) * r in
+    let b = (𝟙 + bit 50) * r in
+    let left : a ≤ root x = lin limits (reify atom) unfold follows in tt in
+    let right : root x + root_slack ≤ b = lin limits (reify atom) unfold follows in tt in
+    let A : 𝟘 ≤ a = lin guard (reify atom) unfold follows in tt in
+    let B : 𝟘 ≤ root x + root_slack = lin low (reify atom) unfold follows in tt in
+    let lower = mul_mono₂ ℚ_algebra _ _ _ _ A A left left in
+    let upper = mul_mono₂ ℚ_algebra _ _ _ _ B B right right in
+    (lin (lower & bounds.0 & square r) (reify atom) unfold follows in tt,
+     lin (upper & bounds.1 & square r) (reify atom) unfold follows in tt)
+
+-- Keep the additive part of the distance envelope until r² is bounded below.
+combine : (q s r : ℚ) → Envelope q s (bit 49) (bit 95) → bit 20 ≤ r
+    → ((𝟙 - bit 48) * (r * r) ≤ s) × (s ≤ (𝟙 + bit 48) * (r * r))
+    → abs (q - r * r) ≤ bit 46 * (r * r)
+combine q s r env guard band =
+    let step = mul_mono₂ ℚ_algebra (bit 20) r (bit 20) r
+        (unfold computes in tt) (unfold computes in tt) guard guard in
+    let bounds = env.2 & env.3 & band & step in
+    abs-≤ ℚ_algebra _ _ (lin bounds (reify atom) unfold follows in tt)
+                          (lin bounds (reify atom) unfold follows in tt)
+
+pub squared : (a b c u v w : Float) (out : N.direction_ray_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64 → N.direction_ray a b c u v w out
+    → bit 20 ≤ val out.1
+    → let q = exact2 a b c u v w in let r = val out.1 in
+      abs (q - r * r) ≤ bit 46 * (r * r)
+squared a b c u v w out A B C U V W inside post guard =
+    let g = ray_from_source a b c u v w out A.0 B.0 C.0 U.0 V.0 W.0 inside post in
+    let q = exact2 a b c u v w in
+    let s = distance2 a b c u v w in
+    let r = val out.1 in
+    let env = distance_envelope a b c u v w A B C U V W in
+    let small : val s ≤ nat 81 = lin (inside & env.1.2) (reify atom) unfold follows in tt in
+    let band : bit 20 ≤ r →
+            ((𝟙 - bit 48) * (r * r) ≤ val s) × (val s ≤ (𝟙 + bit 48) * (r * r)) =
+        rw (g.4, g.3) (root_band s env.0.0 env.1.1 small) in
+    combine q (val s) r env.1 guard (band guard)

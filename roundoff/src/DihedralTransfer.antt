@@ -1,0 +1,176 @@
+-- Only arithmetic from four stored positions to the numerical frame guard.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralMargin as A
+from DockRoundoff.DihedralMargin use axis_envelope
+use DockRoundoff.DihedralMinor as M
+use DockRoundoff.DihedralNorm as N
+from DockRoundoff.Envelope use Envelope
+from Physics use unit, zero
+from RattleFloats.Tracking use tests
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from reals.Rational.Rat use abs, computes, nat, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use cond, false, true
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+abbrev Point : Type 0
+Point = Float × Float × Float
+
+abbrev pub Vector : Type 0
+Vector = ℚ × ℚ × ℚ
+
+abbrev pub delta : Point → Point → Vector
+delta a b = (val b.0 - val a.0, val b.1 - val a.1, val b.2 - val a.2)
+
+abbrev pub cross : Vector → Vector → Vector
+cross u v = (u.1 * v.2 - u.2 * v.1, u.2 * v.0 - u.0 * v.2, u.0 * v.1 - u.1 * v.0)
+
+abbrev pub square : Vector → ℚ
+square v = v.0 * v.0 + v.1 * v.1 + v.2 * v.2
+
+abbrev pub small : Vector → Type 0
+small v = (abs v.0 ≤ nat 4) × (abs v.1 ≤ nat 4) × (abs v.2 ≤ nat 4)
+
+abbrev pub Domain : D.Points → D.Frame → Type 0
+Domain x f =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    A.AxisInputs x f × Good a.0 × Good a.1 × Good a.2 × Good d.0 × Good d.1 × Good d.2 ×
+    small (delta a b) × small (delta b c) × small (delta c d)
+
+abbrev pub geometry : D.Points → (ℕ × ℕ × ℕ × ℕ) → Vector
+geometry x ids =
+    let a = x ids.0 in let b = x ids.1 in let c = x ids.2 in let d = x ids.3 in
+    let u = delta a b in let v = delta b c in let w = delta c d in
+    (square v, square (cross u v), square (cross v w))
+
+abbrev pub exact : D.Points → D.Frame → Vector
+exact x f = geometry x f.ids
+
+abbrev pub t : ℚ
+t = val (fin false 2028240960365167 (negsuc 103))
+
+abbrev pub Low : D.Frame → Type 0
+Low f =
+    let s = f.result.5 in let lo = t - bit 15 * t - bit 69 in
+    (val s.0 < t - bit 49 * t - bit 95) ⊎ ((val s.1 < lo) ⊎ (val s.2 < lo))
+
+abbrev pub High : D.Frame → Type 0
+High f =
+    let s = f.result.5 in let hi = t + bit 15 * t + bit 69 in
+    (t + bit 49 * t + bit 95 ≤ val s.0) × (hi ≤ val s.1) × (hi ≤ val s.2)
+
+abbrev pub Result : D.Frame → Vector → Type 0
+Result f q =
+    (f.result.6 ≡ true) × D.Short f × (Low f → (q.0 < t) ⊎ ((q.1 < t) ⊎ (q.2 < t))) ⊎
+    (f.result.6 ≡ false) × D.Live f × (High f → (t ≤ q.0) × (t ≤ q.1) × (t ≤ q.2))
+
+-- Keep the correspondence of the three squares visible. The Boolean
+-- test alone is invariant under exchanging the two normals.
+abbrev member : Float → ℚ → ℚ → ℚ → Type 0
+member s x e d = Good s × Envelope x (val s) e d
+
+abbrev normal_member : Float → ℚ → Type 0
+normal_member s q = Good s × Envelope q (val s) (bit 15) (bit 69) × N.Relative q (val s)
+
+abbrev pub Measured : D.Frame → Vector → Type 0
+Measured f q =
+    let s = f.result.5 in
+    member s.0 q.0 (bit 49) (bit 95) ×
+    normal_member s.1 q.1 × normal_member s.2 q.2
+
+-- Keep the signed components as well as their squares. The squared
+-- lengths alone cannot distinguish the orientation used by the Jacobian.
+abbrev pub left_normal : D.Points → D.Frame → Vector
+left_normal x f =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in
+    cross (delta a b) (delta b c)
+
+abbrev pub right_normal : D.Points → D.Frame → Vector
+right_normal x f =
+    let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    cross (delta b c) (delta c d)
+
+abbrev pub Components : Point → Vector → Type 0
+Components r n = M.Normal r.0 n.0 × M.Normal r.1 n.1 × M.Normal r.2 n.2
+
+pub normals : (x : D.Points) (f : D.Frame) → Domain x f → D.Native x f →
+    Components f.result.3 (left_normal x f) × Components f.result.4 (right_normal x f)
+normals x f h post =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let u = f.result.0 in let v = f.result.1 in let w = f.result.2 in
+    let l = f.result.3 in let r = f.result.4 in
+    let i = M.bond b.0 a.0 u.0 h.0.3.0 h.1 h.7.0 post.0 in
+    let j = M.bond b.1 a.1 u.1 h.0.4.0 h.2 h.7.1 post.1 in
+    let k = M.bond b.2 a.2 u.2 h.0.5.0 h.3 h.7.2 post.2 in
+    let p = M.bond c.0 b.0 v.0 h.0.0.0 h.0.3.0 h.8.0 post.3 in
+    let q = M.bond c.1 b.1 v.1 h.0.1.0 h.0.4.0 h.8.1 post.4 in
+    let m = M.bond c.2 b.2 v.2 h.0.2.0 h.0.5.0 h.8.2 post.5 in
+    let g = M.bond d.0 c.0 w.0 h.4 h.0.0.0 h.9.0 post.6 in
+    let e = M.bond d.1 c.1 w.1 h.5 h.0.1.0 h.9.1 post.7 in
+    let z = M.bond d.2 c.2 w.2 h.6 h.0.2.0 h.9.2 post.8 in
+    let lx = M.determinant _ _ _ _ l.0 _ _ _ _ j k q m post.9 in
+    let ly = M.determinant _ _ _ _ l.1 _ _ _ _ k i m p post.10 in
+    let lz = M.determinant _ _ _ _ l.2 _ _ _ _ i j p q post.11 in
+    let rx = M.determinant _ _ _ _ r.0 _ _ _ _ q m e z post.12 in
+    let ry = M.determinant _ _ _ _ r.1 _ _ _ _ m p z g post.13 in
+    let rz = M.determinant _ _ _ _ r.2 _ _ _ _ p q g e post.14 in
+    ((lx, ly, lz), (rx, ry, rz))
+
+pub measured : (x : D.Points) (f : D.Frame) → Domain x f → D.Native x f → Measured f (exact x f)
+measured x f h post =
+    let ((lx, ly, lz), (rx, ry, rz)) = normals x f h post in
+    let s = f.result.5 in
+    let axis = axis_envelope x f h.0 post in
+    let left = N.norm _ _ _ s.1 _ _ _ lx ly lz post.16 in
+    let right = N.norm _ _ _ s.2 _ _ _ rx ry rz post.17 in
+    (axis, left, right)
+
+pub relative_normals : (x : D.Points) (f : D.Frame) → Domain x f → D.Native x f →
+    let q = exact x f in let s = f.result.5 in
+    N.Relative q.1 (val s.1) × N.Relative q.2 (val s.2)
+relative_normals x f h post =
+    let normals = measured x f h post in
+    (normals.1.2, normals.2.2)
+
+pub transfer : (x : D.Points) (f : D.Frame) → Domain x f → D.Native x f → Result f (exact x f)
+transfer x f h post =
+    let (axis, left, right) = measured x f h post in
+    let V = A.separate _ _ _ axis.1 in
+    let L = N.separate _ _ left.1 in let R = N.separate _ _ right.1 in
+    ⊎_elim
+        (λ on. inl (on.0, on.1, λ low.
+            ⊎_elim (λ v0. inl (V.0 v0))
+              (λ either. inr (⊎_elim (λ l0. inl (L.0 l0)) (λ r0. inr (R.0 r0)) either)) low))
+        (λ off. inr (off.0, off.1, λ high. (V.1 high.0, L.1 high.1, R.1 high.2)))
+        (D.classify x f post (axis.0.0, left.0.0, right.0.0))
+
+-- A=(0,0,0), B=(1,0,0), C=(2,0,0), D=(2,1,0).
+abbrev sample : D.Points
+sample j = cond (eqb j 0) (zero, zero, zero)
+    (cond (eqb j 1) (unit, zero, zero)
+    (cond (eqb j 2) (fin false 1 (pos 1), zero, zero) (fin false 1 (pos 1), unit, zero)))
+
+abbrev example : D.Frame
+example = record { ids = (0, 1, 2, 3);
+    result = ((unit, zero, zero), (unit, zero, zero), (zero, unit, zero),
+        (zero, zero, zero), (zero, zero, unit), (unit, zero, unit), true) }
+
+pub asymmetric : Domain sample example × D.Native sample example
+unfolding computes val tests
+asymmetric =
+    (((((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt)),
+      (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt),
+      (tt, tt, tt), (tt, tt, tt), (tt, tt, tt)),
+     (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+      refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub flipped_impossible :
+    let q = exact sample example in ¬ Measured example (q.0, q.2, q.1)
+unfolding computes val tests
+flipped_impossible bad = bad.1.1.3

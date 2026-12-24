@@ -1,0 +1,85 @@
+#![dialect(Rust)]
+
+// One sealed caller state per input. No reference outputs enter the program.
+use physics::torsion::{Penalty, original_row, strain, strain_row};
+use std::f64::consts::PI;
+use std::io::{self, Read};
+
+fn run(input: &str) -> Option<()> {
+    let mut values = input.split_whitespace();
+    let mut read = || values.next()?.parse::<u64>().ok();
+    let n = read()?;
+    let count = read()?;
+    if n == 0 || n > 4096 || count == 0 || count > 256 { return None; }
+    let weight = f64::from_bits(read()?);
+    if !weight.is_finite() { return None; }
+    let mut points = Vec::new();
+    for _ in 0..2*n {
+        let point = [f64::from_bits(read()?), f64::from_bits(read()?), f64::from_bits(read()?)];
+        if point.iter().any(|x| !x.is_finite()) { return None; }
+        points.push(point);
+    }
+    let (xyz, initial) = points.split_at(n as usize);
+    let mut terms = Vec::new();
+    for _ in 0..count {
+        let ids = [read()?, read()?, read()?, read()?];
+        let kind = read()?;
+        let tolerance = f64::from_bits(read()?);
+        let share = f64::from_bits(read()?);
+        if ids.iter().any(|&i| i >= n) || kind > 2 { return None; }
+        for i in 0..4 {
+            if ids[..i].contains(&ids[i]) { return None; }
+        }
+        let limit = PI / if kind == 0 { 2.0 } else { 3.0 };
+        if !tolerance.is_finite() || tolerance < 0.0 || (kind != 2 && tolerance >= limit)
+            || !share.is_finite() || share < 0.0 { return None; }
+        let p = Penalty { atoms: ids.map(|i| i as usize), kind: kind as u8, tolerance, share };
+        terms.push(p);
+    }
+    if values.next().is_some() { return None; }
+    let mut running = initial.to_vec();
+    let mut subtotal = 0.0;
+    for (i, &p) in terms.iter().enumerate() {
+        let mut row = strain_row(p, xyz, Some(&mut running), weight, &mut subtotal);
+        // A rollback changes the effective writes of earlier rows. Check
+        // the entire original history independently for this prefix.
+        let mut replay = Vec::new();
+        let field = if running.iter().flatten().any(|x| !x.is_finite()) {
+            replay.extend_from_slice(initial);
+            let mut sum = 0.;
+            for &term in &terms[..=i] {
+                row = original_row(term, xyz, &mut replay, weight, &mut sum);
+            }
+            if sum.to_bits() != subtotal.to_bits() { return None; }
+            &replay
+        } else {
+            &running
+        };
+        let mut g = initial.to_vec();
+        let total = strain(&terms[..=i], xyz, Some(&mut g), weight);
+        if subtotal.to_bits() != total.to_bits() { return None; }
+        for j in 0..g.len() {
+            if field[j].map(f64::to_bits) != g[j].map(f64::to_bits) { return None; }
+        }
+        print!("{}", total.to_bits());
+        if let Some((energy, rate, jac)) = row {
+            print!(" 1 {} {}", energy.to_bits(), rate.to_bits());
+            for point in jac {
+                for x in point { print!(" {}", x.to_bits()); }
+            }
+        } else {
+            print!(" 0");
+        }
+        for point in g {
+            for x in point { print!(" {}", x.to_bits()); }
+        }
+        println!();
+    }
+    Some(())
+}
+
+fn main() -> u8 {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() { return 1; }
+    if run(&input).is_some() { 0 } else { 2 }
+}

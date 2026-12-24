@@ -1,0 +1,144 @@
+-- Model the Option values at the exits from ticks and xyz.get.
+-- A missing build input invalidates the whole table. A missing query
+-- affects one lookup only. Neither test inspects the length of a bucket.
+from Prim.Native.Nat use ℕ
+use Contact as C
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+from native.Bool use leb, leb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, false, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌≡◌
+
+pub data Reading : Type 0 where
+  missing : Reading
+  ticks : C.Point → Reading
+
+pub record Source : Type 0 where
+  pub origin : G.Origin
+  pub end : Reading
+  pub receptor : ℕ → Reading
+  pub ligand : ℕ → Reading
+
+abbrev pub present : Reading → Bool
+present missing = false
+present (ticks p) = true
+
+-- Placeholder coordinates are unobservable on the failed path.
+abbrev pub point : Reading → C.Point
+point missing = (0, 0, 0)
+point (ticks p) = p
+
+abbrev pub shape : Source → C.Point
+shape s = L.shape (point s.end)
+
+abbrev pub inside : C.Point → C.Point → Bool
+inside n p = ltb p.0 n.0 && (ltb p.1 n.1 && ltb p.2 n.2)
+
+abbrev pub usable : C.Point → Reading → Bool
+usable n q = present q && inside n (B.cells (point q))
+
+abbrev pub Usable : C.Point → Reading → Type 0
+Usable n q = (present q ≡ true) × L.Inside n (B.cells (point q))
+
+pub usable_iff : (n : C.Point) (q : Reading)
+    → ((usable n q ≡ true) → Usable n q) × (Usable n q → usable n q ≡ true)
+usable_iff n q =
+    let p = B.cells (point q) in
+    let x = ltb p.0 n.0 in
+    let y = ltb p.1 n.1 in
+    let z = ltb p.2 n.2 in
+    let seen = and-eq-true_iff (present q) (inside n p) in
+    let xyz = and-eq-true_iff x (y && z) in
+    let yz = and-eq-true_iff y z in
+    let X = ltb-eq-true_iff p.0 n.0 in
+    let Y = ltb-eq-true_iff p.1 n.1 in
+    let Z = ltb-eq-true_iff p.2 n.2 in
+    (λ h. let a = seen.0 h in
+          let b = xyz.0 a.1 in
+          let c = yz.0 b.1 in
+          (a.0, (X.0 b.0, Y.0 c.0, Z.0 c.1)),
+     λ h. seen.1 (h.0, xyz.1 (X.1 h.1.0, yz.1 (Y.1 h.1.1, Z.1 h.1.2))))
+
+abbrev pub within_limits : C.Point → ℕ → Bool
+within_limits n count = leb (L.volume n) 524288 && leb count 65536
+
+pub guard_iff : (n : C.Point) (count : ℕ) →
+    ((within_limits n count ≡ true) → B.Guard n count) ×
+    (B.Guard n count → within_limits n count ≡ true)
+guard_iff n count =
+    let a = leb-eq-true_iff (L.volume n) 524288 in
+    let b = leb-eq-true_iff count 65536 in
+    let both = and-eq-true_iff (leb (L.volume n) 524288) (leb count 65536) in
+    (λ h. (a.0 (both.0 h).0, b.0 (both.0 h).1), λ h. both.1 (a.1 h.0, b.1 h.1))
+
+abbrev pub inspect : Source → F.Bucket → Bool
+inspect s [] = true
+inspect s (j ∷ js) = usable (shape s) (s.receptor j) && inspect s js
+
+abbrev pub AllSites : Source → F.Bucket → Type 0
+AllSites s js = (j : ℕ) → I.Has j js → Usable (shape s) (s.receptor j)
+
+pub inspect_sound : (s : Source) (js : F.Bucket) → inspect s js ≡ true → AllSites s js
+inspect_sound s [] h j member = absurd member
+inspect_sound s (i ∷ js) h j (inl eq) =
+    let split = (and-eq-true_iff (usable (shape s) (s.receptor i)) (inspect s js)).0 h in
+    subst (λ k. Usable (shape s) (s.receptor k)) (sym eq)
+        ((usable_iff (shape s) (s.receptor i)).0 split.0)
+inspect_sound s (i ∷ js) h j (inr member) =
+    let split = (and-eq-true_iff (usable (shape s) (s.receptor i)) (inspect s js)).0 h in
+    inspect_sound s js split.1 j member
+
+pub inspect_complete : (s : Source) (js : F.Bucket) → AllSites s js → inspect s js ≡ true
+inspect_complete s [] sites = refl
+inspect_complete s (j ∷ js) sites =
+    (and-eq-true_iff (usable (shape s) (s.receptor j)) (inspect s js)).1
+        ((usable_iff (shape s) (s.receptor j)).1 (sites j (inl refl)),
+         inspect_complete s js (λ i member. sites i (inr member)))
+
+abbrev pub built : Source → F.Bucket → Bool
+built s js = present s.end && (within_limits (shape s) (O.size js) && inspect s js)
+
+abbrev pub Buildable : Source → F.Bucket → Type 0
+Buildable s js = (present s.end ≡ true) × B.Guard (shape s) (O.size js) × AllSites s js
+
+pub build_iff : (s : Source) (js : F.Bucket) →
+    ((built s js ≡ true) → Buildable s js) × (Buildable s js → built s js ≡ true)
+build_iff s js =
+    let limit = within_limits (shape s) (O.size js) in
+    let rest = and-eq-true_iff limit (inspect s js) in
+    let header = and-eq-true_iff (present s.end) (limit && inspect s js) in
+    let guard = guard_iff (shape s) (O.size js) in
+    (λ h. let a = header.0 h in
+          let b = rest.0 a.1 in
+          (a.0, guard.0 b.0, inspect_sound s js b.1),
+     λ h. header.1 (h.0, rest.1 (guard.1 h.1, inspect_complete s js h.2)))
+
+abbrev pub found : Source → F.Bucket → ℕ → Bool
+found s js i = built s js && usable (shape s) (s.ligand i)
+
+abbrev pub layout : Source → F.Bucket → W.Layout
+layout s js =
+    record { origin = s.origin; receptor = λ j. point (s.receptor j);
+             ligand = λ i. point (s.ligand i); found = found s js }
+
+abbrev pub Success : Source → F.Bucket → ℕ → Type 0
+Success s js i = Buildable s js × Usable (shape s) (s.ligand i)
+
+pub found_iff : (s : Source) (js : F.Bucket) (i : ℕ) →
+    ((found s js i ≡ true) → Success s js i) × (Success s js i → found s js i ≡ true)
+found_iff s js i =
+    let both = and-eq-true_iff (built s js) (usable (shape s) (s.ligand i)) in
+    let table = build_iff s js in
+    let query = usable_iff (shape s) (s.ligand i) in
+    (λ h. (table.0 (both.0 h).0, query.0 (both.0 h).1), λ h. both.1 (table.1 h.0, query.1 h.1))
+
+pub query_inside : (s : Source) (js : F.Bucket) (i : ℕ)
+    → (layout s js).found i ≡ true → L.Inside (shape s) (B.cells ((layout s js).ligand i))
+query_inside s js i h = ((found_iff s js i).0 h).1.1

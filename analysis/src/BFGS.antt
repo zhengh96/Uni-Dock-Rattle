@@ -1,0 +1,84 @@
+-- An arbitrary row of the inverse Hessian. Entries carry H_ij, s_j, (Hy)_j, y_j.
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌≤◌
+from reals.Field.FieldLaws use add-zero, add_comm, add_mono, algebra, fold-rat, mul_nonneg, reify, ≤_trans
+from reals.Solver.Linear use lin, multiple, of_≡, over, square_nonneg, to_≡
+from reals.Solver.Poly use alike, follows, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Path use subst, ◌∙◌, ◌≡◌
+
+abbrev pub Entry : Type 1
+Entry = ℝ × ℝ × ℝ × ℝ
+
+abbrev pub Row : Type 1
+Row = List Entry
+
+abbrev pub update : ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+update ρ β s h a b c = a + (ρ * (𝟙 + ρ * β)) * s * b + neg (ρ * (s * c + b * h))
+
+pub symmetric : (ρ β s h a b c : ℝ) → update ρ β s h a b c ≡ update ρ β b c a s h
+symmetric = over (algebra ℝ) 7 _ λ ρ.
+    simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub old : Row → ℝ
+old [] = 𝟘
+old (p ∷ ps) = p.0 * p.3 + old ps
+
+abbrev pub curvature : Row → ℝ
+curvature [] = 𝟘
+curvature (p ∷ ps) = p.1 * p.3 + curvature ps
+
+abbrev pub quadratic : Row → ℝ
+quadratic [] = 𝟘
+quadratic (p ∷ ps) = p.2 * p.3 + quadratic ps
+
+abbrev pub product : ℝ → ℝ → ℝ → ℝ → Row → ℝ
+product ρ β s h [] = 𝟘
+product ρ β s h (p ∷ ps) = update ρ β s h p.0 p.1 p.2 * p.3 + product ρ β s h ps
+
+pub fold_row : (ρ β s h : ℝ) (ps : Row)
+    → product ρ β s h ps ≡ update ρ β s h (old ps) (curvature ps) (quadratic ps)
+fold_row ρ β s h [] = base ρ β s h
+  where
+    base : (ρ β s h : ℝ) → 𝟘 ≡ update ρ β s h 𝟘 𝟘 𝟘
+    base = over (algebra ℝ) 4 _ λ σ. simp (reify, fold-rat σ) (ring _ _ _ _ unfold alike in tt)
+fold_row ρ β s h (p ∷ ps) =
+    rw (fold_row ρ β s h ps)
+      (step ρ β s h p.0 p.1 p.2 p.3 (old ps) (curvature ps) (quadratic ps))
+  where
+    step : (ρ β s h a b c y u v w : ℝ)
+        → update ρ β s h a b c * y + update ρ β s h u v w
+          ≡ update ρ β s h (a * y + u) (b * y + v) (c * y + w)
+    step = over (algebra ℝ) 11 _ λ σ. simp (reify, fold-rat σ) (ring _ _ _ _ unfold alike in tt)
+
+-- Secant equation H' y = s. No sign assumption is needed for this identity.
+pub secant : (ρ s : ℝ) (ps : Row) → ρ * curvature ps ≡ 𝟙
+    → product ρ (quadratic ps) s (old ps) ps ≡ s
+secant ρ s ps positive =
+    fold_row ρ (quadratic ps) s (old ps) ps ∙ cancel ρ s (old ps) (curvature ps) (quadratic ps) positive
+  where
+    cancel : (ρ s h v β : ℝ) → ρ * v ≡ 𝟙 → update ρ β s h h v β ≡ s
+    cancel = over (algebra ℝ) 5 _ λ σ.
+      simp (reify, fold-rat σ) λ rule.
+        to_≡ (lin (multiple (var 1 ⊕ var 0 ⊗ var 1 ⊗ var 4 ⊕ ⊖ (var 2)) (of_≡ rule))
+                   unfold follows in tt)
+
+-- Evaluate H' on direction z. a=zᵀHz, b=zᵀHy, β=yᵀHy, s=zᵀs_step.
+-- The premise is H nonnegative on z - t y for all t.
+abbrev residual : ℝ → ℝ → ℝ → ℝ → ℝ
+residual a b β t = a + neg ((t + t) * b) + t * t * β
+
+pub nonnegative : (ρ s a b β : ℝ) → 𝟘 ≤ ρ → ((t : ℝ) → 𝟘 ≤ residual a b β t)
+    → 𝟘 ≤ update ρ β s b a s b
+nonnegative ρ s a b β positive along =
+    let x = residual a b β (ρ * s) in
+    let y = ρ * (s * s) in
+    let yp : 𝟘 ≤ y = mul_nonneg ρ _ positive (square_nonneg (algebra ℝ) s) in
+    let start : 𝟘 ≤ y + x = ≤_trans 𝟘 x (y + x) (along (ρ * s))
+        (subst (λ u. u ≤ y + x) (add_comm 𝟘 x ∙ add-zero x) (add_mono ℝ 𝟘 y x yp)) in
+    subst (λ u. 𝟘 ≤ u) (expand ρ s a b β) start
+  where
+    expand : (ρ s a b β : ℝ) → ρ * (s * s) + residual a b β (ρ * s) ≡ update ρ β s b a s b
+    expand = over (algebra ℝ) 5 _ λ σ. simp (reify, fold-rat σ) (ring _ _ _ _ unfold alike in tt)

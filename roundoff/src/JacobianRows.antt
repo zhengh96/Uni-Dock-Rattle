@@ -1,0 +1,193 @@
+-- Transfer the signed dihedral Jacobian into the four ordered write
+-- contracts. No Jacobian accuracy hypothesis is supplied by the writer.
+from Prim.Native.Nat use ℕ
+from DockRoundoff.Cap use Within
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.JacobianBalance as B
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSweep as X
+from Physics use diff, product
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, computes, nat, neg, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use mul-one, ≤_antisymm
+from std.Bool use false, true
+from std.Path use ◌≡◌
+from std.List use List, ◌∷◌
+
+-- A and D have opposite x entries. The first subtraction is a midpoint
+-- at -4096. The second cannot recover the discarded half-ulp.
+pub midpoint :
+    let a = fin true 256 (pos 0) in let d = fin false 256 (pos 0) in
+    let u = fin false 16 (pos 0) in let v = fin false 1 (negsuc 48) in
+    let k = diff (product u a) (product v d) in
+    val (diff k d) - (val u * val a - val v * val d - val d) ≡ bit 41
+unfolding computes val
+midpoint = ≤_antisymm _ _ tt tt
+
+abbrev pub target : ℚ → ℚ → F.Ref
+target q e = (rat q, rat e)
+
+pub transfer : (x : Float) (q e : ℚ) → Within x q e → F.Tracks x (target q e)
+transfer x q e h = (h.0, E.lift x q e (rw (← mul-one e) h.1))
+
+abbrev Triple : Type 0
+Triple = Float × Float × Float
+
+abbrev triple : Triple → G.Coordinate → Float
+triple t a = G.pick a t.0 t.1 t.2
+
+pub record Input : Type 0 where
+  pub v2 : Float
+  pub a2 : Float
+  pub b2 : Float
+  pub uv : Float
+  pub wv : Float
+  pub left : Triple
+  pub right : Triple
+  pub result : N.dihedral_jacobian_result
+
+abbrev pub Domain : Input → Type 0
+Domain p =
+    let l = p.left in let r = p.right in let j = p.result in
+    N.dihedral_jacobian p.v2 p.a2 p.b2 p.uv p.wv l.0 l.1 l.2 r.0 r.1 r.2 j ×
+    Bounded j.1 (nat 64) × Bounded j.2 (nat 64) × Bounded j.3 (nat 16) × Bounded j.4 (nat 16) ×
+    Bounded l.0 (nat 16) × Bounded l.1 (nat 16) × Bounded l.2 (nat 16) ×
+    Bounded r.0 (nat 16) × Bounded r.1 (nat 16) × Bounded r.2 (nat 16)
+
+-- The reference uses the stored gains, axial ratios and normal words.
+abbrev pub goals : Input → G.Coordinate → ℚ × ℚ × ℚ × ℚ
+goals p a =
+    let j = p.result in
+    let x = val j.1 * val (triple p.left a) in let y = val j.2 * val (triple p.right a) in
+    let z = val j.3 * x - val j.4 * y in (x, neg (x + z), z - y, y)
+
+abbrev words : Input → G.Coordinate → Float × Float × Float × Float
+words p a =
+    let j = p.result in (triple j.5 a, triple j.8 a, triple j.9 a, triple j.6 a)
+
+abbrev pub Accuracy : Input → G.Coordinate → Type 0
+Accuracy p a =
+    let z = words p a in
+    F.Tracks z.0 (target (goals p a).0 (bit 42)) ×
+    F.Tracks z.1 (target (goals p a).1 (bit 34)) ×
+    F.Tracks z.2 (target (goals p a).2 (bit 34)) ×
+    F.Tracks z.3 (target (goals p a).3 (bit 42))
+
+abbrev Component : Input → G.Coordinate → Type 0
+Component p a =
+    let j = p.result in let z = words p a in
+    B.Axis j.1 j.2 j.3 j.4 (triple p.left a) (triple p.right a)
+        z.0 z.1 z.2 z.3 (triple j.7 a)
+
+select : (p : Input) → Component p G.first → Component p G.second → Component p G.third →
+    (a : G.Coordinate) → Component p a
+select p x y z G.first = x
+select p x y z G.second = y
+select p x y z G.third = z
+
+component : (p : Input) → Domain p → (a : G.Coordinate) → Component p a
+component p h a =
+    let l = p.left in let r = p.right in
+    let axes = B.four_sites p.v2 p.a2 p.b2 p.uv p.wv l.0 l.1 l.2 r.0 r.1 r.2 p.result
+        h.0 h.1 h.2 h.3 h.4 h.5 h.6 h.7 h.8 h.9 h.10 in
+    select p axes.0 axes.1 axes.2 a
+
+pub coordinates : (p : Input) → Domain p → (a : G.Coordinate) → Accuracy p a
+coordinates p h a =
+    let near = (component p h a).0 in
+    let j = p.result in
+    (transfer (triple j.5 a) _ (bit 42) near.0, transfer (triple j.8 a) _ (bit 34) near.3,
+     transfer (triple j.9 a) _ (bit 34) near.4, transfer (triple j.6 a) _ (bit 42) near.1)
+
+-- Each destination retains its own caller index, old-field bound and
+-- native write return. Do not infer operands by inverting the products.
+pub record Output : Type 0 where
+  pub index : ℕ
+  pub bound : G.Coordinate → ℚ
+  pub out : N.strain_write_result
+
+abbrev site : Output → Triple → (G.Coordinate → ℚ) → ℚ → R.Site
+site o j wanted err =
+    record { index = o.index; jac = triple j; slope = λ a. target (wanted a) err;
+        bound = o.bound; out = o.out }
+
+pub record Update : Type 1 where
+  pub energy : Float
+  pub total : Float
+  pub value : F.Ref
+  pub rate : Float
+  pub derivative : F.Ref
+  pub first : Output
+  pub second : Output
+  pub third : Output
+  pub fourth : Output
+
+abbrev pub term : Input → Update → R.Term
+term p r =
+    let j = p.result in
+    record { energy = r.energy; total = r.total; value = r.value; rate = r.rate;
+        derivative = r.derivative;
+        a = site r.first j.5 (λ a. (goals p a).0) (bit 42);
+        b = site r.second j.8 (λ a. (goals p a).1) (bit 34);
+        c = site r.third j.9 (λ a. (goals p a).2) (bit 34);
+        d = site r.fourth j.6 (λ a. (goals p a).3) (bit 42) }
+
+-- Write requires the concrete call, room for its products and additions,
+-- and a bound on the current field. It does not assume F.Tracks for jac.
+abbrev pub Write : Float → X.Field → X.Entry → Type 0
+Write w g e =
+    N.strain_write w e.rate (e.jac G.first) (e.jac G.second) (e.jac G.third)
+        (g G.first e.index) (g G.second e.index) (g G.third e.index) e.out ×
+    ((a : G.Coordinate) → (Q.abs (val (g a e.index)) ≤ e.bound a) ×
+        S.Space e.out.0 (e.jac a) (G.pick a e.out.1 e.out.2 e.out.3) (e.bound a))
+
+abbrev Tracks : X.Entry → G.Coordinate → Type 0
+Tracks e a = F.Tracks (e.jac a) (e.slope a)
+
+all : (e : X.Entry) → Tracks e G.first → Tracks e G.second → Tracks e G.third →
+    (a : G.Coordinate) → Tracks e a
+all e x y z G.first = x
+all e x y z G.second = y
+all e x y z G.third = z
+
+call : (w : Float) (g : X.Field) (e : X.Entry) → F.Tracks e.rate e.reference → S.Room w e.rate →
+    Write w g e → Tracks e G.first → Tracks e G.second → Tracks e G.third → X.Call w g e
+call w g e rate room out x y z =
+    (out.0, rate, room, λ a. (all e x y z a, (out.1 a).0, (out.1 a).1))
+
+abbrev pub Step : Input → Update → Float → X.Field → Float → ℚ → List R.Row → Type 0
+Step p r w g old m rest =
+    let t = term p r in
+    let a = R.at_site t t.a in let b = R.at_site t t.b in
+    let c = R.at_site t t.c in let d = R.at_site t t.d in
+    let h = X.next g a in let u = X.next h b in let v = X.next u c in
+    E.Add old t.energy t.total × F.Tracks t.energy t.value × E.Room m t.energy ×
+    F.Tracks t.rate t.derivative × S.Room w t.rate ×
+    Write w g a × Write w h b × Write w u c × Write w v d ×
+    R.Receipts w (X.next v d) t.total (E.advance m t.energy) rest
+
+pub prepend : (p : Input) (r : Update) (w : Float) (g : X.Field) (old : Float) (m : ℚ)
+    (rest : List R.Row) → Domain p → Step p r w g old m rest →
+    R.Receipts w g old m (R.active (term p r) ∷ rest)
+prepend p r w g old m rest domain step =
+    let track = coordinates p domain in let t = term p r in
+    let i = R.at_site t t.a in let j = R.at_site t t.b in
+    let k = R.at_site t t.c in let l = R.at_site t t.d in
+    let h = X.next g i in let u = X.next h j in let v = X.next u k in
+    (step.0, step.1, step.2,
+     call w g i step.3 step.4 step.5 (track G.first).0 (track G.second).0 (track G.third).0,
+     call w h j step.3 step.4 step.6 (track G.first).1 (track G.second).1 (track G.third).1,
+     call w u k step.3 step.4 step.7 (track G.first).2 (track G.second).2 (track G.third).2,
+     call w v l step.3 step.4 step.8 (track G.first).3 (track G.second).3 (track G.third).3,
+     step.9)

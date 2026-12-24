@@ -1,0 +1,136 @@
+-- Discharge classification for reached external pairs only. Inputs are
+-- the returned triples and contracts indexed by the same candidate log.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedInternal as Z
+use DockRoundoff.GradientNative as N
+from Physics use both_marked, complementary, zero
+from RattleFloats.Ieee use Float
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+pub record Atoms : Type 0 where
+  pub ligand : Z.Ligand
+  pub receptor : ℕ → Z.Atom
+
+-- Evaluate the specification in the opposite order. In particular a
+-- donor and acceptor on the same site alone can never enable a bond.
+abbrev pub reversed : Atoms → I.Key → C.Flags
+reversed a k =
+    let x = (a.receptor k.1).marks in
+    let y = (a.ligand k.0).marks in
+    (both_marked x.hydro y.hydro, both_marked x.aromatic y.aromatic,
+     complementary x.donor x.acceptor y.donor y.acceptor)
+
+abbrev pub Call : R.Model → Atoms → I.Key → Type 0
+Call m a k =
+    (m.ligand k.0 ≡ (a.ligand k.0).site) × (m.receptor k.1 ≡ (a.receptor k.1).site) ×
+    C.Contract (a.ligand k.0).marks (a.receptor k.1).marks (m.flags k)
+
+pub eligible : (m : R.Model) (a : Atoms) (k : I.Key) → Call m a k →
+    C.Meaning (a.ligand k.0).marks (a.receptor k.1).marks (C.fields (R.prepare m k)) ×
+    (m.flags k ≡ reversed a k)
+eligible m a k call =
+    (C.receptor_pair m (λ i. (a.ligand i).marks) (λ j. (a.receptor j).marks) k call.2,
+     C.exchange (a.ligand k.0).marks (a.receptor k.1).marks (m.flags k)
+        (reversed a k) call.2 (refl, refl, refl))
+
+abbrev Reached : (m : R.Model) → Atoms → (k : I.Key) → T.Outcome (R.prepare m k).mode → Type 0
+Reached m a k (inl idle) = Unit
+Reached m a k (inr pair) = Call m a k
+
+abbrev pub CallsFor : (m : R.Model) → Atoms → (ks : List I.Key) →
+    T.Journal (R.batch m R.scan ks) → Type 0
+CallsFor m a [] log = Unit
+CallsFor m a (k ∷ ks) log =
+    Reached m a k log.0.1 × CallsFor m a ks log.1
+
+abbrev Operands : Type 0
+Operands = R.Site × R.Site × C.Flags
+
+abbrev Kernel : R.Model → I.Key → Operands → N.displacement2_result → N.contact_surface_result →
+    N.search_gradient_result → Type 0
+Kernel m k (l, r, f) d u out =
+    N.displacement2 l.x l.y l.z r.x r.y r.z d ×
+    N.contact_surface d.3 l.radius r.radius u ×
+    N.search_gradient u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        f.0 f.1 f.2 u.0 m.elec l.charge r.charge m.scale l.charged d.0 d.1 d.2 out
+
+abbrev Step : (m : R.Model) → Atoms → (k : I.Key) → Float → N.displacement2_result →
+    T.Outcome (R.prepare m k).mode → Float → Type 0
+Step m a k s d (inl idle) z = z ≡ s
+Step m a k s d (inr (u, out)) z =
+    C.Meaning (a.ligand k.0).marks (a.receptor k.1).marks (m.flags k) ×
+    Kernel m k ((a.ligand k.0).site, (a.receptor k.1).site, reversed a k) d u out ×
+    N.accumulate s out.0.2.0 z
+
+abbrev pub CheckedFor : (m : R.Model) → Atoms → (ks : List I.Key) →
+    Float → T.Journal (R.batch m R.scan ks) → Type 0
+CheckedFor m a [] s log = Unit
+CheckedFor m a (k ∷ ks) s log =
+    Step m a k s log.0.0 log.0.1 log.0.2 × CheckedFor m a ks log.0.2 log.1
+
+abbrev pub expected : Atoms → List I.Key → List (I.Key × C.Flags)
+expected a [] = []
+expected a (k ∷ ks) = (k, reversed a k) ∷ expected a ks
+
+pub external_batch : (m : R.Model) (a : Atoms) (ks : List I.Key) (s : Float)
+    (log : T.Journal (R.batch m R.scan ks)) →
+    T.Run s (R.batch m R.scan ks) log → CallsFor m a ks log →
+    let hits = T.visited (R.batch m R.scan ks) log in
+    CheckedFor m a ks s log × (Z.tagged hits ≡ expected a (R.keys hits))
+external_batch m a [] s log run calls = (tt, refl)
+external_batch m a (k ∷ ks) s ((d, inl idle, z), tail) run calls =
+    let rest = external_batch m a ks z tail run.3 calls.1 in
+    ((run.2.1, rest.0), rest.1)
+external_batch m a (k ∷ ks) s ((d, inr (u, out), z), tail) run calls =
+    let rest = external_batch m a ks z tail run.3 calls.1 in
+    let marks = eligible m a k calls.0 in
+    let path : (m.ligand k.0, m.receptor k.1, m.flags k) ≡
+               ((a.ligand k.0).site, (a.receptor k.1).site, reversed a k) =
+        λ i. (calls.0.0 i, calls.0.1 i, marks.1 i) in
+    let raw = subst (λ (v : Operands). Kernel m k v d u out) path
+        (run.1, run.2.2, run.2.3.3) in
+    (((marks.0, raw, run.2.4), rest.0), λ i. (k, marks.1 i) ∷ rest.1 i)
+
+abbrev pub row : B.Setup → ℕ → List I.Key
+row c i = I.row i (H.result (B.source c) (B.heavy c) i).0
+
+abbrev pub Calls : (c : B.Setup) → Atoms → (ids : List ℕ) → B.Journals c ids → Type 0
+Calls c a [] logs = Unit
+Calls c a (i ∷ ids) logs =
+    CallsFor c.model a (row c i) logs.0.1 × Calls c a ids logs.1
+
+abbrev pub Checked : (c : B.Setup) → Atoms → (ids : List ℕ) → B.Journals c ids → Type 0
+Checked c a [] logs = Unit
+Checked c a (i ∷ ids) logs =
+    CheckedFor c.model a (row c i) logs.0.0 logs.0.1 × Checked c a ids logs.1
+
+abbrev pub observed : List B.Frame → List (I.Key × C.Flags)
+observed [] = []
+observed (f ∷ fs) = Z.tagged (T.visited f.2.0 f.2.1) ++ observed fs
+
+append : (a : Atoms) (xs ys : List I.Key) →
+    expected a xs ++ expected a ys ≡ expected a (xs ++ ys)
+append a [] ys = refl
+append a (k ∷ xs) ys = ap (λ rest. (k, reversed a k) ∷ rest) (append a xs ys)
+
+pub external_rows : (c : B.Setup) (a : Atoms) (ids : List ℕ) (logs : B.Journals c ids) →
+    B.Runs c ids logs → Calls c a ids logs →
+    let fs = B.actual_frames c ids logs in
+    Checked c a ids logs × (observed fs ≡ expected a (B.entries fs))
+external_rows c a [] logs runs calls = (tt, refl)
+external_rows c a (i ∷ ids) logs runs calls =
+    let head = external_batch c.model a (row c i) logs.0.0 logs.0.1 runs.0 calls.0 in
+    let rest = external_rows c a ids logs.1 runs.1 calls.1 in
+    let xs = R.keys (T.visited (B.prepared c i) logs.0.1) in
+    let ys = B.entries (B.actual_frames c ids logs.1) in
+    let tail = observed (B.actual_frames c ids logs.1) in
+    let join = ap (λ us. us ++ tail) head.1 ∙ ap (λ vs. expected a xs ++ vs) rest.1 in
+    ((head.0, rest.0), join ∙ append a xs ys)

@@ -1,0 +1,351 @@
+-- Field analogue of CartesianTail. Prefix, anchor, ring and strain states
+-- share the same words and independent per-site real error references.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianTail as T
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.RingWrite as R
+use DockRoundoff.StrainRows as S
+use DockRoundoff.StrainSweep as X
+from Physics use accumulate, minor, unit, zero
+from RattleFloats.Ieee use Float, fin, ne
+from RattleFloats.Proofs.Real use abs_le, of_abs_le
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌, ◌*◌, ◌-◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌≤◌ as ◌≤ᵣ◌
+from native.Bool use eqb
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Vec : Type 0
+Vec = G.Coordinate → Float
+
+abbrev pub turn : G.Coordinate → G.Coordinate
+turn G.first = G.second
+turn G.second = G.third
+turn G.third = G.first
+
+-- The expected atom index is separate from the logged store address.
+pub record Anchor : Type 1 where
+  pub site : ℕ
+  pub stored : ℕ
+  pub increment : Vec
+  pub target : G.Coordinate → F.Ref
+  pub cap : G.Coordinate → ℚ
+  pub out : Vec
+
+pub record Ring : Type 0 where
+  pub site : ℕ
+  pub stored : ℕ
+  pub shared : Vec
+  pub tangent : Vec
+  pub chord : Vec
+  pub out : G.Coordinate → N.ring_write_result
+
+-- RingWrite bounds the error relative to the stored old word. Carry the
+-- old reference through the addition, including its own prior uncertainty.
+abbrev pub pushed : Float → Float → Float → Float → Float → Float → F.Ref → F.Ref
+pushed old shared u v p q prior =
+    (prior.0 + real shared + (real u * real q - real v * real p),
+     prior.1 + rat (R.budget (R.scale old shared u v p q)))
+
+pub ring_axis : (old shared u v p q : Float) (r : N.ring_write_result) (prior : F.Ref) →
+    F.Tracks old prior → R.Domain old shared u v p q → N.ring_write old shared u v p q r →
+    (r.2 ≡ accumulate old (accumulate shared (minor u v p q))) ×
+    F.Tracks r.2 (pushed old shared u v p q prior)
+ring_axis old shared u v p q r prior initial space post =
+    let facts = R.ring_write_error old shared u v p q r space post in
+    let word = facts.0.5 ∙ ap (accumulate old) (facts.0.4 ∙ ap (accumulate shared) facts.0.3) in
+    let limits = of_abs_le _ _ initial.1 & of_abs_le _ _ facts.1 in
+    (word, (facts.0.2, abs_le _ _ (lin limits (reify atom) unfold follows in tt)
+                                  (lin limits (reify atom) unfold follows in tt)))
+
+pub data Op : Type 1 where
+  anchor : Anchor → Op
+  ring : Ring → Op
+
+abbrev pub site : Op → ℕ
+site (anchor x) = x.site
+site (ring x) = x.site
+
+abbrev pub address : Op → ℕ
+address (anchor x) = x.stored
+address (ring x) = x.stored
+
+abbrev pub delta : Op → Vec
+delta (anchor x) a = x.increment a
+delta (ring x) a =
+    let b = turn a in let c = turn b in
+    accumulate (x.shared a) (minor (x.tangent b) (x.tangent c) (x.chord b) (x.chord c))
+
+abbrev pub returned : Op → Vec
+returned (anchor x) a = x.out a
+returned (ring x) a = (x.out a).2
+
+abbrev pub update : Op → G.Coordinate → Float → F.Ref → F.Ref
+update (anchor x) a old prior = F.combine prior (x.target a) (x.cap a) (x.increment a)
+update (ring x) a old prior =
+    let b = turn a in let c = turn b in
+    pushed old (x.shared a) (x.tangent b) (x.tangent c) (x.chord b) (x.chord c) prior
+
+abbrev pub Receipt : Op → G.Coordinate → Float → Type 0
+Receipt (anchor x) a old =
+    F.Tracks (x.increment a) (x.target a) × (Q.abs (val old) ≤ᵣ x.cap a) ×
+    E.Room (x.cap a) (x.increment a) × (x.out a ≡ accumulate old (x.increment a))
+Receipt (ring x) a old =
+    let b = turn a in let c = turn b in
+    let u = x.tangent b in let v = x.tangent c in let p = x.chord b in let q = x.chord c in
+    R.Domain old (x.shared a) u v p q × N.ring_write old (x.shared a) u v p q (x.out a)
+
+pub component : (x : Op) (a : G.Coordinate) (old : Float) (prior : F.Ref) →
+    F.Tracks old prior → Receipt x a old →
+    (returned x a ≡ accumulate old (delta x a)) × F.Tracks (returned x a) (update x a old prior)
+component (anchor x) a old prior initial h =
+    let f = x.target a in
+    let native : E.Add old (x.increment a) (x.out a) = rw h.3 refl in
+    let state = E.preserve old (x.increment a) (x.out a) (x.cap a) prior.0 prior.1 f.0 f.1
+        ((initial.0, h.1), initial.1) h.0 h.2 native in
+    (state.0, (state.1.0.0, state.1.1))
+component (ring x) a old prior initial h =
+    let b = turn a in let c = turn b in
+    ring_axis old (x.shared a) (x.tangent b) (x.tangent c) (x.chord b) (x.chord c)
+        (x.out a) prior initial h.0 h.1
+
+abbrev pub Call : X.Field → Op → Type 0
+Call g x = (address x ≡ site x) × ((a : G.Coordinate) → Receipt x a (g a (site x)))
+
+abbrev pub next : X.Field → Op → X.Field
+next g x a = Z.store (g a) (address x) (returned x a)
+
+abbrev pub advance : X.Field → X.Reference → Op → X.Reference
+advance g v x a = F.put (v a) (site x) (update x a (g a (site x)) (v a (site x)))
+
+pub step : (g : X.Field) (v : X.Reference) (x : Op) →
+    X.Matches g v → Call g x → (a : G.Coordinate) →
+    (next g x a ≡ Z.issue (g a) (site x, Z.plus (delta x a))) ×
+    F.Matches (next g x a) (advance g v x a)
+step g v x initial receipt a =
+    let i = site x in
+    let result = component x a (g a i) (v a i) (initial a i) (receipt.1 a) in
+    let here = ap (λ j. Z.store (g a) j (returned x a)) receipt.0 in
+    (here ∙ ap (Z.store (g a) i) result.0,
+     subst (λ f. F.Matches f (advance g v x a)) (sym here)
+        (F.store (g a) (v a) i (returned x a) (update x a (g a i) (v a i)) (initial a) result.1))
+
+abbrev pub Calls : X.Field → List Op → Type 0
+Calls g [] = Unit
+Calls g (x ∷ xs) = Call g x × Calls (next g x) xs
+
+abbrev pub final : X.Field → List Op → X.Field
+final g [] = g
+final g (x ∷ xs) = final (next g x) xs
+
+abbrev pub reference : X.Field → X.Reference → List Op → X.Reference
+reference g v [] = v
+reference g v (x ∷ xs) = reference (next g x) (advance g v x) xs
+
+abbrev pub writes : G.Coordinate → List Op → List Z.Write
+writes a [] = []
+writes a (x ∷ xs) = (site x, Z.plus (delta x a)) ∷ writes a xs
+
+abbrev pub addresses : (Op → ℕ) → List Op → List ℕ
+addresses f [] = []
+addresses f (x ∷ xs) = f x ∷ addresses f xs
+
+pub routed : (g : X.Field) (xs : List Op) → Calls g xs →
+    addresses address xs ≡ addresses site xs
+routed g [] calls = refl
+routed g (x ∷ xs) calls =
+    ap (λ i. i ∷ addresses address xs) calls.0.0 ∙
+    ap (λ ids. site x ∷ ids) (routed (next g x) xs calls.1)
+
+abbrev pub Cut : X.Field → X.Field → X.Reference → (G.Coordinate → List Z.Write) → Type 0
+Cut g h v plan = (a : G.Coordinate) →
+    (h a ≡ Z.execute (g a) (plan a)) × F.Matches (h a) (v a)
+
+pub sweep : (g : X.Field) (v : X.Reference) (xs : List Op) →
+    X.Matches g v → Calls g xs →
+    Cut g (final g xs) (reference g v xs) (λ a. writes a xs)
+sweep g v [] initial calls a = (refl, initial a)
+sweep g v (x ∷ xs) initial calls a =
+    let head = step g v x initial calls.0 in
+    let rest = sweep (next g x) (advance g v x) xs (λ b. (head b).1) calls.1 a in
+    (rest.0 ∙ ap (λ field. Z.execute field (writes a xs)) (head a).0, rest.1)
+
+pub append : (g : Z.Field) (xs ys : List Z.Write) →
+    Z.execute (Z.execute g xs) ys ≡ Z.execute g (xs ++ ys)
+append g [] ys = refl
+append g (x ∷ xs) ys = append (Z.issue g x) xs ys
+
+pub compose : (g h k : X.Field) (u v : X.Reference) (first second : G.Coordinate → List Z.Write) →
+    Cut g h u first → Cut h k v second → Cut g k v (λ a. first a ++ second a)
+compose g h k u v first second left right a =
+    ((right a).0 ∙ ap (λ field. Z.execute field (second a)) (left a).0 ∙
+        append (g a) (first a) (second a), (right a).1)
+
+abbrev pub anchor_ops : List Anchor → List Op
+anchor_ops [] = []
+anchor_ops (x ∷ xs) = anchor x ∷ anchor_ops xs
+
+abbrev pub ring_ops : List Ring → List Op
+ring_ops [] = []
+ring_ops (y ∷ ys) = ring y ∷ ring_ops ys
+
+abbrev pub anchors : T.Mode → List Anchor → List Op
+anchors T.off xs = []
+anchors T.gaussian_mode xs = anchor_ops xs
+anchors T.align xs = anchor_ops xs
+
+abbrev pub rings : T.Mode → List Ring → List Op
+rings T.off ys = []
+rings T.gaussian_mode ys = []
+rings T.align ys = ring_ops ys
+
+abbrev pub penalties : Bool → List S.Row → List S.Row
+penalties false rs = []
+penalties true rs = rs
+
+-- Require actual four-site rows, including the scalar energy receipts.
+-- Project the same row list to obtain the per-axis plan, skipping the
+-- same degenerate rows. The rate is that of the observed native calls.
+pub strain : (g : X.Field) (v : X.Reference) (w : Float) (p : F.Ref) (rs : List S.Row) →
+    X.Matches g v → F.Tracks w p → S.Receipts w g zero Q.𝟘 rs →
+    Cut g (X.final g (S.entries rs)) (X.reference w p v (S.entries rs)) (λ a. S.increments w a rs)
+strain g v w p rs initial weight receipts a =
+    let calls = S.unpack w g zero Q.𝟘 rs receipts in
+    let result = X.sweep w p g v (S.entries rs) weight initial calls.3 a in
+    (result.0 ∙ ap (Z.execute (g a)) (S.history w a rs), result.1)
+
+-- No independent field, reference, old value or checkpoint is supplied at
+-- a join. Both intermediate cuts and the final result start at g.
+pub tail : (g : X.Field) (v : X.Reference) (mode : T.Mode)
+    (asites : List Anchor) (rsites : List Ring) (w : Float) (p : F.Ref) (rows : List S.Row) →
+    let xs = anchors mode asites in let ys = rings mode rsites in
+    let rs = penalties (ne w zero) rows in
+    let h = final g xs in let u = reference g v xs in
+    let k = final h ys in let b = reference h u ys in
+    let out = X.final k (S.entries rs) in let target = X.reference w p b (S.entries rs) in
+    let plan = λ (a : G.Coordinate). (writes a xs ++ writes a ys) ++ S.increments w a rs in
+    X.Matches g v → Calls g xs → Calls h ys → F.Tracks w p → S.Receipts w k zero Q.𝟘 rs →
+    (addresses address xs ≡ addresses site xs) ×
+    (addresses address ys ≡ addresses site ys) ×
+    Cut g h u (λ a. writes a xs) ×
+    Cut g k b (λ a. writes a xs ++ writes a ys) ×
+    Cut g out target plan ×
+    ((a : G.Coordinate) (i : ℕ) →
+        out a i ≡ Z.fold (g a i) (Z.history i (plan a)))
+tail g v mode asites rsites w p rows initial bias rings_done weight receipts =
+    let xs = anchors mode asites in let ys = rings mode rsites in
+    let rs = penalties (ne w zero) rows in
+    let h = final g xs in let u = reference g v xs in
+    let k = final h ys in let b = reference h u ys in
+    let out = X.final k (S.entries rs) in let target = X.reference w p b (S.entries rs) in
+    let plan = λ (a : G.Coordinate). (writes a xs ++ writes a ys) ++ S.increments w a rs in
+    let first = sweep g v xs initial bias in
+    let middle = sweep h u ys (λ a. (first a).1) rings_done in
+    let second = compose g h k u b (λ a. writes a xs) (λ a. writes a ys) first middle in
+    let last = strain k b w p rs (λ a. (second a).1) weight receipts in
+    let third = compose g k out b target (λ a. writes a xs ++ writes a ys)
+        (λ a. S.increments w a rs) second last in
+    (routed g xs bias, routed h ys rings_done, first, second, third,
+     λ a i. ap (λ f. f i) (third a).0 ∙ Z.project i (g a) (plan a))
+
+-- A silent store still has an address. On this all-zero field both
+-- destinations yield the same words, while the address obligation fails.
+pub misrouted :
+    let x : Anchor = record { site = 0; stored = 1; increment = λ a. zero;
+        target = λ a. (𝟘, 𝟘); cap = λ a. Q.𝟘; out = λ a. zero } in
+    let g : X.Field = λ a i. zero in
+    (next g (anchor x) G.first 0 ≡ zero) × (next g (anchor x) G.first 1 ≡ zero) ×
+    (¬ Call g (anchor x))
+misrouted = (refl, refl, λ bad. false≢true (ap (eqb 0) bad.0))
+
+abbrev two : Float
+two = fin false 1 (pos 1)
+
+abbrev three : Float
+three = fin false 3 (pos 0)
+
+abbrev four : Float
+four = fin false 1 (pos 2)
+
+abbrev one : F.Ref
+one = (rat (val unit), 𝟘)
+
+abbrev bias : Anchor
+bias = record { site = 0; stored = 0; increment = λ a. unit; target = λ a. one;
+    cap = λ a. nat 1; out = λ a. two }
+
+abbrev cycle : Ring
+cycle = record { site = 0; stored = 0; shared = λ a. unit; tangent = λ a. zero;
+    chord = λ a. zero; out = λ a. (zero, unit, three) }
+
+abbrev station : ℕ → Float → S.Site
+station i z = record { index = i; jac = λ a. unit; slope = λ a. one; bound = λ a. nat 4;
+    out = (unit, unit, unit, unit, z, z, z) }
+
+abbrev penalty : S.Term
+penalty = record { energy = unit; value = one; total = unit; rate = unit; derivative = one;
+    a = station 0 four; b = station 1 two; c = station 2 two; d = station 3 two }
+
+room : (a : G.Coordinate) → E.Room (nat 4) (G.pick a unit unit unit)
+unfolding tests val computes
+room G.first = tt
+room G.second = tt
+room G.third = tt
+
+-- This algebraic witness exercises all cuts, a repeated address, a
+-- skipped penalty and a full four-site active row. No molecular geometry
+-- is assumed to realize these particular derivatives.
+pub live :
+    let g : X.Field = λ a i. unit in let v : X.Reference = λ a i. one in
+    let xs = [ anchor bias ] in let ys = [ ring cycle ] in
+    let rs = [ S.skipped, S.active penalty ] in
+    let h = final g xs in let u = reference g v xs in
+    let k = final h ys in let b = reference h u ys in
+    let out = X.final k (S.entries rs) in let t = X.reference unit one b (S.entries rs) in
+    (h G.first 0 ≡ two) × (k G.first 0 ≡ three) ×
+    (out G.first 0 ≡ four) × (out G.second 3 ≡ two) × (out G.third 4 ≡ unit) ×
+    X.Matches h u × X.Matches k b × X.Matches out t
+unfolding tests val computes
+live =
+    let g : X.Field = λ a i. unit in let v : X.Reference = λ a i. one in
+    let rs = [ S.skipped, S.active penalty ] in
+    let ok : F.Tracks unit one = ((tt, tt), E.lift unit (val unit) Q.𝟘 tt) in
+    let at_anchor : Calls g [ anchor bias ] =
+        ((refl, λ a. (ok, tt, tt, refl)), tt) in
+    let h = final g [ anchor bias ] in
+    let at_ring : Calls h [ ring cycle ] =
+        ((refl, λ a. (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt),
+                      (refl, refl, refl))), tt) in
+    let k = final h [ ring cycle ] in
+    let receipts : S.Receipts unit k zero Q.𝟘 rs =
+        (refl, ok, tt,
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ a. (ok, tt, (tt, room a))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ a. (ok, tt, (tt, room a))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ a. (ok, tt, (tt, room a))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ a. (ok, tt, (tt, room a))), tt) in
+    let cuts = tail g v T.align [ bias ] [ cycle ] unit one rs (λ a i. ok) at_anchor at_ring ok receipts in
+    (refl, refl, refl, refl, refl, λ a. (cuts.2 a).1, λ a. (cuts.3 a).1, λ a. (cuts.4 a).1)
+
+-- A nonzero asymmetric cross product detects swapped cyclic operands
+-- independently of all stored results.
+pub cyclic : (out : G.Coordinate → N.ring_write_result) →
+    let r : Ring = record { site = 0; stored = 0; shared = λ a. zero;
+        tangent = λ a. G.pick a two three (fin false 5 (pos 0));
+        chord = λ a. G.pick a (fin false 7 (pos 0)) (fin false 11 (pos 0)) (fin false 13 (pos 0));
+        out = out } in
+    (delta (ring r) G.first ≡ fin true 1 (pos 4)) ×
+    (delta (ring r) G.second ≡ fin false 9 (pos 0)) ×
+    (delta (ring r) G.third ≡ unit)
+cyclic out = (refl, refl, refl)

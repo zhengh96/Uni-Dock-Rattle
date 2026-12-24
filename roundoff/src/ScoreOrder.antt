@@ -1,0 +1,480 @@
+-- Two orders on the same chain IDs, with a new score map after refinement.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from DockRoundoff.RetentionSelection use Keys
+use DockRoundoff.RetentionSelection as R
+use DockRoundoff.ShortlistTail as S
+from RattleFloats.Ieee use
+    Float, binary64, fin, inf, is_sign_negative, nan, odd, of_fields, to_bits, top
+from RattleFloats.Proofs.FloatOps use HasVal-of_HasValue
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, signed, val
+from RattleIntegers.Integer use ltb_ℤ, negsuc, pos, ℤ
+from RattleSep.Proofs.Ieee.Exact use HasValue, odd_sign
+from RattleSep.Proofs.Ieee.Fields use InFields, fields_of, to_bits-of_fields
+from RattleSep.Proofs.Ieee.Numbers use pow_mono, pow_pos
+from native.Bool use eqb, leb
+use native.Nat as N
+from reals.Rational.Rat use computes, ℚ, 𝟘, ◌//◌, ◌≤◌ as ◌≤q◌
+from reals.Rational.RatLaws use //_nonneg
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use Permᴰ, [], ◌∷◌
+use std.List.Permᴰ as D
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Fields ordered lexicographically represent numbers in magnitude order.
+-- k = 0 covers both subnormals and the smallest normal binade.
+abbrev size : Float → ℕ
+size x = to_bits binary64 x % top binary64
+
+abbrev Cell : Float → Type 0
+Cell x =
+    (s : Bool) × (k : ℕ) × (m : ℕ) × (m < 2 ^ 53) ×
+    ((k ≡ 0) ⊎ (2 ^ 52 ≤ m)) ×
+    (is_sign_negative x ≡ s) × (size x ≡ k * 2 ^ 52 + m) ×
+    (val x ≡ signed s ((m * 2 ^ k) // (2 ^ 1074)))
+
+sign : (x : Float) (s : Bool) (a b : ℕ) → HasValue x s a b → is_sign_negative x ≡ s
+sign (fin _ _ _) _ _ _ h = h.0
+sign _ _ _ _ never = absurd never
+
+decode : (s : Bool) (e t : ℕ) → InFields binary64 e t →
+    IsFinite (of_fields binary64 s e t) → Cell (of_fields binary64 s e t)
+decode s zero t fields X =
+    let h = odd_sign 53 s t 0 1074 in
+    (s, 0, t, omega only fields.1, inl refl, sign _ s _ _ h,
+     grind_qf only (fields.1, to_bits-of_fields binary64 s 0 t fields),
+     (HasVal-of_HasValue _ s _ _ (pow_pos 1074) h).1)
+decode s (suc k) t fields X =
+    let check : eqb (suc k) 2047 ≡ false = lower (eqb (suc k) 2047) (eqb t 0) X in
+    let h = odd_sign 53 s (2 ^ 52 + t) k 1074 in
+    let bits = to_bits-of_fields binary64 s (suc k) t fields in
+    (s, k, 2 ^ 52 + t, omega only fields.1, inr omega,
+     rw check (sign _ s _ _ h),
+     grind_qf only (fields, bits),
+     rw check (HasVal-of_HasValue _ s _ _ (pow_pos 1074) h).1)
+  where
+    lower : (b c : Bool) → IsFinite
+        (cond b (cond c (inf s) (nan s (leb (2 ^ 51) t) (t % (2 ^ 51))))
+            (odd 53 s (2 ^ 52 + t) k 1074)) → b ≡ false
+    lower false _ _ = refl
+    lower true true never = absurd never
+    lower true false never = absurd never
+
+cell : (x : Float) → Good x → Cell x
+cell x X =
+    let (s, e, t, fields, is_x) = fields_of binary64 x X.1 in
+    subst Cell is_x (decode s e t fields (rw is_x X.0))
+
+scaled_lt : (k m j n : ℕ) → m < 2 ^ 53 → n < 2 ^ 53 →
+    ((k ≡ 0) ⊎ (2 ^ 52 ≤ m)) → ((j ≡ 0) ⊎ (2 ^ 52 ≤ n)) →
+    k * 2 ^ 52 + m < j * 2 ^ 52 + n → m * 2 ^ k < n * 2 ^ j
+scaled_lt k m j n M N' B C lt =
+    let early : (k ≡ j) ⊎ (k < j) = N.eq-or-lt_of_le (grind_qf only (N', B, lt)) in
+    elim early [
+      | inl same ↦ rw same (N.mul-lt-mul_of_pos_right (omega only (lt, same)) (pow_pos j))
+      | inr up ↦
+          let large : 2 ^ 52 ≤ n = grind_qf only (C, up) in
+          omega only (N.mul-lt-mul_of_pos_right M (pow_pos k),
+                      pow_mono up, N.pow-suc 2 k, N.mul-le-mul_right (2 ^ j) large)
+    ]
+
+-- Same signed-rank definition as the pinned binary64 implementation.
+abbrev rank : Bool → ℕ → ℤ
+rank s n = cond s (negsuc n) (pos n)
+
+abbrev cmp : Bool → ℕ → Bool → ℕ → ℕ → ℕ → Bool
+cmp s m t n i j =
+    cond (ltb_ℤ (rank s m) (rank t n)) true
+        (cond (ltb_ℤ (rank t n) (rank s m)) false (leb i j))
+
+abbrev pub before : S.Score → ℕ → ℕ → Bool
+before v i j = cmp (is_sign_negative (v i)) (size (v i))
+                   (is_sign_negative (v j)) (size (v j)) i j
+
+abbrev code : Bool → ℕ → ℕ
+code s n = cond s (2 ^ 63 - suc n) (2 ^ 63 + n)
+
+abbrev pub key : S.Score → ℕ → ℕ
+key v i = code (is_sign_negative (v i)) (size (v i))
+
+abbrev pub Ahead : S.Score → ℕ → ℕ → Type 0
+Ahead v i j = (key v i ≤ key v j) × (key v j ≤ key v i → i ≤ j)
+
+cmp_law : (s : Bool) (m : ℕ) (t : Bool) (n i j : ℕ) →
+    m < 2 ^ 63 → n < 2 ^ 63 →
+    (cmp s m t n i j ≡ true → (code s m ≤ code t n) × (code t n ≤ code s m → i ≤ j)) ×
+    (cmp s m t n i j ≡ false → (code t n ≤ code s m) × (code s m ≤ code t n → j < i))
+cmp_law false m false n i j M W = grind_qf
+cmp_law false m true n i j M W = grind_qf
+cmp_law true m false n i j M W = grind_qf
+cmp_law true m true n i j M W = grind_qf
+
+-- Strict growth and reflection through the common dyadic denominator.
+abbrev mag : ℕ → ℕ → ℚ
+mag k m = (m * 2 ^ k) // (2 ^ 1074)
+
+mag_order : (k m j n : ℕ) → m < 2 ^ 53 → n < 2 ^ 53 →
+    ((k ≡ 0) ⊎ (2 ^ 52 ≤ m)) → ((j ≡ 0) ⊎ (2 ^ 52 ≤ n)) →
+    k * 2 ^ 52 + m ≤ j * 2 ^ 52 + n →
+    (mag k m ≤q mag j n) × (mag j n ≤q mag k m → j * 2 ^ 52 + n ≤ k * 2 ^ 52 + m)
+mag_order k m j n M P B C le = elim (N.eq-or-lt_of_le le) [
+  | inl same ↦
+      let a : k ≡ j = grind_qf only (B, C, M, P, same) in
+      let b : m ≡ n = omega only (a, same) in
+      (rw (a, b) ((//_le_iff _ _ _ _ (pow_pos 1074) (pow_pos 1074)).1 omega), λ _. omega)
+  | inr less ↦
+      let lt = N.mul-lt-mul_of_pos_right (scaled_lt k m j n M P B C less) (pow_pos 1074) in
+      ((//_le_iff _ _ _ _ (pow_pos 1074) (pow_pos 1074)).1 (omega only lt),
+       λ back. absurd (omega only (lt, (//_le_iff _ _ _ _ (pow_pos 1074) (pow_pos 1074)).0 back)))
+  ]
+
+abbrev Meaning : ℚ → ℚ → Bool → Bool → ℕ → ℕ → Type 0
+Meaning x y s t i j = (x ≤q y) ×
+    (y ≤q x → (i ≤ j) ⊎ ((s ≡ true) × (t ≡ false) × (x ≡ 𝟘) × (y ≡ 𝟘)))
+
+numeric : (s t : Bool) (k m j n i r : ℕ) →
+    m < 2 ^ 53 → n < 2 ^ 53 →
+    ((k ≡ 0) ⊎ (2 ^ 52 ≤ m)) → ((j ≡ 0) ⊎ (2 ^ 52 ≤ n)) →
+    k * 2 ^ 52 + m < 2 ^ 63 → j * 2 ^ 52 + n < 2 ^ 63 →
+    let a = code s (k * 2 ^ 52 + m) in
+    let b = code t (j * 2 ^ 52 + n) in
+    a ≤ b → (b ≤ a → i ≤ r) →
+    Meaning (signed s (mag k m)) (signed t (mag j n)) s t i r
+numeric false false k m j n i r M P B C _ _ le tie =
+    let h = mag_order k m j n M P B C (omega only le) in
+    (h.0, λ back. inl (tie (omega only (h.1 back))))
+numeric false true k m j n i r M P B C _ _ le tie = absurd (omega only le)
+numeric true false k m j n i r M P B C _ _ le tie =
+    let h = //_nonneg (m * 2 ^ k) (2 ^ 1074) in
+    let p = //_nonneg (n * 2 ^ j) (2 ^ 1074) in
+    (lin (h & p) (reify atom) unfold follows in tt,
+     λ back. inr (refl, refl, lin (h & p & back) (reify atom) unfold follows in tt,
+       lin (h & p & back) (reify atom) unfold follows in tt))
+numeric true true k m j n i r M P B C X Y le tie =
+    let h = mag_order j n k m P M C B (omega only (le, X, Y)) in
+    (lin h.0 (reify atom) unfold follows in tt,
+     λ back. inl (tie (omega only (h.1 (lin back (reify atom) unfold follows in tt)))))
+
+pub priority : (v : S.Score) (i j : ℕ) → Good (v i) → Good (v j) → Ahead v i j →
+    Meaning (val (v i)) (val (v j)) (is_sign_negative (v i)) (is_sign_negative (v j)) i j
+priority v i j X Y h =
+    let a = cell (v i) X in
+    let b = cell (v j) Y in
+    let M : size (v i) < 2 ^ 63 = omega only in
+    let P : size (v j) < 2 ^ 63 = omega only in
+    rw (a.7, b.7, a.5, b.5)
+      (numeric a.0 b.0 a.1 a.2 b.1 b.2 i j a.3 b.3 a.4 b.4
+        (omega only (M, a.6)) (omega only (P, b.6))
+        (rw (← a.6, ← b.6, ← a.5, ← b.5) h.0)
+        (rw (← a.6, ← b.6, ← a.5, ← b.5) h.1))
+
+pub signed_zero : (i j : ℕ) →
+    let x = fin true 0 (pos 0) in
+    let y = fin false 0 (pos 0) in
+    cmp (is_sign_negative x) (size x) (is_sign_negative y) (size y) i j ≡ true
+signed_zero i j = refl
+
+-- A reference sort. Correctness needs no assumptions on the input order.
+abbrev All : (ℕ → Type 0) → Keys → Type 0
+All P [] = Unit
+All P (k ∷ xs) = P k × All P xs
+
+transport : (P : ℕ → Type 0) {xs ys : Keys} → Permᴰ xs ys → All P xs → All P ys
+transport P D.nil _ = tt
+transport P (D.cons e d) h = (subst P e h.0, transport P d h.1)
+transport P (D.swap e f) h = (subst P f h.1.0, (subst P e h.0, h.1.1))
+transport P (D.trans p q) h = transport P q (transport P p h)
+
+abbrev pub Sorted : S.Score → Keys → Type 0
+Sorted v [] = Unit
+Sorted v (k ∷ xs) = All (Ahead v k) xs × Sorted v xs
+
+abbrev insert : S.Score → ℕ → Keys → Keys
+insert v k [] = [ k ]
+insert v k (j ∷ ys) = cond (before v k j) (k ∷ j ∷ ys) (j ∷ insert v k ys)
+
+abbrev pub sort : S.Score → Keys → Keys
+sort v [] = []
+sort v (k ∷ xs) = insert v k (sort v xs)
+
+cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+yes_order : (v : S.Score) (k j : ℕ) → before v k j ≡ true → Ahead v k j
+yes_order v k j = (cmp_law _ _ _ _ k j (omega only) (omega only)).0
+
+no_order : (v : S.Score) (k j : ℕ) → before v k j ≡ false →
+    Ahead v j k × (¬ Ahead v k j)
+no_order v k j bad =
+    let h = (cmp_law (is_sign_negative (v k)) (size (v k)) (is_sign_negative (v j))
+                     (size (v j)) k j (omega only) (omega only)).1 bad in
+    ((h.0, λ back. omega only (h.1 back)), λ front. omega only (h.1 front.0, front.1 h.0))
+
+across : (v : S.Score) (k j t : ℕ) → Ahead v k j → Ahead v j t → Ahead v k t
+across v k j t a b =
+    (omega only (a.0, b.0), λ h. omega only (a.1 (omega only (h, b.0)), b.1 (omega only (a.0, h))))
+
+earlier : (v : S.Score) (k j : ℕ) (ys : Keys) → Ahead v k j →
+    All (Ahead v j) ys → All (Ahead v k) ys
+earlier v k j [] a h = tt
+earlier v k j (t ∷ ys) a h =
+    (across v k j t a h.0, earlier v k j ys a h.1)
+
+placed : (v : S.Score) (k : ℕ) (xs : Keys) → Sorted v xs →
+    Permᴰ (k ∷ xs) (insert v k xs) × Sorted v (insert v k xs)
+placed v k [] h = (D.refl _, (tt, tt))
+placed v k (j ∷ xs) h = elim (cases (before v k j)) [
+  | inl win ↦
+      let a = yes_order v k j win in
+      rw win (D.refl _, ((a, earlier v k j xs a h.0), h))
+  | inr lose ↦
+      let p = placed v k xs h.1 in
+      let a = (no_order v k j lose).0 in
+      rw lose (D.trans (D.swap refl refl) (D.cons refl p.0),
+               (transport (Ahead v j) p.0 (a, h.0), p.1))
+  ]
+
+pub ranked : (v : S.Score) (xs : Keys) → Permᴰ xs (sort v xs) × Sorted v (sort v xs)
+ranked v [] = (D.nil, tt)
+ranked v (k ∷ xs) =
+    let g = ranked v xs in
+    let h = placed v k (sort v xs) g.1 in
+    (D.trans (D.cons refl g.0) h.0, h.1)
+
+-- Determinism is independent of the partition among worker threads.
+at_front : (v : S.Score) (k j : ℕ) → Ahead v k j → before v k j ≡ true
+at_front v k j h = elim (cases (before v k j)) [
+  | inl win ↦ win
+  | inr lose ↦ absurd ((no_order v k j lose).1 h)
+  ]
+
+exchange : (v : S.Score) (k j : ℕ) (xs : Keys) →
+    cond (before v k j) (k ∷ j ∷ xs) (j ∷ k ∷ xs) ≡
+    cond (before v j k) (j ∷ k ∷ xs) (k ∷ j ∷ xs)
+exchange v k j xs = elim (cases (before v k j)) [
+  | inl win ↦ elim (cases (before v j k)) [
+      | inl tie ↦
+          let a = yes_order v k j win in
+          let b = yes_order v j k tie in
+          let eq : k ≡ j = omega only (a.1 b.0, b.1 a.0) in
+          rw eq refl
+      | inr lose ↦ rw (win, lose) refl
+    ]
+  | inr lose ↦ rw (lose, at_front v j k (no_order v k j lose).0) refl
+  ]
+
+front : (v : S.Score) (k j : ℕ) (xs : Keys) → before v k j ≡ true →
+    insert v k (j ∷ xs) ≡ k ∷ j ∷ xs
+front v k j xs ok = rw ok refl
+
+behind : (v : S.Score) (k j : ℕ) (xs : Keys) → before v k j ≡ false →
+    insert v k (j ∷ xs) ≡ j ∷ insert v k xs
+behind v k j xs bad = rw bad refl
+
+crosses : (v : S.Score) (k j t : ℕ) (xs : Keys) → before v k t ≡ true → before v j t ≡ false →
+    insert v k (insert v j (t ∷ xs)) ≡ insert v j (insert v k (t ∷ xs))
+crosses v k j t xs a b =
+    let reverse : before v j k ≡ false = elim (cases (before v j k)) [
+          | inl h ↦ absurd ((no_order v j t b).1 (across v j k t (yes_order v j k h) (yes_order v k t a)))
+          | inr h ↦ h
+        ] in
+    ap (insert v k) (behind v j t xs b) ∙ front v k t _ a ∙
+      sym (ap (insert v j) (front v k t xs a) ∙ behind v j k (t ∷ xs) reverse ∙
+           ap (λ ys. k ∷ ys) (behind v j t xs b))
+
+both : (v : S.Score) (k j t : ℕ) (xs : Keys) → before v k t ≡ true → before v j t ≡ true →
+    insert v k (insert v j (t ∷ xs)) ≡ cond (before v k j) (k ∷ j ∷ t ∷ xs) (j ∷ k ∷ t ∷ xs)
+both v k j t xs a b =
+    ap (insert v k) (front v j t xs b) ∙
+      ap (λ ys. cond (before v k j) (k ∷ j ∷ t ∷ xs) (j ∷ ys)) (front v k t xs a)
+
+commute : (v : S.Score) (k j : ℕ) (xs : Keys) →
+    insert v k (insert v j xs) ≡ insert v j (insert v k xs)
+commute v k j [] = exchange v k j []
+commute v k j (t ∷ xs) = elim (cases (before v k t)) [
+  | inl a ↦ elim (cases (before v j t)) [
+      | inl b ↦ both v k j t xs a b ∙ exchange v k j (t ∷ xs) ∙ sym (both v j k t xs b a)
+      | inr b ↦ crosses v k j t xs a b
+    ]
+  | inr a ↦ elim (cases (before v j t)) [
+      | inl b ↦ sym (crosses v j k t xs b a)
+      | inr b ↦ ap (insert v k) (behind v j t xs b) ∙ behind v k t _ a ∙
+                   ap (λ ys. t ∷ ys) (commute v k j xs) ∙
+                   sym (ap (insert v j) (behind v k t xs a) ∙ behind v j t _ b)
+    ]
+  ]
+
+pub scheduling : (v : S.Score) {xs ys : Keys} → Permᴰ xs ys → sort v xs ≡ sort v ys
+scheduling v D.nil = refl
+scheduling v (D.cons e d) = rw (e, scheduling v d) refl
+scheduling v (D.swap {a = k} {b = j} {l = xs} e f) =
+    rw (← e, ← f) (commute v k j (sort v xs))
+scheduling v (D.trans p q) = scheduling v p ∙ scheduling v q
+
+idempotent : (v : S.Score) (xs : Keys) → Sorted v xs → sort v xs ≡ xs
+idempotent v [] h = refl
+idempotent v (k ∷ []) h = refl
+idempotent v (k ∷ j ∷ xs) h =
+    rw (idempotent v (j ∷ xs) h.1, at_front v k j h.0.0) refl
+
+pub unique : (v : S.Score) (xs ys : Keys) → Permᴰ xs ys → Sorted v ys → sort v xs ≡ ys
+unique v xs ys p h = scheduling v p ∙ idempotent v ys h
+
+-- Bind the permutation and actual represented energies to the same keys.
+abbrev pub Dominates : S.Score → ℕ → ℕ → Type 0
+Dominates v i j = Meaning (val (v i)) (val (v j))
+    (is_sign_negative (v i)) (is_sign_negative (v j)) i j
+
+abbrev pub Increasing : S.Score → Keys → Type 0
+Increasing v [] = Unit
+Increasing v (k ∷ xs) = All (Dominates v k) xs × Increasing v xs
+
+move : (v : S.Score) {xs ys : Keys} → Permᴰ xs ys → S.Valid v xs → S.Valid v ys
+move v D.nil _ = tt
+move v (D.cons e d) h = (subst (λ i. Good (v i)) e h.0, move v d h.1)
+move v (D.swap e f) h =
+    (subst (λ i. Good (v i)) f h.1.0, (subst (λ i. Good (v i)) e h.0, h.1.1))
+move v (D.trans p q) h = move v q (move v p h)
+
+line : (v : S.Score) (k : ℕ) (xs : Keys) → Good (v k) → S.Valid v xs →
+    All (Ahead v k) xs → All (Dominates v k) xs
+line v k [] X V h = tt
+line v k (j ∷ xs) X V h = (priority v k j X V.0 h.0, line v k xs X V.1 h.1)
+
+increasing : (v : S.Score) (xs : Keys) → S.Valid v xs → Sorted v xs → Increasing v xs
+increasing v [] V h = tt
+increasing v (k ∷ xs) V h =
+    (line v k xs V.0 V.1 h.0, increasing v xs V.1 h.1)
+
+-- Conditional minimum over every eligible representative, including those
+-- outside the returned pool. No ordering assumption on the refined energies.
+abbrev pub Least : S.Score → S.Mask → ℕ → ℕ → Type 0
+Least v f a j = f j ≡ true → Dominates v a j
+
+self : (v : S.Score) (a : ℕ) → Good (v a) → Dominates v a a
+self v a X = priority v a a X X (omega, λ _. omega)
+
+weaken : (v : S.Score) (f : S.Mask) (a : ℕ) (xs : Keys) →
+    All (Dominates v a) xs → All (Least v f a) xs
+weaken v f a [] h = tt
+weaken v f a (j ∷ xs) h = (λ _. h.0, weaken v f a xs h.1)
+
+minimum : (v : S.Score) (f : S.Mask) (a : ℕ) (xs : Keys) →
+    S.First f a xs → S.Valid v xs → Increasing v xs → All (Least v f a) xs
+minimum v f a [] never V h = absurd never
+minimum v f a (k ∷ xs) (inl ok) V h = rw ok.1 (λ _. self v k V.0, weaken v f k xs h.0)
+minimum v f a (k ∷ xs) (inr miss) V h =
+    (λ yes'. absurd (false≢true (sym miss.0 ∙ yes')), minimum v f a xs miss.1 V.1 h.1)
+
+abbrev Present : Keys → Type 0
+Present [] = ⊥
+Present (x ∷ xs) = Unit
+
+placed_one : (v : S.Score) (k : ℕ) (xs : Keys) → Present (insert v k xs)
+placed_one v k [] = tt
+placed_one v k (j ∷ xs) = elim (cases (before v k j)) [
+  | inl a ↦ rw a tt
+  | inr b ↦ rw b tt
+  ]
+
+retained : (d : R.Edge) (T : R.Total d) (xs : Keys) →
+    Present xs → Present (R.emit xs (R.sweep d T R.empty S.start xs))
+retained d T [] never = absurd never
+retained d T (k ∷ xs) h = tt
+
+nonempty : (v : S.Score) (xs : Keys) → Present xs → Present (sort v xs)
+nonempty v [] never = absurd never
+nonempty v (k ∷ xs) h = placed_one v k (sort v xs)
+
+choose : (enabled : Bool) (box : S.Mask) (u : S.Score) (w : Float) (p r : ℕ) (ys : Keys) →
+    S.Range w → S.Valid u ys → Present ys → S.Law enabled box u w p r ys
+choose enabled box u w p r [] W V never = absurd never
+choose enabled box u w p r (k ∷ ys) W V h = S.selection enabled box u w p r k ys W V
+
+pub refined : (v u : S.Score) (k : ℕ) (xs : Keys) (d : R.Edge) (T : R.Total d)
+    (enabled : Bool) (box : S.Mask) (w : Float) (p r : ℕ) →
+    let first = sort v (k ∷ xs) in
+    let bits = R.sweep d T R.empty S.start first in
+    let reps = R.emit first bits in
+    let rescored = sort u reps in
+    S.Valid v (k ∷ xs) → S.Valid u reps → S.Range w →
+    (Permᴰ (k ∷ xs) first × Increasing v first) ×
+    ((n : ℕ) → R.Best d R.empty n first (R.cap n bits)) ×
+    (Permᴰ reps rescored × Increasing u rescored) ×
+    (law : S.Law enabled box u w p r rescored) ×
+    All (Least u (S.eligible law.0 box) law.1) reps
+refined v u k xs d T enabled box w p r V U W =
+    let first = sort v (k ∷ xs) in
+    let bits = R.sweep d T R.empty S.start first in
+    let reps = R.emit first bits in
+    let a = ranked v (k ∷ xs) in
+    let b = ranked u reps in
+    let H = retained d T first (placed_one v k (sort v xs)) in
+    let G = move u b.0 U in
+    let L = choose enabled box u w p r (sort u reps) W G (nonempty u reps H) in
+    let I = increasing u (sort u reps) G b.1 in
+    ((a.0, increasing v first (move v a.0 V) a.1),
+     (λ n. R.best d T R.empty S.start first n),
+     (b.0, I), L, transport (Least u (S.eligible L.0 box) L.1) (D.symm b.0)
+        (minimum u (S.eligible L.0 box) L.1 (sort u reps) L.3 G I))
+
+-- Without refinement the emit operation already preserves the order.
+emit_all : (P : ℕ → Type 0) (xs : Keys) (bits : R.Bits) →
+    All P xs → All P (R.emit xs bits)
+emit_all P [] bits h = tt
+emit_all P (k ∷ xs) [] h = tt
+emit_all P (k ∷ xs) (true ∷ bs) h = (h.0, emit_all P xs bs h.1)
+emit_all P (k ∷ xs) (false ∷ bs) h = emit_all P xs bs h.1
+
+emit_sorted : (v : S.Score) (xs : Keys) (bits : R.Bits) →
+    Sorted v xs → Sorted v (R.emit xs bits)
+emit_sorted v [] bits h = tt
+emit_sorted v (k ∷ xs) [] h = tt
+emit_sorted v (k ∷ xs) (true ∷ bs) h = (emit_all (Ahead v k) xs bs h.0, emit_sorted v xs bs h.1)
+emit_sorted v (k ∷ xs) (false ∷ bs) h = emit_sorted v xs bs h.1
+
+pub unchanged : (v : S.Score) (xs : Keys) (bits : R.Bits) →
+    let reps = R.emit (sort v xs) bits in
+    sort v reps ≡ reps
+unchanged v xs bits = idempotent v _ (emit_sorted v _ bits (ranked v xs).1)
+
+-- ORDER01. At x = 8 and 10 the initial wall energies are 70 and 90.
+-- A single accepted full step changes them to 10 and 0 respectively.
+abbrev initial : S.Score
+initial zero = fin false 35 (pos 1)
+initial (suc _) = fin false 45 (pos 1)
+
+abbrev after : S.Score
+after zero = fin false 5 (pos 1)
+after (suc _) = fin false 0 (pos 0)
+
+abbrev width : Float
+width = fin false 1 (pos 9)
+
+pub reversal :
+    let reps = sort initial [ 1, 0 ] in
+    let rescored = sort after reps in
+    (reps ≡ [ 0, 1 ]) × (rescored ≡ [ 1, 0 ]) ×
+    S.Law false (λ _. false) after width 1 1 rescored ×
+    (S.run false (λ _. false) after width 1 1 rescored ≡ some [ 1 ]) ×
+    (S.run false (λ _. false) after width 1 1 reps ≡ some [ 0 ])
+unfolding tests computes val
+reversal =
+    let h = refined initial after 1 [ 0 ] (λ _. R.empty) (λ _. S.start)
+            false (λ _. false) width 1 1
+            ((tt, tt), ((tt, tt), tt)) ((tt, tt), ((tt, tt), tt)) ((tt, tt), tt) in
+    (refl, refl, h.3, refl, refl)
+
+pub tied :
+    let z = fin false 0 (pos 0) in
+    let nz = fin true 0 (pos 0) in
+    let different : S.Score = λ i. cond (eqb i 0) z nz in
+    (sort different [ 0, 1 ] ≡ [ 1, 0 ]) ×
+    (sort (λ _. z) [ 1, 0 ] ≡ [ 0, 1 ])
+tied = (refl, refl)

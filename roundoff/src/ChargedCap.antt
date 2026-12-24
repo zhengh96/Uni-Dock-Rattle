@@ -1,0 +1,72 @@
+-- From the two represented site charges through all 36 return clauses
+-- to capped intermolecular energy and its radial and direction partials.
+use DockRoundoff.CappedPair as A
+from DockRoundoff.CappedPairBounds use Inputs, ranges
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ChargeProductPair as Q
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+from Physics use charge_on, charge_raw, charge_scaled, same, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Tracked use Good
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use ◌*◌, ◌+◌
+from reals.Rational.Rat use nat
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+-- Reordering x*y*scale to x*scale*y can disable the electrostatic
+-- branch. The extra factor is applied only after the first rounding.
+pub charge_order :
+    let x = fin false 1 (negsuc 1073) in
+    let y = fin false 1 (pos 1) in
+    let half = fin false 1 (negsuc 0) in
+    let one = fin false 1 (pos 0) in
+    let ordered = charge_scaled true (charge_raw x y) half in
+    let early = charge_raw (charge_scaled true x half) y in
+    P.Contract x y half true (fin false 1 (negsuc 1072), x) ×
+    same ordered x × same early zero ×
+    (charge_on one ordered ≡ true) × (charge_on one early ≡ false)
+charge_order = ((refl, refl), refl, refl, refl, refl)
+
+-- The exact product may be nonzero even with p.1 = ±0. In particular
+-- there is no guard on the ideal electrostatic contribution here.
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → A.Result → Type 0
+Errors d a b w h t k direction hydro aromatic bond r f x y scale charged out =
+    let site = P.ideal x y scale charged in
+    let e = C.energy d a b w h t k direction hydro aromatic bond + site * Q.energy_per_charge r f in
+    let s = C.radial d a b w h t k direction hydro aromatic bond + site * Q.radial_per_charge r f in
+    A.Estimate out e s (C.directional d k bond)
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → P.Result → I.Result →
+    A.Result → Type 1
+Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged p z out =
+    P.Guarantees x y scale charged p ×
+    I.Guarantees d a b w h t k direction hydro aromatic bond r f p.1 z ×
+    Q.Errors d a b w h t k direction hydro aromatic bond r f x y scale charged z × Inputs z ×
+    Good out.0 × Good out.1 × Good out.2 ×
+    Errors d a b w h t k direction hydro aromatic bond r f x y scale charged out
+
+pub charged_cap_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (p : P.Result) (z : I.Result) (out : A.Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → P.Domain x y scale
+    → P.Contract x y scale charged p
+    → I.Contract d a b w h t k direction hydro aromatic bond r f p.1 z → A.Curl z out
+    → Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged p z out
+charged_cap_error d a b w h t k direction hydro aromatic bond r f x y scale charged p z out
+                  domain R F sites pc pair curl =
+    let (prepared, raw, error) = Q.charged_pair_error d a b w h t k direction hydro aromatic bond
+        r f x y scale charged p z domain R F sites pc pair in
+    let bounds = ranges d a b w h t k direction hydro aromatic bond r f p.1 z
+        domain.6 F prepared.1 raw in
+    let q = P.ideal x y scale charged in
+    let e = C.energy d a b w h t k direction hydro aromatic bond + q * Q.energy_per_charge r f in
+    let s = C.radial d a b w h t k direction hydro aromatic bond + q * Q.radial_per_charge r f in
+    let ok = A.finish z.1.6 z.1.7 z.0.2.2 out e s (C.directional d k bond)
+        bounds.0 bounds.1 bounds.2 curl.0 curl.1 curl.2 error in
+    (prepared, raw, error, bounds, ok.0, ok.1, ok.2, ok.3)

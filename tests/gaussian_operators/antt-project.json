@@ -1,0 +1,15 @@
+{
+  "name": "GaussianOperators",
+  "mounts": {
+    "Rattle.gaussian.crate.proofs": "proofs",
+    "Rattle.gaussian.specs": "../../gaussian",
+    "Rattle.core.specs": "core",
+    "RattleIeee": "../../../toolchain/rattle/logic/semantics/ieee",
+    "RattleIntegers": "../../../toolchain/rattle/logic/semantics/integers",
+    "RattleOwnership": "../../../toolchain/rattle/logic/ownership",
+    "RattleSep": "../../../toolchain/rattle/logic/sep",
+    "RattleTyping": "../../../toolchain/rattle/logic/typing",
+    "std": "../../../toolchain/antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

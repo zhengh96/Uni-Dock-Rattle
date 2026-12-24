@@ -1,0 +1,67 @@
+-- Ascending counted loops observed through the contents of one bucket.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌<◌, ◌≤◌
+use Contact as C
+use DockRoundoff.CartesianGridLayout as L
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Bucket : Type 0
+Bucket = List ℕ
+
+abbrev pub Update : Type 0
+Update = Bucket → Bucket
+
+abbrev pub idle : Update → Type 0
+idle f = (xs : Bucket) → f xs ≡ xs
+
+abbrev pub loop : ℕ → ℕ → (ℕ → Update) → Update
+loop first zero f xs = xs
+loop first (suc n) f xs = loop (suc first) n f (f first xs)
+
+empty_range : (s n : ℕ) (f : ℕ → Update)
+    → ((i : ℕ) → s ≤ i → i < s + n → idle (f i)) → idle (loop s n f)
+empty_range s zero f skip xs = refl
+empty_range s (suc n) f skip xs =
+    empty_range (suc s) n f (λ i lo hi. skip i omega omega) (f s xs) ∙ skip s omega omega xs
+
+single_range : (s n k : ℕ) (f : ℕ → Update)
+    → s ≤ k → k < s + n
+    → ((i : ℕ) → s ≤ i → i < s + n → ¬ (i ≡ k) → idle (f i))
+    → (xs : Bucket) → loop s n f xs ≡ f k xs
+single_range s zero k f lo hi skip xs = absurd omega
+single_range s (suc n) k f lo hi skip xs =
+    let ways : (s ≡ k) ⊎ (s < k) = omega in
+    elim ways [
+      inl here ↦ empty_range (suc s) n f (λ i u v. skip i omega omega (λ eq. omega)) (f s xs)
+                 ∙ ap (λ i. f i xs) here
+    | inr before ↦ single_range (suc s) n k f before omega
+                     (λ i u v. skip i omega omega) (f s xs)
+                   ∙ ap (f k) (skip s omega omega (λ eq. omega) xs) ]
+
+abbrev pub cube : C.Point → (C.Point → Update) → Update
+cube n f = loop 0 n.0 (λ a. loop 0 n.1 (λ b. loop 0 n.2 (λ c. f (a, b, c))))
+
+pub cube_empty : (n : C.Point) (f : C.Point → Update)
+    → ((i : C.Point) → L.Inside n i → idle (f i)) → idle (cube n f)
+cube_empty n f none =
+    empty_range 0 n.0 (λ a. loop 0 n.1 (λ b. loop 0 n.2 (λ c. f (a, b, c))))
+        (λ a u v. empty_range 0 n.1 (λ b. loop 0 n.2 (λ c. f (a, b, c)))
+            (λ b w x. empty_range 0 n.2 (λ c. f (a, b, c))
+                (λ c y z. none (a, b, c) (omega, omega, omega))))
+
+pub cube_single : (n k : C.Point) (f : C.Point → Update) → L.Inside n k
+    → ((i : C.Point) → L.Inside n i → ¬ L.Same i k → idle (f i))
+    → (xs : Bucket) → cube n f xs ≡ f k xs
+cube_single n k f ok none xs =
+    let row : ℕ → ℕ → Update = λ a b. loop 0 n.2 (λ c. f (a, b, c)) in
+    let plane : ℕ → Update = λ a. loop 0 n.1 (row a) in
+    single_range 0 n.0 k.0 plane omega (omega ok.0)
+        (λ a u v ax. empty_range 0 n.1 (row a)
+            (λ b w x. empty_range 0 n.2 (λ c. f (a, b, c))
+                (λ c y z. none (a, b, c) (omega, omega, omega) (λ same. ax same.0)))) xs
+    ∙ single_range 0 n.1 k.1 (row k.0) omega (omega ok.1)
+        (λ b w x diff. empty_range 0 n.2 (λ c. f (k.0, b, c))
+            (λ c y z. none (k.0, b, c) (ok.0, omega, omega) (λ same. diff same.1))) xs
+    ∙ single_range 0 n.2 k.2 (λ c. f (k.0, k.1, c)) omega (omega ok.2)
+        (λ c y z cz. none (k.0, k.1, c) (ok.0, ok.1, omega) (λ same. cz same.2)) xs

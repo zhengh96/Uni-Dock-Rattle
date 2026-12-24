@@ -1,0 +1,131 @@
+-- Construct the Option-level inputs from the native grid expressions.
+-- The cast function represents the host's f64-as-u32 instruction.
+from Prim.Native.Nat use ℕ, ◌<◌
+use Contact as C
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+from DockRoundoff.Distance use Coordinate
+from Physics use accumulate, diff, scaled, shifted, zero
+from RattleFloats.Ieee use Float, fin, le
+from RattleFloats.Value use val
+from reals.Rational.Rat use computes
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use ltb
+from std.Bool use Bool, and-eq-true_iff, false, false≢true, true, ◌&&◌
+from std.Path use ap, refl, ◌≡◌
+
+pub record Pocket : Type 0 where
+  pub low : G.Origin
+  pub high : G.Origin
+
+abbrev eight : Float
+eight = fin false 1 (pos 3)
+
+abbrev pub origin : Pocket → G.Origin
+origin p = (diff p.low.0 eight, diff p.low.1 eight, diff p.low.2 eight)
+
+abbrev pub endpoint : Pocket → G.Origin
+endpoint p = (accumulate p.high.0 eight, accumulate p.high.1 eight, accumulate p.high.2 eight)
+
+abbrev pub Cast : Type 0
+Cast = Float → ℕ
+
+-- Check the scaled word, not the shifted one. Only the latter is cast.
+abbrev pub permitted : Float → Float → Bool
+permitted a o = le zero (scaled a o) && le (scaled a o) (fin false 4294967295 (pos 0))
+
+abbrev pub CastLaw : Cast → Type 0
+CastLaw c = ((z : Float) → c z < 4294967296) ×
+    ((a o : Float) → Coordinate a → Coordinate o → permitted a o ≡ true →
+        V.Truncated (shifted a o) (c (shifted a o)))
+
+abbrev pub passes : G.Origin → G.Origin → Bool
+passes p o = permitted p.0 o.0 && (permitted p.1 o.1 && permitted p.2 o.2)
+
+abbrev pub sample : Cast → G.Origin → G.Origin → C.Point
+sample c p o = (c (shifted p.0 o.0), c (shifted p.1 o.1), c (shifted p.2 o.2))
+
+abbrev pub send : Bool → C.Point → D.Reading
+send false t = D.missing
+send true t = D.ticks t
+
+abbrev pub read_point : Cast → G.Origin → G.Origin → Bool → D.Reading
+read_point c p o available = send (available && passes p o) (sample c p o)
+
+abbrev pub xyz : R.Site → G.Origin
+xyz a = (a.x, a.y, a.z)
+
+-- n is the actual length of the receptor xyz array used by get(index).
+abbrev pub source : R.Model → Pocket → Cast → ℕ → D.Source
+source m p c n =
+    let o = origin p in
+    record { origin = o; end = read_point c (endpoint p) o true;
+             receptor = λ j. read_point c (xyz (m.receptor j)) o (ltb j n);
+             ligand = λ i. read_point c (xyz (m.ligand i)) o true }
+
+pub words : (c : Cast) (p o : G.Origin) → CastLaw c → L.Words (sample c p o)
+words c p o law = (law.0 (shifted p.0 o.0), law.0 (shifted p.1 o.1), law.0 (shifted p.2 o.2))
+
+abbrev pub Bounded : G.Origin → Type 0
+Bounded p = Coordinate p.0 × Coordinate p.1 × Coordinate p.2
+
+pub sample_site : (c : Cast) (p : R.Site) (o : G.Origin) (available b : Bool)
+    → CastLaw c → Bounded (xyz p) → Bounded o → (available && passes (xyz p) o) ≡ b
+    → D.present (send b (sample c (xyz p) o)) ≡ true
+    → V.Site p o (D.point (send b (sample c (xyz p) o)))
+sample_site c p o available false law coords base test bad = absurd (false≢true bad)
+sample_site c p o available true law coords base test ok =
+    let pass = ((and-eq-true_iff available (passes (xyz p) o)).0 test).1 in
+    let x = permitted p.x o.0 in
+    let y = permitted p.y o.1 in
+    let z = permitted p.z o.2 in
+    let triple = (and-eq-true_iff x (y && z)).0 pass in
+    let pair = (and-eq-true_iff y z).0 triple.1 in
+    (coords.0, coords.1, coords.2,
+     law.1 p.x o.0 coords.0 base.0 triple.0,
+     law.1 p.y o.1 coords.1 base.1 pair.0,
+     law.1 p.z o.2 coords.2 base.2 pair.1)
+
+abbrev pub Domain : R.Model → Pocket → F.Bucket → ℕ → Type 0
+Domain m p js i =
+    Bounded (origin p) × Bounded (xyz (m.ligand i)) ×
+    ((j : ℕ) → I.Has j js → Bounded (xyz (m.receptor j)))
+
+pub evidence : (m : R.Model) (p : Pocket) (c : Cast) (n : ℕ) (js : F.Bucket) (i : ℕ)
+    → CastLaw c → (D.Success (source m p c n) js i → Domain m p js i)
+    → V.Evidence m (source m p c n) js i
+evidence m p c n js i law domain success =
+    let bounds = domain success in
+    let o = origin p in
+    let base = bounds.0 in
+    (base.0, base.1, base.2,
+     sample_site c (m.ligand i) o true _ law bounds.1 base refl success.1.0,
+     λ j member. sample_site c (m.receptor j) o (ltb j n) _ law (bounds.2 j member) base
+        refl (success.0.2 j member).0)
+
+-- The binary64 word for 4294.96729475 Å passes before adding half a tick.
+abbrev near_limit : Float
+near_limit = fin false 4722366481495256 (negsuc 39)
+
+-- At -2^-21 Å the shifted word is positive but the scale check fails.
+pub scale_edges :
+    (permitted (fin true 1 (negsuc 20)) zero ≡ false) ×
+    (permitted zero zero ≡ true) ×
+    (permitted (fin false 1 (pos 12)) zero ≡ true) ×
+    (permitted (fin false 1 (pos 13)) zero ≡ false) ×
+    (permitted near_limit zero ≡ true) ×
+    (le (shifted near_limit zero) (fin false 4294967295 (pos 0)) ≡ false) ×
+    V.Truncated (shifted near_limit zero) 4294967295
+unfolding val computes
+scale_edges = (refl, refl, refl, refl, refl, refl, (tt, λ h. h))
+
+pub missing_index : (m : R.Model) (p : Pocket) (c : Cast) (n : ℕ)
+    → (source m p c n).receptor n ≡ D.missing
+missing_index m p c n =
+    let end : ltb n n ≡ false = grind_qf in
+    ap (read_point c (xyz (m.receptor n)) (origin p)) end

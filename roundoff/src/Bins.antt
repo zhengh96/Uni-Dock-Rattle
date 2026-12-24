@@ -1,0 +1,83 @@
+-- A bin update adds exactly one weighted signed digit. Missing trailing
+-- bins denote zero. Sign extraction uses the integer recurrence in Carry.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌ as ◌+ₙ◌, ◌*◌ as ◌*ₙ◌, ◌^◌
+from DockRoundoff.Carry use Neg, base, carry_sign, pass, value
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring
+from RattleIntegers.Integer use negative_part as down, pos, positive_part as up, ℤ, ◌+ℤ◌, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Nat use pow-succ'
+from reals.Rational.Rat use nat, ℚ, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use nat-add, nat-mul, nat_mono, nat_reflects
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ◌≡◌
+
+abbrev pub embed : ℤ → ℚ
+embed i = nat (up i) - nat (down i)
+
+balance : (z : ℤ) (p n : ℕ) → up z +ₙ n ≡ down z +ₙ p → embed z ≡ nat p - nat n
+balance z p n same =
+    let eq : nat (up z) + nat n ≡ nat (down z) + nat p =
+        rw (← nat-add (up z) n, ← nat-add (down z) p) (ap nat same) in
+    lin eq (reify atom) unfold follows in tt
+
+pub signed_add : (a b : ℤ) → embed (a +ℤ b) ≡ embed a + embed b
+signed_add a b =
+    let eq = balance (a +ℤ b) (up a +ₙ up b) (down a +ₙ down b) (omega integers) in
+    rw (eq, nat-add (up a) (up b), nat-add (down a) (down b))
+        (ring (reify atom) unfold alike in tt)
+
+pub signed_mul : (a b : ℤ) → embed (a *ℤ b) ≡ embed a * embed b
+signed_mul a b =
+    let p = up a *ₙ up b +ₙ down a *ₙ down b in
+    let n = up a *ₙ down b +ₙ down a *ₙ up b in
+    let eq = balance (a *ℤ b) p n (omega integers) in
+    rw (eq, nat-add (up a *ₙ up b) (down a *ₙ down b),
+        nat-add (up a *ₙ down b) (down a *ₙ up b), nat-mul (up a) (up b),
+        nat-mul (down a) (down b), nat-mul (up a) (down b), nat-mul (down a) (up b))
+        (ring (reify atom) unfold alike in tt)
+
+of_strict : (n m : ℕ) → nat n < nat m → N.◌<◌ n m
+of_strict n m h =
+    let contra : ¬ (N.◌≤◌ m n) = λ k. h (nat_mono _ _ k) in omega
+
+pub pass_negative : (xs : List ℤ) →
+    (Neg (pass (pos 0) xs) → embed (value xs) < 𝟘)
+    × (embed (value xs) < 𝟘 → Neg (pass (pos 0) xs))
+pass_negative xs =
+    let z = value xs in
+    let sign = carry_sign (pos 0) xs in
+    let forward : Neg (pos 0 +ℤ z) → embed z < 𝟘 = λ h bad.
+        let rev : nat (down z) ≤ nat (up z) = lin bad (reify atom) unfold follows in tt in
+        omega (integers, nat_reflects _ _ rev) in
+    let back : embed z < 𝟘 → Neg (pos 0 +ℤ z) = λ h.
+        let order : nat (up z) < nat (down z) = lin h (reify atom) unfold follows in tt in
+        let strict : N.◌<◌ (up z) (down z) =
+            of_strict _ _ order in
+        omega integers in
+    (λ h. forward (sign.0 h), λ h. sign.1 (back h))
+
+abbrev pub weight : ℕ → ℚ
+weight k = nat (base ^ k)
+
+abbrev pub put : ℕ → ℤ → List ℤ → List ℤ
+put zero d [] = d ∷ []
+put zero d (x ∷ xs) = (d +ℤ x) ∷ xs
+put (suc k) d [] = pos 0 ∷ put k d []
+put (suc k) d (x ∷ xs) = x ∷ put k d xs
+
+pub put_value : (k : ℕ) (d : ℤ) (xs : List ℤ)
+    → embed (value (put k d xs)) ≡ weight k * embed d + embed (value xs)
+put_value zero d [] = rw (signed_add d (pos base *ℤ pos 0)) (ring (reify atom) unfold alike in tt)
+put_value zero d (x ∷ xs) =
+    let t = pos base *ℤ value xs in
+    rw (signed_add (d +ℤ x) t, signed_add d x, signed_add x t) (ring (reify atom) unfold alike in tt)
+put_value (suc k) d [] =
+    let t = value (put k d []) in
+    rw (signed_add (pos 0) (pos base *ℤ t), signed_mul (pos base) t, put_value k d [],
+        pow-succ' base k, nat-mul base (base ^ k)) (ring (reify atom) unfold alike in tt)
+put_value (suc k) d (x ∷ xs) =
+    let t = value (put k d xs) in
+    rw (signed_add x (pos base *ℤ t), signed_mul (pos base) t, put_value k d xs,
+        signed_add x (pos base *ℤ value xs), signed_mul (pos base) (value xs),
+        pow-succ' base k, nat-mul base (base ^ k)) (ring (reify atom) unfold alike in tt)

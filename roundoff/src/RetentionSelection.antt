@@ -1,0 +1,333 @@
+-- A rank is an occurrence. Even equal keys get distinct mask positions.
+from Prim.Native.Nat use ℕ, suc, zero, ◌<◌ as ◌<ₙ◌
+from DockRoundoff.Distance use Coordinate, Inside, Pairs, count
+from DockRoundoff.Expansion use sq
+use DockRoundoff.Greedy as G
+from DockRoundoff.Mask use counter, total_distance
+from DockRoundoff.Optimization use Bounded
+from Physics use unit, zero as origin
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc
+from reals.Rational.Rat use computes, nat, 𝟘, 𝟙, ◌*◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, subst, ◌≡◌
+
+abbrev pub Keys : Type 0
+Keys = List ℕ
+
+abbrev pub Bits : Type 0
+Bits = List Bool
+
+abbrev pub Hit : Type 1
+Hit = ℕ → Type 0
+
+abbrev pub Edge : Type 1
+Edge = ℕ → Hit
+
+-- Independent specification. Compare all selected pairs, without running
+-- the representative scan or consulting its history.
+abbrev pub Avoid : Hit → Keys → Bits → Type 0
+Avoid f [] [] = Unit
+Avoid f [] (b ∷ bs) = ⊥
+Avoid f (x ∷ xs) [] = ⊥
+Avoid f (x ∷ xs) (false ∷ bs) = Avoid f xs bs
+Avoid f (x ∷ xs) (true ∷ bs) = (¬ f x) × Avoid f xs bs
+
+abbrev pub Packed : Edge → Keys → Bits → Type 0
+Packed d [] [] = Unit
+Packed d [] (b ∷ bs) = ⊥
+Packed d (x ∷ xs) [] = ⊥
+Packed d (x ∷ xs) (false ∷ bs) = Packed d xs bs
+Packed d (x ∷ xs) (true ∷ bs) = Avoid (d x) xs bs × Packed d xs bs
+
+abbrev pub Room : ℕ → Bits → Type 0
+Room n [] = Unit
+Room n (false ∷ bs) = Room n bs
+Room zero (true ∷ bs) = ⊥
+Room (suc n) (true ∷ bs) = Room n bs
+
+abbrev pub Priority : Bits → Bits → Type 0
+Priority [] [] = Unit
+Priority [] (y ∷ ys) = ⊥
+Priority (x ∷ xs) [] = ⊥
+Priority (true ∷ xs) (false ∷ ys) = Unit
+Priority (false ∷ xs) (true ∷ ys) = ⊥
+Priority (false ∷ xs) (false ∷ ys) = Priority xs ys
+Priority (true ∷ xs) (true ∷ ys) = Priority xs ys
+
+abbrev pub Feasible : Edge → Hit → ℕ → Keys → Bits → Type 0
+Feasible d f n xs bs = Avoid f xs bs × Packed d xs bs × Room n bs
+
+abbrev pub Best : Edge → Hit → ℕ → Keys → Bits → Type 0
+Best d f n xs bs = Feasible d f n xs bs ×
+    ((other : Bits) → Feasible d f n xs other → Priority bs other)
+
+antisym : (a b : Bits) → Priority a b → Priority b a → a ≡ b
+antisym [] [] u v = refl
+antisym [] (b ∷ bs) u v = absurd u
+antisym (a ∷ tail) [] u v = absurd u
+antisym (true ∷ tail) (false ∷ bs) u v = absurd v
+antisym (false ∷ tail) (true ∷ bs) u v = absurd u
+antisym (true ∷ tail) (true ∷ bs) u v = ap (λ t. true ∷ t) (antisym tail bs u v)
+antisym (false ∷ tail) (false ∷ bs) u v = ap (λ t. false ∷ t) (antisym tail bs u v)
+
+pub unique : (d : Edge) (f : Hit) (n : ℕ) (xs : Keys) (a b : Bits)
+    → Best d f n xs a → Best d f n xs b → a ≡ b
+unique d f n xs a b A B = antisym a b (A.1 b B.0) (B.1 a A.0)
+
+abbrev either : Hit → Hit → Hit
+either f g x = f x ⊎ g x
+
+split : (f g : Hit) (xs : Keys) (bs : Bits) → Avoid (either f g) xs bs
+    → Avoid f xs bs × Avoid g xs bs
+split f g [] [] h = (tt, tt)
+split f g [] (b ∷ bs) h = absurd h
+split f g (x ∷ xs) [] h = absurd h
+split f g (x ∷ xs) (false ∷ bs) h = split f g xs bs h
+split f g (x ∷ xs) (true ∷ bs) h =
+    let t = split f g xs bs h.1 in
+    (((λ p. h.0 (inl p)), t.0), ((λ p. h.0 (inr p)), t.1))
+
+join : (f g : Hit) (xs : Keys) (bs : Bits) → Avoid f xs bs → Avoid g xs bs
+    → Avoid (either f g) xs bs
+join f g [] [] u v = tt
+join f g [] (b ∷ bs) u v = absurd u
+join f g (x ∷ xs) [] u v = absurd u
+join f g (x ∷ xs) (false ∷ bs) u v = join f g xs bs u v
+join f g (x ∷ xs) (true ∷ bs) u v = (⊎_elim u.0 v.0, join f g xs bs u.1 v.1)
+
+-- The full scan keeps exploring even when the write quota is exhausted.
+abbrev pub cap : ℕ → Bits → Bits
+cap n [] = []
+cap n (false ∷ bs) = false ∷ cap n bs
+cap zero (true ∷ bs) = false ∷ cap zero bs
+cap (suc n) (true ∷ bs) = true ∷ cap n bs
+
+abbrev pub Test : Hit → Type 0
+Test f = (x : ℕ) → Dec (f x)
+
+abbrev pub Total : Edge → Type 0
+Total d = (x : ℕ) → Test (d x)
+
+abbrev union : (a b : Type 0) → Dec a → Dec b → Dec (a ⊎ b)
+union a b (yes u) v = yes (inl u)
+union a b (no u) (yes v) = yes (inr v)
+union a b (no u) (no v) = no (⊎_elim u v)
+
+abbrev extend : (f g : Hit) → Test f → Test g → Test (either f g)
+extend f g F G x = union (f x) (g x) (F x) (G x)
+
+abbrev branch : (q : Type 0) → Dec q → Bits → Bits → Bits
+branch q (yes h) skip keep = false ∷ skip
+branch q (no h) skip keep = true ∷ keep
+
+abbrev pub sweep : (d : Edge) → Total d → (f : Hit) → Test f → Keys → Bits
+sweep d T f F [] = []
+sweep d T f F (x ∷ xs) = branch _ (F x)
+    (sweep d T f F xs)
+    (sweep d T (either f (d x)) (extend f (d x) F (T x)) xs)
+
+no_room : (d : Edge) (f : Hit) (xs : Keys) (bs : Bits)
+    → Packed d xs bs → Room zero bs → Avoid f xs bs
+no_room d f [] [] p h = tt
+no_room d f [] (b ∷ bs) p h = absurd p
+no_room d f (x ∷ xs) [] p h = absurd p
+no_room d f (x ∷ xs) (true ∷ bs) p h = absurd h
+no_room d f (x ∷ xs) (false ∷ bs) p h = no_room d f xs bs p h
+
+skip_wins : (d : Edge) (f : Hit) (n x : ℕ) (xs : Keys) (bs : Bits)
+    → (f x ⊎ (n ≡ zero)) → Best d f n xs bs
+    → (other : Bits) → Feasible d f n (x ∷ xs) other → Priority (false ∷ bs) other
+skip_wins d f n x xs bs h B [] v = absurd v.0
+skip_wins d f n x xs bs h B (false ∷ os) v = B.1 os v
+skip_wins d f n x xs bs (inl h) B (true ∷ os) v = v.0.0 h
+skip_wins d f n x xs bs (inr h) B (true ∷ os) v =
+    subst (λ m. Room m (true ∷ os)) h v.2
+
+keep_wins : (d : Edge) (f : Hit) (n x : ℕ) (xs : Keys) (bs : Bits)
+    → Best d (either f (d x)) n xs bs
+    → (other : Bits) → Feasible d f (suc n) (x ∷ xs) other → Priority (true ∷ bs) other
+keep_wins d f n x xs bs B [] v = absurd v.0
+keep_wins d f n x xs bs B (false ∷ os) v = tt
+keep_wins d f n x xs bs B (true ∷ os) v =
+    B.1 os (join f (d x) xs os v.0.1 v.1.0, v.1.1, v.2)
+
+-- Once the remaining quota is zero, a new blocker cannot change feasibility.
+spent : (d : Edge) (f g : Hit) (xs : Keys) (bs : Bits)
+    → Best d g zero xs bs → Best d f zero xs bs
+spent d f g xs bs h =
+    ((no_room d f xs bs h.0.1 h.0.2, h.0.1, h.0.2),
+     λ os v. h.1 os (no_room d g xs os v.1 v.2, v.1, v.2))
+
+step : (d : Edge) (f : Hit) (x : ℕ) (xs : Keys) (a b : Bits) (n : ℕ) (h : Dec (f x))
+    → Best d f n xs (cap n a)
+    → ((m : ℕ) → Best d (either f (d x)) m xs (cap m b))
+    → Best d f n (x ∷ xs) (cap n (branch (f x) h a b))
+step d f x xs a b n (yes h) A B = (A.0, skip_wins d f n x xs _ (inl h) A)
+step d f x xs a b zero (no h) A B =
+    let Z = spent d f (either f (d x)) xs _ (B zero) in
+    (Z.0, skip_wins d f zero x xs _ (inr refl) Z)
+step d f x xs a b (suc n) (no h) A B =
+    let V = (B n).0 in
+    let S = split f (d x) xs _ V.0 in
+    (((h, S.0), (S.1, V.1), V.2), keep_wins d f n x xs _ (B n))
+
+empty_wins : (d : Edge) (f : Hit) (n : ℕ) (other : Bits)
+    → Feasible d f n [] other → Priority [] other
+empty_wins d f n [] h = tt
+empty_wins d f n (b ∷ bs) h = absurd h.0
+
+pub best : (d : Edge) (T : Total d) (f : Hit) (F : Test f) (xs : Keys) (n : ℕ)
+    → Best d f n xs (cap n (sweep d T f F xs))
+best d T f F [] n = ((tt, tt, tt), empty_wins d f n)
+best d T f F (x ∷ xs) n =
+    let g = either f (d x) in
+    let E = extend f (d x) F (T x) in
+    step d f x xs (sweep d T f F xs) (sweep d T g E xs) n (F x)
+        (best d T f F xs n) (best d T g E xs)
+
+abbrev pub emit : Keys → Bits → Keys
+emit [] bs = []
+emit (x ∷ xs) [] = []
+emit (x ∷ xs) (false ∷ bs) = emit xs bs
+emit (x ∷ xs) (true ∷ bs) = x ∷ emit xs bs
+
+abbrev pub take : ℕ → Keys → Keys
+take zero xs = []
+take (suc n) [] = []
+take (suc n) (k ∷ ks) = k ∷ take n ks
+
+pub prefix : (xs : Keys) (bs : Bits) (n : ℕ)
+    → emit xs (cap n bs) ≡ take n (emit xs bs)
+prefix [] bs zero = refl
+prefix [] bs (suc n) = refl
+prefix (x ∷ xs) [] zero = refl
+prefix (x ∷ xs) [] (suc n) = refl
+prefix (x ∷ xs) (false ∷ bs) n = prefix xs bs n
+prefix (x ∷ xs) (true ∷ bs) zero = prefix xs bs zero
+prefix (x ∷ xs) (true ∷ bs) (suc n) =
+    ap (λ rest. x ∷ rest) (prefix xs bs n)
+
+abbrev pub empty : Hit
+empty x = ⊥
+
+abbrev clear : Test empty
+clear x = no (λ h. h)
+
+-- The limit-one shortcut may skip every distance test.
+pub first : (d : Edge) (T : Total d) (x : ℕ) (xs : Keys)
+    → emit (x ∷ xs) (cap (suc zero) (sweep d T empty clear (x ∷ xs))) ≡ x ∷ []
+first d T x xs = prefix (x ∷ xs) (sweep d T empty clear (x ∷ xs)) (suc zero)
+
+-- Use exactly the represented-count and coordinate premises of stored_test.
+abbrev pub Fit : Float → Pairs → Type 0
+Fit n [] = Unit
+Fit n (p ∷ ps) = Inside (p ∷ ps) × Bounded n (nat 8192) × (val n ≡ count (p ∷ ps)) ×
+    (𝟙 ≤ val n) × (counter (p ∷ ps) <ₙ 18446744073709551616)
+
+abbrev pub conflict : Float → Pairs → Type 0
+conflict r [] = 𝟘 < val r
+conflict r (p ∷ ps) =
+    (𝟘 < val r) × (total_distance (p ∷ ps) < sq (val r) * count (p ∷ ps))
+
+transfer : {a b : Type 0} → ((a → b) × (b → a)) → Dec a → Dec b
+transfer H (yes h) = yes (H.0 h)
+transfer H (no h) = no (λ bad. h (H.1 bad))
+
+positive : (r n : Float) → Bounded r (nat 8) → Dec (𝟘 < val r)
+positive r n R = transfer (G.stored_test r n [] R tt) (G.decide_test r n [])
+
+gate : (a b : Type 0) → Dec a → Dec b → Dec (a × b)
+gate a b (no h) v = no (λ bad. h bad.0)
+gate a b (yes h) (no v) = no (λ bad. v bad.1)
+gate a b (yes h) (yes v) = yes (h, v)
+
+pub judge : (r n : Float) (ps : Pairs) → Bounded r (nat 8) → Fit n ps → Dec (conflict r ps)
+judge r n [] R H = positive r n R
+judge r n (p ∷ ps) R H =
+    gate _ _ (positive r n R)
+        (transfer (G.stored_test r n (p ∷ ps) R H) (G.decide_test r n (p ∷ ps)))
+
+abbrev pub Pairing : Type 0
+Pairing = ℕ → ℕ → Pairs
+
+abbrev pub edges : Float → Pairing → Edge
+edges r f k x = conflict r (f k x)
+
+pub select : (r n : Float) (f : Pairing) (xs : Keys) (limit : ℕ)
+    (R : Bounded r (nat 8)) (H : (k x : ℕ) → Fit n (f k x))
+    → let d = edges r f in
+      let T : Total d = λ k x. judge r n (f k x) R (H k x) in
+      let full = sweep d T empty clear xs in
+      let out = cap limit full in
+      Best d empty limit xs out ×
+      (emit xs out ≡ take limit (emit xs full)) ×
+      ((other : Bits) → Best d empty limit xs other → out ≡ other)
+select r n f xs limit R H =
+    let d = edges r f in
+    let T : Total d = λ k x. judge r n (f k x) R (H k x) in
+    let full = sweep d T empty clear xs in
+    let B = best d T empty clear xs limit in
+    (B, prefix xs full limit, λ other v. unique d empty limit xs _ other B v)
+
+-- One atom per candidate at 0, 3/4, 1 Å, in that order. The third pose
+-- is exactly on the radius from the first and near the rejected second.
+abbrev point : ℕ → Float
+point zero = origin
+point (suc zero) = fin false 3 (negsuc 1)
+point (suc (suc i)) = unit
+
+abbrev atoms : Pairing
+atoms k x = [ (point k, origin, origin, point x, origin, origin) ]
+
+abbrev near : Edge
+near = edges unit atoms
+
+coords : (k : ℕ) → Coordinate (point k)
+unfolding tests val computes
+coords zero = ((tt, tt), tt)
+coords (suc zero) = ((tt, tt), tt)
+coords (suc (suc i)) = ((tt, tt), tt)
+
+pub fits : (k x : ℕ) → Fit unit (atoms k x)
+unfolding tests val computes
+fits k x = ((coords k, coords 0, coords 0, coords x, coords 0, coords 0, tt),
+    ((tt, tt), tt), ≤_antisymm _ _ tt tt, tt, omega)
+
+pub radius : Bounded unit (nat 8)
+unfolding tests val computes
+radius = ((tt, tt), tt)
+
+pub contacts : near 0 1 × near 1 2 × (¬ near 0 2)
+unfolding val computes
+contacts = (((λ h. h), λ h. h), ((λ h. h), λ h. h), λ h. h.1 tt)
+
+abbrev winner : Bits
+winner = [ true, false, true ]
+
+witness : Feasible near empty 2 [ 0, 1, 2 ] winner
+witness = (((λ h. h), ((λ h. h), tt)), ((contacts.2, tt), (tt, tt)), tt)
+
+forced : (bs : Bits) → Packed near [ 0, 1, 2 ] bs → Priority bs winner → bs ≡ winner
+forced [] p h = absurd h
+forced (false ∷ bs) p h = absurd h
+forced (true ∷ []) p h = absurd h
+forced (true ∷ true ∷ bs) p h = absurd (p.0.0 contacts.0)
+forced (true ∷ false ∷ []) p h = absurd h
+forced (true ∷ false ∷ false ∷ bs) p h = absurd h
+forced (true ∷ false ∷ true ∷ []) p h = refl
+forced (true ∷ false ∷ true ∷ b ∷ bs) p h = absurd h
+
+pub refill :
+    let T : Total near = λ k x. judge unit unit (atoms k x) radius (fits k x) in
+    let out = cap 2 (sweep near T empty clear [ 0, 1, 2 ]) in
+    (out ≡ winner) × (emit [ 0, 1, 2 ] out ≡ [ 0, 2 ])
+refill =
+    let B = (select unit unit atoms [ 0, 1, 2 ] 2 radius fits).0 in
+    let h = forced _ B.0.1 (B.1 winner witness) in
+    (h, ap (emit [ 0, 1, 2 ]) h)

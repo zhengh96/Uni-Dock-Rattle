@@ -1,0 +1,218 @@
+-- The caller compares two returned binary64 lengths, before computing
+-- an angle. Independent site roles and the order of their rational
+-- values specify the decision without referring to the implementation.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.GeometryOutputs as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from std.Bool use Bool, So, and-eq-true_iff, false, false≢true, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Cross : C.Marks → C.Marks → Type 0
+Cross x y = C.Donates x y ⊎ C.Donates y x
+
+abbrev pub Dispatch : Bool → C.Marks → C.Marks → Float → Float → Type 0
+Dispatch enabled x y r radii = So enabled × Cross x y × (val r < val radii)
+
+pub dispatch : (enabled : Bool) (x y : C.Marks) (f : C.Flags) (r radii : Float) (b : Bool) →
+    C.Meaning x y f → Good r → Good radii → N.angle_gate enabled f.2 r radii b →
+    (So b ↔ Dispatch enabled x y r radii)
+dispatch enabled x y f r radii b marks R₀ A native =
+    let outer = and-eq-true_iff (enabled && f.2) (lt r radii) in
+    let inner = and-eq-true_iff enabled f.2 in
+    let less = lt_iff r radii R₀.0 A.0 in
+    (λ on.
+        let h = outer.0 (sym native ∙ on) in
+        let k = inner.0 h.0 in
+        (k.0, marks.2.0 k.1, less.0 (T_of_true _ h.1)),
+     λ active. native ∙ outer.1
+        (inner.1 (active.0, marks.2.1 active.1), true_of_T _ (less.1 active.2)))
+
+-- The comparison remains strict even when both atoms can donate and accept.
+pub stopped : (enabled : Bool) (x y : C.Marks) (r radii : Float) →
+    ((enabled ≡ false) ⊎ ((¬ Cross x y) ⊎ (val radii ≤ val r))) →
+    ¬ Dispatch enabled x y r radii
+stopped enabled x y r radii (inl disabled) active = false≢true (sym disabled ∙ active.0)
+stopped enabled x y r radii (inr (inl inert)) active = inert active.1
+stopped enabled x y r radii (inr (inr far)) active = active.2 far
+
+-- Side distinguishes no attachment, a skipped update and a call with
+-- its native return. The last two remain caller data for an active angle.
+abbrev pub Operand : Type 0
+Operand = Float × W.Point × W.Side
+
+pub data Reply : Type 0 where
+  idle : Reply
+  evaluated : Operand → Reply
+
+abbrev pub called : Reply → Bool
+called idle = false
+called (evaluated p) = true
+
+abbrev pub selected : Reply → Operand
+selected idle = (unit, λ _. zero, W.absent)
+selected (evaluated p) = p
+
+abbrev pub Choice : Type 0 → Reply → Operand → Type 0
+Choice P reply used =
+    ((¬ P) → (reply ≡ idle) × (used ≡ (unit, λ _. zero, W.absent))) ×
+    (P → (p : Operand) × (reply ≡ evaluated p) × (used ≡ p))
+
+pub selection : (P : Type 0) (reply : Reply) (used : Operand) →
+    (So (called reply) ↔ P) → used ≡ selected reply → Choice P reply used
+selection P idle used iff link =
+    (λ _. (refl, link), λ active. absurd (false≢true (iff.1 active)))
+selection P (evaluated p) used iff link =
+    (λ stopped₀. absurd (stopped₀ (iff.0 refl)), λ _. (p, refl, link))
+
+-- An active donor can return the same unit weight as the fallback,
+-- for instance if there are no explicit donor hydrogens.
+pub unit_active :
+    let r = fin false 1 (pos 1) in
+    let square = fin false 1 (pos 2) in
+    let a = fin false 3 (negsuc 0) in
+    let radii = fin false 3 (pos 0) in
+    let reply = evaluated (unit, λ _. zero, W.absent) in
+    N.displacement2 r zero zero zero zero zero (r, zero, zero, square) ×
+    N.contact_surface square a a (r, radii, fin true 1 (pos 0)) ×
+    N.contact_flags false false true false false false false true (false, false, true) ×
+    N.angle_gate true true r radii (called reply) ×
+    (selected reply ≡ selected idle) × (called reply ≡ true)
+unit_active = ((refl, refl, refl, refl), (refl, refl, refl), (refl, refl, refl), refl, refl, refl)
+
+pub strict_boundary :
+    let r = fin false 3 (pos 0) in
+    let below = fin false 6755399441055743 (negsuc 50) in
+    N.angle_gate true true r r false × N.angle_gate true true below r true ×
+    N.angle_gate false true below r false × N.angle_gate true false below r false
+strict_boundary = (refl, refl, refl, refl)
+
+-- On a miss the observation type is Unit. On a hit the observed tag is
+-- the gate's returned Bool and the host supplies the selected operands.
+-- No independent hit list or independent surface is accepted.
+abbrev pub Replies : Type 0
+Replies = I.Key → Reply
+
+abbrev Passed : R.Model → K.Extra → I.Key → Operand
+Passed m extra k = (m.direction k, (extra k).derivative, (extra k).side)
+
+abbrev OnHit : (m : R.Model) → Bool → Replies → K.Extra → (k : I.Key) →
+    T.Outcome (R.prepare m k).mode → Type 0
+OnHit m enabled replies extra k (inl skipped) = Unit
+OnHit m enabled replies extra k (inr (u, out)) =
+    N.angle_gate enabled (m.flags k).2 u.0 u.1 (called (replies k)) ×
+    (Passed m extra k ≡ selected (replies k))
+
+abbrev pub Receipts : (m : R.Model) → Bool → Replies → K.Extra → (keys : List I.Key) →
+    T.Journal (R.batch m R.scan keys) → Type 0
+Receipts m enabled replies extra [] log = Unit
+Receipts m enabled replies extra (k ∷ ks) log =
+    OnHit m enabled replies extra k log.0.1 × Receipts m enabled replies extra ks log.1
+
+-- Read the derivative and attachment directly from the constructed hit.
+-- Its search tuple is the one from this occurrence of the row journal.
+abbrev pub Forwarded : R.Model → K.Extra → I.Key → N.displacement2_result →
+    N.contact_surface_result → N.search_gradient_result → Operand → Type 0
+Forwarded m extra k d u out p =
+    let hit = K.make extra (k, out) in
+    let l = m.ligand k.0 in
+    let r = m.receptor k.1 in
+    let flags = m.flags k in
+    N.search_gradient u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond p.0
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged d.0 d.1 d.2 hit.search ×
+    (hit.derivative ≡ p.1) × (hit.side ≡ p.2)
+
+abbrev Verified : (m : R.Model) → D.Atoms → Bool → Replies → K.Extra → (k : I.Key) →
+    N.displacement2_result → T.Outcome (R.prepare m k).mode → Type 0
+Verified m a enabled replies extra k d (inl skipped) = Unit
+Verified m a enabled replies extra k d (inr (u, out)) =
+    let x = (a.ligand k.0).marks in
+    let y = (a.receptor k.1).marks in
+    let P = Dispatch enabled x y u.0 u.1 in
+    let reply = replies k in
+    let hit = K.make extra (k, out) in
+    Good u.0 × Good u.1 × (So (called reply) ↔ P) ×
+    Choice P reply (m.direction k, hit.derivative, hit.side) ×
+    Forwarded m extra k d u out (selected reply)
+
+abbrev pub Decisions : (m : R.Model) → D.Atoms → Bool → Replies → K.Extra → (keys : List I.Key) →
+    T.Journal (R.batch m R.scan keys) → Type 0
+Decisions m a enabled replies extra [] log = Unit
+Decisions m a enabled replies extra (k ∷ ks) log =
+    Verified m a enabled replies extra k log.0.0 log.0.1 × Decisions m a enabled replies extra ks log.1
+
+pub gate_batch : (m : R.Model) (a : D.Atoms) (enabled : Bool) (replies : Replies) (extra : K.Extra)
+    (keys : List I.Key) (s : Float) (log : T.Journal (R.batch m R.scan keys)) →
+    T.Run s (R.batch m R.scan keys) log → D.CheckedFor m a keys s log →
+    Receipts m enabled replies extra keys log → Decisions m a enabled replies extra keys log
+gate_batch m a enabled replies extra [] s log run typed calls = tt
+gate_batch m a enabled replies extra (k ∷ ks) s ((d, inl idle₀, z), tail) run typed calls =
+    (tt, gate_batch m a enabled replies extra ks z tail run.3 typed.1 calls.1)
+gate_batch m a enabled replies extra (k ∷ ks) s ((d, inr (u, out), z), tail) run typed calls =
+    let l = m.ligand k.0 in
+    let r = m.receptor k.1 in
+    let near = (T.strict_decision (R.prepare m k) d run.0 run.1).0 run.2.0 in
+    let ds = Bridge.displacement_contract l.x l.y l.z r.x r.y r.z d run.1 in
+    let rs = Bridge.surface_contract d.3 l.radius r.radius u run.2.2 in
+    let g = (G.geometry_outputs l.x l.y l.z r.x r.y r.z l.radius r.radius d u
+        run.0.0.0 run.0.1.0 run.0.2.0 run.0.3.0 run.0.4.0 run.0.5.0 near
+        run.2.1.0 run.2.1.1 (ds, rs)).1 in
+    let x = (a.ligand k.0).marks in
+    let y = (a.receptor k.1).marks in
+    let reply = replies k in
+    let eqv = dispatch enabled x y (m.flags k) u.0 u.1 (called reply) typed.0.0 g.4 g.5 calls.0.0 in
+    let choice = selection (Dispatch enabled x y u.0 u.1) reply (Passed m extra k) eqv calls.0.1 in
+    let same_hit = subst (Forwarded m extra k d u out) calls.0.1 (run.2.3.3, refl, refl) in
+    ((g.4, g.5, eqv, choice, same_hit),
+     gate_batch m a enabled replies extra ks z tail run.3 typed.1 calls.1)
+
+abbrev pub Calls : (c : B.Setup) → Bool → Replies → K.Extra → (ids : List ℕ) →
+    B.Journals c ids → Type 0
+Calls c enabled replies extra [] logs = Unit
+Calls c enabled replies extra (i ∷ ids) logs =
+    Receipts c.model enabled replies extra (D.row c i) logs.0.1 ×
+    Calls c enabled replies extra ids logs.1
+
+abbrev pub Checked : (c : B.Setup) → D.Atoms → Bool → Replies → K.Extra → (ids : List ℕ) →
+    B.Journals c ids → Type 0
+Checked c a enabled replies extra [] logs = Unit
+Checked c a enabled replies extra (i ∷ ids) logs =
+    Decisions c.model a enabled replies extra (D.row c i) logs.0.1 ×
+    Checked c a enabled replies extra ids logs.1
+
+-- This form consumes the first component of CartesianOuter.external.
+pub checked_rows : (c : B.Setup) (a : D.Atoms) (enabled : Bool) (replies : Replies)
+    (extra : K.Extra) (ids : List ℕ) (logs : B.Journals c ids) →
+    B.Runs c ids logs → D.Checked c a ids logs → Calls c enabled replies extra ids logs →
+    Checked c a enabled replies extra ids logs
+checked_rows c a enabled replies extra [] logs runs typed calls = tt
+checked_rows c a enabled replies extra (i ∷ ids) logs runs typed calls =
+    (gate_batch c.model a enabled replies extra (D.row c i) logs.0.0 logs.0.1 runs.0 typed.0 calls.0,
+     checked_rows c a enabled replies extra ids logs.1 runs.1 typed.1 calls.1)
+
+pub external_rows : (c : B.Setup) (a : D.Atoms) (enabled : Bool) (replies : Replies)
+    (extra : K.Extra) (ids : List ℕ) (logs : B.Journals c ids) →
+    B.Runs c ids logs → D.Calls c a ids logs → Calls c enabled replies extra ids logs →
+    D.Checked c a ids logs × Checked c a enabled replies extra ids logs ×
+    (D.observed (B.actual_frames c ids logs) ≡ D.expected a (B.entries (B.actual_frames c ids logs)))
+external_rows c a enabled replies extra ids logs runs marks calls =
+    let typed = D.external_rows c a ids logs runs marks in
+    (typed.0, checked_rows c a enabled replies extra ids logs runs typed.0 calls, typed.1)

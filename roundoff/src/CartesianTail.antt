@@ -1,0 +1,173 @@
+-- Ordered energy suffix of Search::cartesian, after the internal pairs.
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.StrainFields as S
+from Physics use accumulate, product, zero
+from RattleFloats.Ieee use Float, fin, ne, neg
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ℚ
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub data Mode : Type 0 where
+  off : Mode
+  gaussian_mode : Mode
+  align : Mode
+
+-- Every supplied anchor or ring is consumed when its loop runs, even
+-- when the local routine returned zero. No optional row flag is supplied.
+abbrev pub Rows : Type 1
+Rows = List (Float × Float × ℝ × ℝ)
+
+abbrev pub events : Rows → E.Events
+events [] = []
+events ((x, z, b, f) ∷ rs) = (true, x, z, b, f) ∷ events rs
+
+abbrev pub words : Rows → List Float
+words [] = []
+words ((x, z, b, f) ∷ rs) = x ∷ words rs
+
+pub order : (rs : Rows) → E.terms (events rs) ≡ words rs
+order [] = refl
+order ((x, z, b, f) ∷ rs) = ap (λ xs. x ∷ xs) (order rs)
+
+abbrev pub anchors : Mode → Rows → Rows
+anchors off xs = []
+anchors gaussian_mode xs = xs
+anchors align xs = xs
+
+abbrev pub rings : Mode → Rows → Rows
+rings off ys = []
+rings gaussian_mode ys = []
+rings align ys = ys
+
+-- z is the returned accumulator of the mandatory outer bias call.
+abbrev pub outer : E.Events → Float → Rows → E.Events
+outer es z ys = (true, E.final zero es, z, E.total 𝟘 es, E.uncertainty Q.𝟘 𝟘 es) ∷ events ys
+
+abbrev pub schedule : Mode → Rows → Rows → List Float
+schedule k xs ys = full zero (words (anchors k xs)) ∷ words (rings k ys)
+
+pub off_zero : (xs ys : Rows) → full (neg zero) (schedule off xs ys) ≡ zero
+off_zero xs ys = refl
+
+pub gaussian : (xs ys : Rows) →
+    schedule gaussian_mode xs ys ≡ (full zero (words xs) ∷ [])
+gaussian xs ys = refl
+
+pub alignment : (xs ys : Rows) →
+    schedule align xs ys ≡ (full zero (words xs) ∷ words ys)
+alignment xs ys = refl
+
+abbrev pub Sub : E.Events → Type 0
+Sub es = E.Calls zero es × E.Local es × E.Fits Q.𝟘 es
+
+-- An inner subtotal is a value returned by a second, distinct fold.
+pub nested : (xs ys : Rows) (z : Float) →
+    let es = events xs in
+    Sub es → E.Local (events ys) →
+    E.Local (outer es z ys) × (E.terms (outer es z ys) ≡ (full zero (words xs) ∷ words ys))
+nested xs ys z valid local =
+    let es = events xs in
+    let sum = E.from_zero es valid.0 valid.1 valid.2 in
+    let anchor = sum.0 ∙ ap (full zero) (order xs) in
+    (((sum.1.0.0, sum.1.1), local),
+     ap (λ v. v ∷ E.terms (events ys)) anchor ∙ ap (λ vs. full zero (words xs) ∷ vs) (order ys))
+
+-- Strain has no calls on the disabled branch. On the enabled branch
+-- only the local row estimates, input headroom and primitive receipts
+-- enter the precondition. The weighted word is rounded before adding.
+abbrev pub Finish : Bool → Float → ℚ → Float → F.Ref → E.Events → N.strain_finish_result → Type 0
+Finish false s m w p es r = Unit
+Finish true s m w p es r =
+    Sub es × F.Tracks w p × S.Room w (E.final zero es) × E.Room m r.0 ×
+    N.strain_finish s w (E.final zero es) r
+
+abbrev pub output : Bool → Float → N.strain_finish_result → Float
+output false s r = s
+output true s r = r.1
+
+abbrev pub replay : Bool → Float → Float → E.Events → Float
+replay false s w es = s
+replay true s w es = accumulate s (product w (full zero (E.terms es)))
+
+abbrev pub Bound : Bool → Float → ℚ → F.Ref → Float → F.Ref → E.Events → N.strain_finish_result → Type 0
+Bound false s m prior w p es r = E.State s m prior.0 prior.1
+Bound true s m prior w p es r =
+    let ref = S.target w (E.final zero es) p (S.subtotal es) in
+    (r.0 ≡ product w (full zero (E.terms es))) ×
+    E.State r.1 (E.advance m r.0) (prior.0 + ref.0) (prior.1 + ref.1 + rat (E.loss m r.0))
+
+pub disabled : (s : Float) (r : N.strain_finish_result) →
+    output (ne (neg zero) zero) s r ≡ s
+disabled s r = refl
+
+pub enabled : (s : Float) (m : ℚ) (prior : F.Ref)
+    (w : Float) (p : F.Ref) (es : E.Events) (r : N.strain_finish_result) →
+    E.State s m prior.0 prior.1 → Finish true s m w p es r →
+    (r.1 ≡ accumulate s (product w (full zero (E.terms es)))) × Bound true s m prior w p es r
+enabled s m prior w p es r state h =
+    let sum = E.from_zero es h.0.0 h.0.1 h.0.2 in
+    let step = S.finish es w s r p prior m h.0.0 h.0.1 h.0.2 h.1 state h.2 h.3 h.4 in
+    let weight = step.0 ∙ ap (product w) sum.0 in
+    (step.1.0 ∙ ap (accumulate s) weight, (weight, step.1.1))
+
+pub close : (active : Bool) (s : Float) (m : ℚ) (prior : F.Ref)
+    (w : Float) (p : F.Ref) (es : E.Events) (r : N.strain_finish_result) →
+    E.State s m prior.0 prior.1 → Finish active s m w p es r →
+    (output active s r ≡ replay active s w es) × Bound active s m prior w p es r
+close false s m prior w p es r state h = (refl, state)
+close true s m prior w p es r state h = enabled s m prior w p es r state h
+
+-- The incoming State has exactly the shape produced by CentroidContacts.with_inner.
+-- Neither the prefix word nor its physical target needs to be reset to zero.
+pub tail : (s : Float) (m : ℚ) (a e : ℝ) (k : Mode) (xs ys : Rows) (z : Float)
+    (w : Float) (p : F.Ref) (es : E.Events) (r : N.strain_finish_result) →
+    let inner = events (anchors k xs) in let rs = rings k ys in
+    let rows = outer inner z rs in let old = E.final s rows in
+    let cap = E.magnitude m rows in let active = ne w zero in
+    let prior : F.Ref = (E.total a rows, E.uncertainty m e rows) in
+    E.State s m a e → Sub inner → E.Local (events rs) →
+    E.Calls s rows → E.Fits m rows → Finish active old cap w p es r →
+    (output active old r ≡ replay active (full s (schedule k xs ys)) w es) ×
+    Bound active old cap prior w p es r
+tail s m a e k xs ys z w p es r initial receipts local calls fits finish =
+    let inner = events (anchors k xs) in let rs = rings k ys in
+    let rows = outer inner z rs in let old = E.final s rows in
+    let cap = E.magnitude m rows in let active = ne w zero in
+    let prior : F.Ref = (E.total a rows, E.uncertainty m e rows) in
+    let bias = nested (anchors k xs) rs z receipts local in
+    let start = E.sweep s m a e rows initial calls bias.0 fits in
+    let exact = start.0 ∙ ap (full s) bias.1 in
+    let result = close active old cap prior w p es r start.1 finish in
+    (result.0 ∙ ap (λ t. replay active t w es) exact, result.1)
+
+-- Nonempty local ledger. A unit anchor, a negative unit ring and a
+-- unit penalty with weight two exercise all three branches from +0.
+pub live :
+    let u = fin false 1 (pos 0) in let w = fin false 1 (pos 1) in
+    let xs : Rows = [(u, u, rat (val u), 𝟘)] in
+    let ys : Rows = [(neg u, zero, rat (val (neg u)), 𝟘)] in
+    let rows = outer (events xs) u ys in
+    let prior : F.Ref = (E.total 𝟘 rows, E.uncertainty Q.𝟘 𝟘 rows) in
+    (w ≡ replay true (full zero (schedule align xs ys)) w (events xs)) ×
+    Bound true zero (E.magnitude Q.𝟘 rows) prior w (rat (val w), 𝟘) (events xs) (w, w)
+unfolding tests val computes
+live =
+    let u = fin false 1 (pos 0) in let w = fin false 1 (pos 1) in
+    let xs : Rows = [(u, u, rat (val u), 𝟘)] in
+    let ys : Rows = [(neg u, zero, rat (val (neg u)), 𝟘)] in
+    let unit : Sub (events xs) = ((refl, tt), (((tt, tt), E.lift u (val u) Q.𝟘 tt), tt), (tt, tt)) in
+    tail zero Q.𝟘 𝟘 𝟘 align xs ys u w (rat (val w), 𝟘) (events xs) (w, w) E.start unit
+        (((tt, tt), E.lift (neg u) (val (neg u)) Q.𝟘 tt), tt)
+        (refl, (refl, tt)) (tt, (tt, tt))
+        (unit, ((tt, tt), E.lift w (val w) Q.𝟘 tt), tt, tt, (refl, refl))

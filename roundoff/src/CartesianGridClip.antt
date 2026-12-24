@@ -1,0 +1,55 @@
+-- One axis of the clipped build loop in physics/src/grid.rs. The origin,
+-- ticks and shape refer to the same grid throughout a successful lookup.
+from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Contact as C
+from DockRoundoff.CartesianGridRows use window
+from std.Bool use true
+from std.Path use ap, ◌≡◌
+
+abbrev pub lo : ℕ → ℕ
+lo x = C.fine x - 4
+
+abbrev pub hi : ℕ → ℕ
+hi x = C.fine x + 4
+
+abbrev pub cell : ℕ → ℕ
+cell x = hi x - 4
+
+abbrev pub count : ℕ → ℕ → ℕ
+count x n = min (hi x + 1) n - lo x
+
+-- The lattice is u32. The high endpoint is inclusive and fits in u32.
+pub word_width : (x : ℕ) → x < 4294967296
+    → (cell x ≡ C.fine x) × (cell x + 1 ≤ 2148) × (hi x < 4294967296)
+word_width x fits = (omega, omega, omega)
+
+-- The build guard checks the receptor cell before forming count.
+pub clip_span : (x n : ℕ) → cell x < n
+    → (lo x < n) × (0 < count x n) × (count x n ≤ 9)
+clip_span x n inside = (omega, omega, omega)
+
+pub offset_valid : (x n k : ℕ) → k < count x n
+    → (k < 9) × (lo x + k < n) × (lo x + k ≤ hi x)
+offset_valid x n k inloop = (omega, omega, omega)
+
+abbrev pub offset : ℕ → ℕ → ℕ
+offset x y = cell y - lo x
+
+-- A query inside the shape and the inclusive window has a concrete
+-- loop index. The recorded lower bound is the one used by cell_bound.
+pub offset_complete : (x y n : ℕ) → cell y < n → window x y ≡ true
+    → (offset x y < count x n) × (lo x + offset x y ≡ cell y)
+      × (C.separation x (lo x + offset x y) ≡ C.separation x (C.fine y))
+offset_complete x y n inside on =
+    let left : lo x ≤ C.fine y = grind_qf only (on) in
+    let right : C.fine y ≤ hi x = grind_qf only (on) in
+    let hit : lo x + offset x y ≡ C.fine y = omega in
+    (omega, omega, ap (C.separation x) hit)
+
+-- Conversely every visit to the query cell is the same offset.
+pub offset_sound : (x y n k : ℕ) → k < count x n → lo x + k ≡ cell y
+    → (window x y ≡ true) × (k ≡ offset x y)
+offset_sound x y n k inloop eq =
+    let left : lo x ≤ C.fine y = omega in
+    let right : C.fine y ≤ hi x = omega in
+    (grind_qf only (left, right), omega)

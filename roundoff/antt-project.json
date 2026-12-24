@@ -1,0 +1,18 @@
+{
+  "name": "DockRoundoff",
+  "src": "src",
+  "mounts": {
+    "std": "../../toolchain/antt/lib",
+    "native": "../../toolchain/antt/lib/native",
+    "reals": "../../toolchain/antt/lib/reals",
+    "Contact": "../kernel",
+    "Physics": "../physics",
+    "PairGaussian": "../gaussian",
+    "Rattle.core.specs": "../roundoff/core-spec",
+    "DockAnalysis": "../analysis",
+    "RattleIntegers": "../../toolchain/rattle/logic/semantics/integers",
+    "RattleSep": "../../toolchain/rattle/logic/sep",
+    "RattleFloats": "../../toolchain/rattle/logic/floats"
+  },
+  "native-extensions": ["nat"]
+}

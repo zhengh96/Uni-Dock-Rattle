@@ -1,0 +1,62 @@
+-- The Search penalty is ten times the distance to a closed interval.
+-- Use a supporting affine function at every point, including the kinks.
+from RattleFloats.Proofs.Real use ℝ_algebra
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use max, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use max-eq_left, max-eq_right
+from reals.Rational.Rat use neg, ◌//◌
+from reals.Solver.Order use max-≤, ≤-max_left, ≤-max_right
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub ten : ℝ
+ten = rat (10 // 1)
+
+abbrev pub minus_ten : ℝ
+minus_ten = rat (neg (10 // 1))
+
+abbrev pub distance : ℝ → ℝ → ℝ → ℝ
+distance x lo hi = max (max (lo - x) (x - hi)) 𝟘
+
+abbrev pub energy : ℝ → ℝ → ℝ → ℝ
+energy x lo hi = ten * distance x lo hi
+
+abbrev pub Supports : ℝ → ℝ → ℝ → ℝ → Type 1
+Supports x lo hi g = (y : ℝ) → energy x lo hi + g * (y - x) ≤ energy y lo hi
+
+pub below : (x lo hi : ℝ) → lo ≤ hi → x ≤ lo
+    → (distance x lo hi ≡ lo - x) × Supports x lo hi minus_ten
+below x lo hi valid left =
+    let bound = valid & left in
+    let gap = max-eq_left ℝ (lo - x) (x - hi) (lin bound (reify atom) unfold follows in tt) in
+    let selected = ap (λ u. max u 𝟘) gap ∙
+        max-eq_left ℝ (lo - x) 𝟘 (lin left (reify atom) unfold follows in tt) in
+    (selected, λ y.
+        let facts = of_≡ selected & ≤-max_left ℝ_algebra (lo - y) (y - hi)
+                  & ≤-max_left ℝ_algebra (max (lo - y) (y - hi)) 𝟘 in
+        lin facts (reify atom) unfold follows in tt)
+
+pub above : (x lo hi : ℝ) → lo ≤ hi → hi ≤ x
+    → (distance x lo hi ≡ x - hi) × Supports x lo hi ten
+above x lo hi valid right =
+    let bound = valid & right in
+    let gap = max-eq_right ℝ (lo - x) (x - hi) (lin bound (reify atom) unfold follows in tt) in
+    let selected = ap (λ u. max u 𝟘) gap ∙
+        max-eq_left ℝ (x - hi) 𝟘 (lin right (reify atom) unfold follows in tt) in
+    (selected, λ y.
+        let facts = of_≡ selected & ≤-max_right ℝ_algebra (lo - y) (y - hi)
+                  & ≤-max_left ℝ_algebra (max (lo - y) (y - hi)) 𝟘 in
+        lin facts (reify atom) unfold follows in tt)
+
+-- At either endpoint, including lo = hi, the implementation selects zero.
+pub inside : (x lo hi : ℝ) → lo ≤ x → x ≤ hi
+    → (distance x lo hi ≡ 𝟘) × Supports x lo hi 𝟘
+inside x lo hi left right =
+    let flat = max-≤ ℝ_algebra (lo - x) (x - hi) 𝟘
+        (lin left (reify atom) unfold follows in tt)
+        (lin right (reify atom) unfold follows in tt) in
+    let selected = max-eq_right ℝ (max (lo - x) (x - hi)) 𝟘 flat in
+    (selected, λ y.
+        let facts = of_≡ selected & ≤-max_right ℝ_algebra (max (lo - y) (y - hi)) 𝟘 in
+        lin facts (reify atom) unfold follows in tt)

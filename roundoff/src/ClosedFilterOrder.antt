@@ -1,0 +1,264 @@
+-- Stable contact keys for one external query, including repeated receptor indices.
+from Prim.Native.Nat use ℕ, suc, zero as z
+use DockRoundoff.Band as B
+use DockRoundoff.Buffer as Buffer
+use DockRoundoff.Carry as C
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.GradientNative as N
+use DockRoundoff.RowReuse as G
+use DockRoundoff.Words as W
+from Physics use definite, diff, distance2, excluded, zero
+from RattleFloats.Ieee use Float, canonicalize, fin, finite, inf, nan
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Tracking use tests
+from RattleIntegers.Integer use negative_part, negsuc, pos, positive_part, ℤ
+from native.Bool use ltb, ltb-eq-true_iff
+from std.Bool use Bool, false, false≢true, true, true≢false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Point : Type 0
+Point = Float × Float × Float
+
+abbrev pub Sites : Type 0
+Sites = ℕ → Point
+
+abbrev pub Ready : Point → Type 0
+Ready p = Good p.0 × Good p.1 × Good p.2
+
+abbrev pub Valid : Sites → List ℕ → Type 0
+Valid q [] = Unit
+Valid q (j ∷ js) = Ready (q j) × Valid q js
+
+abbrev pub discard : Point → Point → Bool
+discard p r = G.rejected p.0 p.1 p.2 r.0 r.1 r.2
+
+abbrev store : Bool → ℕ → List ℕ → List ℕ
+store true j js = js
+store false j js = j ∷ js
+
+abbrev pub closed : Point → Sites → List ℕ → List ℕ
+closed p q [] = []
+closed p q (j ∷ js) = store (discard p (q j)) j (closed p q js)
+
+abbrev carry : Point → Point → ℤ
+carry p r = C.pass (pos 0) (Buffer.fixed (W.pair p.0 r.0) (W.pair p.1 r.1) (W.pair p.2 r.2))
+
+abbrev sign : ℤ → Bool
+sign x = ltb (positive_part x) (negative_part x)
+
+-- The original inside test retains the finite check on the slow branch.
+abbrev edge : Bool → Bool → Bool → Bool → Bool
+edge true _ _ _ = true
+edge false true _ _ = false
+edge false false ok slow = ok && slow
+
+abbrev pub inside : Point → Point → Float → Bool
+inside p r s = edge (definite s) (excluded s) (finite s) (sign (carry p r))
+
+hit : (a b ok : Bool) (x : ℤ) → edge a b ok (sign x) ≡ true → B.choose a b (C.Neg x)
+hit true _ _ _ h = tt
+hit false true _ _ h = absurd (false≢true h)
+hit false false false _ h = absurd (false≢true h)
+hit false false true x h = (ltb-eq-true_iff (positive_part x) (negative_part x)).0 h
+
+abbrev square : Point → Point → Float
+square p r = distance2 p.0 p.1 p.2 r.0 r.1 r.2
+
+abbrev sample : Point → Point → N.displacement2_result
+sample p r = (diff p.0 r.0, diff p.1 r.1, diff p.2 r.2, square p r)
+
+admitted : (p r : Point) → Ready p → Ready r →
+    inside p r (square p r) ≡ true → discard p r ≡ false
+admitted p r P Q chosen =
+    let s = square p r in
+    G.guard p.0 p.1 p.2 r.0 r.1 r.2 (sample p r) P.0 P.1 P.2 Q.0 Q.1 Q.2
+        (refl, refl, refl, refl) (hit (definite s) (excluded s) (finite s) (carry p r) chosen)
+
+abbrev pub calls : Point → Sites → ℕ → List ℕ → List I.Key
+calls p q i js = I.selected (λ k. inside p (q k.1) (square p (q k.1))) (I.row i js)
+
+step : (p : Point) (q : Sites) (i j : ℕ) (js ks : List ℕ) (skip : Bool)
+    → (inside p (q j) (square p (q j)) ≡ true → skip ≡ false)
+    → calls p q i ks ≡ calls p q i js
+    → calls p q i (store skip j ks) ≡ calls p q i (j ∷ js)
+step p q i j js ks false law rest =
+    ap (I.put (inside p (q j) (square p (q j))) (i, j)) rest
+step p q i j js ks true law rest = omit (inside p (q j) (square p (q j))) law
+  where
+    omit : (b : Bool) → (b ≡ true → true ≡ false) →
+        calls p q i ks ≡ I.put b (i, j) (calls p q i js)
+    omit false _ = rest
+    omit true impossible = absurd (true≢false (impossible refl))
+
+pub ordered : (p : Point) (q : Sites) (i : ℕ) (js : List ℕ) → Ready p → Valid q js →
+    calls p q i (closed p q js) ≡ calls p q i js
+ordered p q i [] P Q = refl
+ordered p q i (j ∷ js) P Q =
+    step p q i j js (closed p q js) (discard p (q j))
+        (admitted p (q j) P Q.0) (ordered p q i js P Q.1)
+
+-- room counts successful pushes available before the first failed reserve.
+-- On failure the scratch list contains only the already written prefix.
+abbrev Trial : Type 0
+Trial = Bool × List ℕ
+
+abbrev extend : Bool → ℕ → ℕ → (ℕ → Trial) → Trial
+extend true j n next = next n
+extend false j z next = (true, [])
+extend false j (suc n) next = ((next n).0, j ∷ (next n).1)
+
+abbrev pub attempt : Point → Sites → List ℕ → ℕ → Trial
+attempt p q [] n = (false, [])
+attempt p q (j ∷ js) n = extend (discard p (q j)) j n (attempt p q js)
+
+complete : (p : Point) (q : Sites) (js : List ℕ) (n : ℕ)
+    → (attempt p q js n).0 ≡ false → (attempt p q js n).1 ≡ closed p q js
+complete p q [] n ok = refl
+complete p q (j ∷ js) n ok = push (discard p (q j)) n (complete p q js) ok
+  where
+    push : (b : Bool) (room : ℕ) →
+        ((k : ℕ) → (attempt p q js k).0 ≡ false → (attempt p q js k).1 ≡ closed p q js) →
+        (extend b j room (attempt p q js)).0 ≡ false →
+        (extend b j room (attempt p q js)).1 ≡ store b j (closed p q js)
+    push true room rest clean = rest room clean
+    push false z rest clean = absurd (true≢false clean)
+    push false (suc room) rest clean = ap (λ xs. j ∷ xs) (rest room clean)
+
+abbrev finish : Bool → List ℕ → List ℕ → List ℕ
+finish true original prefix = original
+finish false original prefix = prefix
+
+abbrev pub route : Point → Sites → Bool → ℕ → List ℕ → List ℕ
+route p q true n js = js
+route p q false n js = let a = attempt p q js n in finish a.0 js a.1
+
+pub routed : (p : Point) (q : Sites) (i : ℕ) (js : List ℕ) (indexed : Bool) (n : ℕ)
+    → Ready p → Valid q js → calls p q i (route p q indexed n js) ≡ calls p q i js
+routed p q i js true n P Q = refl
+routed p q i js false n P Q = choose (attempt p q js n).0 refl
+  where
+    choose : (b : Bool) → (attempt p q js n).0 ≡ b →
+        calls p q i (finish b js (attempt p q js n).1) ≡ calls p q i js
+    choose true eq = refl
+    choose false eq = ap (calls p q i) (complete p q js n eq) ∙ ordered p q i js P Q
+
+-- The two journals have different lengths. Every visited position, including
+-- a repeated index, has its own measured displacement and squared word.
+abbrev pub Log : List ℕ → Type 0
+Log [] = Unit
+Log (j ∷ js) = N.displacement2_result × Log js
+
+abbrev pub Receipts : Point → Sites → (js : List ℕ) → Log js → Type 0
+Receipts p q [] ds = Unit
+Receipts p q (j ∷ js) ds =
+    let r = q j in
+    N.displacement2 p.0 p.1 p.2 r.0 r.1 r.2 ds.0 × Receipts p q js ds.1
+
+abbrev pub observed : Point → Sites → ℕ → (js : List ℕ) → Log js → List I.Key
+observed p q i [] ds = []
+observed p q i (j ∷ js) ds =
+    I.put (inside p (q j) ds.0.3) (i, j) (observed p q i js ds.1)
+
+payload : (p r : Point) (s : Float) → inside p r (canonicalize s) ≡ inside p r s
+payload p r (fin _ _ _) = refl
+payload p r (inf _) = refl
+payload p r (nan _ _ _) = refl
+
+pub normalize : (p : Point) (q : Sites) (i : ℕ) (js : List ℕ) (ds : Log js)
+    → Receipts p q js ds → observed p q i js ds ≡ calls p q i js
+normalize p q i [] ds receipt = refl
+normalize p q i (j ∷ js) ds receipt =
+    let r = q j in
+    let eq = sym (payload p r ds.0.3) ∙ ap (inside p r) receipt.0.3 ∙ payload p r (square p r) in
+    ap (λ b. I.put b (i, j) (observed p q i js ds.1)) eq ∙
+    ap (I.put (inside p r (square p r)) (i, j)) (normalize p q i js ds.1 receipt.1)
+
+pub replayed : (p : Point) (q : Sites) (i : ℕ) (js : List ℕ) (indexed : Bool) (n : ℕ)
+    (before : Log js) (after : Log (route p q indexed n js))
+    → Ready p → Valid q js → Receipts p q js before → Receipts p q (route p q indexed n js) after
+    → observed p q i (route p q indexed n js) after ≡ observed p q i js before
+replayed p q i js indexed n before after P Q left right =
+    normalize p q i (route p q indexed n js) after right ∙
+    routed p q i js indexed n P Q ∙ sym (normalize p q i js before left)
+
+-- Distinct identifiers 2 and 0 coincide with the query. Index 3 falls
+-- outside the box and index 1 lies in the box but outside the sphere.
+abbrev origin : Point
+origin = (zero, zero, zero)
+
+abbrev sites : Sites
+sites z = origin
+sites (suc z) = (fin false 7 (pos 0), fin false 7 (pos 0), zero)
+sites (suc (suc z)) = origin
+sites (suc (suc (suc _))) = (fin false 9 (pos 0), zero, zero)
+
+abbrev source : List ℕ
+source = [ 2, 3, 0, 1, 0 ]
+
+abbrev kept : List ℕ
+kept = [ 2, 0, 1, 0 ]
+
+abbrev hits : List I.Key
+hits = [ (4, 2), (4, 0), (4, 0) ]
+
+pub mixed :
+    (closed origin sites source ≡ kept) × (route origin sites false 4 source ≡ kept) ×
+    (calls origin sites 4 kept ≡ hits) × (calls origin sites 4 source ≡ hits)
+mixed = (refl, refl, refl, refl)
+
+pub fallback :
+    (attempt origin sites source 3 ≡ (true, [ 2, 0, 1 ])) ×
+    ((attempt origin sites source 3).1 ++ [ 0 ] ≡ kept) ×
+    (route origin sites false 3 source ≡ source) × (route origin sites true 4 source ≡ source)
+fallback = (refl, refl, refl, refl)
+
+-- Both squared results round to 64. The slow sign distinguishes the
+-- truly closer point from exact equality on the same rounded plane.
+abbrev shifted : Point
+shifted = (fin false 1 (negsuc 1073), zero, zero)
+
+abbrev plane : Point
+plane = (fin false 1 (pos 3), zero, zero)
+
+abbrev tie : Float
+tie = fin false 1 (pos 6)
+
+pub tied :
+    (square shifted plane ≡ tie) × (square origin plane ≡ tie) ×
+    (inside shifted plane tie ≡ true) × ¬ (inside origin plane tie ≡ true)
+tied =
+    let x = carry shifted plane in
+    (refl, refl, (ltb-eq-true_iff (positive_part x) (negative_part x)).1 G.strict_witness.4,
+     λ on. G.strict_boundary.0 (hit (definite tie) (excluded tie) (finite tie) (carry origin plane) on))
+
+abbrev exact_zero : N.displacement2_result
+exact_zero = (zero, zero, zero, zero)
+
+abbrev corner : N.displacement2_result
+corner = (fin true 7 (pos 0), fin true 7 (pos 0), zero, fin false 49 (pos 1))
+
+abbrev far : N.displacement2_result
+far = (fin true 9 (pos 0), zero, zero, fin false 81 (pos 0))
+
+abbrev first : Log source
+first = (exact_zero, (far, (exact_zero, (corner, (exact_zero, tt)))))
+
+abbrev second : Log kept
+second = (exact_zero, (exact_zero, (corner, (exact_zero, tt))))
+
+pub recorded :
+    Ready origin × Valid sites source × Receipts origin sites source first ×
+    Receipts origin sites kept second × (observed origin sites 4 kept second ≡ hits) ×
+    (observed origin sites 4 source first ≡ hits)
+unfolding tests
+recorded =
+    let center : Ready origin = ((tt, tt), (tt, tt), (tt, tt)) in
+    let off : Ready (sites 3) = ((tt, tt), (tt, tt), (tt, tt)) in
+    let side : Ready (sites 1) = ((tt, tt), (tt, tt), (tt, tt)) in
+    (center, (center, (off, (center, (side, (center, tt))))),
+     ((refl, refl, refl, refl), ((refl, refl, refl, refl), ((refl, refl, refl, refl),
+      ((refl, refl, refl, refl), ((refl, refl, refl, refl), tt))))),
+     ((refl, refl, refl, refl), ((refl, refl, refl, refl),
+      ((refl, refl, refl, refl), ((refl, refl, refl, refl), tt)))),
+     refl, refl)

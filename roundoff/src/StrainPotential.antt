@@ -1,0 +1,307 @@
+-- Real strain potentials on one common interval of atom paths.
+from Prim.Native.Nat use ℕ, suc
+from DockAnalysis.Geometry use ScalarPath
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.DihedralDifferentialInterval as I
+use DockRoundoff.DihedralDifferentialNative as M
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSequence as L
+use DockRoundoff.StrainSum as B
+use DockRoundoff.StrainSweep as X
+from Physics use product, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, ≤_refl
+from RattleFloats.Rounds use real
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, ℝ_algebra, ◌&◌
+from RattleFloats.Tracked use Good
+from reals.Analysis.Deriv use constant
+from reals.Analysis.DerivUnique use DerivAt-unique
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Analysis.Pi use π/2
+from reals.Analysis.Trig use cos, cos_deriv, sin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, inv, max, neg, rat, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use max-eq_left, max-eq_right, mul_nonneg, ≤_of_<
+from reals.Field.Size use whole-suc, whole_nonneg
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌//◌
+from reals.Solver.Order use abs_nonneg, abs_of_nonneg, abs_of_nonpos, neg-≤-abs, ≤-abs
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Kind : Type 0 where
+  planar threefold : Kind
+
+abbrev pub half : Kind → ℝ
+half planar = π/2
+half threefold = rat (2 // 3) * π/2
+
+abbrev sense : Kind → ℝ
+sense planar = 𝟙
+sense threefold = neg 𝟙
+
+pub record Ramp : Type 1 where
+  pub kind : Kind
+  pub tolerance : ℝ
+  pub share : ℝ
+  pub multiple : ℕ
+  pub negative : Bool
+  pub valid : 𝟘 ≤ tolerance
+  pub nonnegative : 𝟘 ≤ share
+  pub positive : 𝟘 < half kind - tolerance
+
+abbrev pub center : Ramp → ℝ
+center r =
+    let u = whole r.multiple * (half r.kind + half r.kind) in
+    cond r.negative (neg u) u
+
+abbrev edge : Kind → ℝ → ℝ
+edge planar a = a
+edge threefold a = half threefold - a
+
+abbrev scale : Ramp → ℝ
+scale r = r.share * inv (half r.kind - r.tolerance) (inr r.positive)
+
+-- On the selected interval the distance to the chosen multiple is
+-- minimal against every nonzero integral shift in either direction.
+pub nearest : (x h : ℝ) (n : ℕ) → abs x < h →
+    let shift = whole (suc n) * (h + h) in
+    (abs x ≤ abs (x - shift)) × (abs x ≤ abs (x + shift))
+nearest x h n inside =
+    let bound = ≤_of_< _ _ inside in
+    let pos : 𝟘 ≤ h + h = lin (bound & abs_nonneg ℝ_algebra x) (reify atom) unfold follows in tt in
+    let more = mul_nonneg _ _ (whole_nonneg ℝ n) pos in
+    let facts = bound & more & ≤-abs ℝ_algebra x & neg-≤-abs ℝ_algebra x in
+    let step = (whole n + 𝟙) * (h + h) in
+    rw (whole-suc {R = ℝ} n)
+        (lin (facts & neg-≤-abs ℝ_algebra (x - step)) (reify atom) unfold follows in tt,
+         lin (facts & ≤-abs ℝ_algebra (x + step)) (reify atom) unfold follows in tt)
+
+pub data Side : Type 0 where
+  flat right left : Side
+
+abbrev pub height : ℝ → ℝ → ℝ → ℝ → ℝ
+height c e k x = k * (abs (x - c) - e)
+
+abbrev pub Branch : Side → ℝ → ℝ → ℝ → ℝ → Type 0
+Branch flat c e k x = height c e k x < 𝟘
+Branch right c e k x = (𝟘 < x - c) × (𝟘 < height c e k x)
+Branch left c e k x = (x - c < 𝟘) × (𝟘 < height c e k x)
+
+abbrev offset : Side → ℝ → ℝ → ℝ → ℝ → ℝ
+offset flat c e k a = 𝟘
+offset right c e k a = a * k * (neg c - e)
+offset left c e k a = a * k * (c - e)
+
+abbrev factor : Side → ℝ → ℝ → ℝ
+factor flat k a = 𝟘
+factor right k a = a * k
+factor left k a = neg (a * k)
+
+pub affine : (s : Side) (c e k a x : ℝ) → Branch s c e k x →
+    a * max 𝟘 (height c e k x) ≡ offset s c e k a + factor s k a * x
+affine flat c e k a x below =
+    ap (λ h. a * h) (max-eq_left ℝ 𝟘 _ (≤_of_< _ _ below)) ∙
+    (ring (reify atom) unfold alike in tt)
+affine right c e k a x above =
+    ap (λ h. a * h) (max-eq_right ℝ 𝟘 _ (≤_of_< _ _ above.1)) ∙
+    ap (λ u. a * (k * (u - e))) (abs_of_nonneg ℝ_algebra (x - c) (≤_of_< _ _ above.0)) ∙
+    (ring (reify atom) unfold alike in tt)
+affine left c e k a x above =
+    ap (λ h. a * h) (max-eq_right ℝ 𝟘 _ (≤_of_< _ _ above.1)) ∙
+    ap (λ u. a * (k * (u - e))) (abs_of_nonpos ℝ_algebra (x - c) (≤_of_< _ _ above.0)) ∙
+    (ring (reify atom) unfold alike in tt)
+
+pub data Law : Type 1 where
+  wave : ℝ → Law
+  ramp : Ramp → Side → Law
+
+abbrev pub value : Law → ℝ → ℝ
+value (wave a) x = a * ½ * (𝟙 - cos x)
+value (ramp r s) x =
+    scale r * max 𝟘 (height (center r) (edge r.kind r.tolerance) (sense r.kind) x)
+
+abbrev pub rate : Law → ℝ → ℝ
+rate (wave a) x = a * ½ * sin x
+rate (ramp r s) x = factor s (sense r.kind) (scale r)
+
+abbrev pub Stable : Law → ℝ → Type 0
+Stable (wave a) x = 𝟘 ≤ a
+Stable (ramp r s) x = (abs (x - center r) < half r.kind) ×
+    Branch s (center r) (edge r.kind r.tolerance) (sense r.kind) x
+
+pub closest : (r : Ramp) (s : Side) (x : ℝ) (n : ℕ) → Stable (ramp r s) x →
+    let u = x - center r in let step = whole (suc n) * (half r.kind + half r.kind) in
+    (abs u ≤ abs (u - step)) × (abs u ≤ abs (u + step))
+closest r s x n valid = nearest (x - center r) (half r.kind) n valid.0
+
+abbrev Path : B.Motion → Type 1
+Path p = ScalarPath {D = I.Window p.time p.radius}
+
+abbrev at : (p : B.Motion) → I.Window p.time p.radius p.time
+at p = I.center p.time p.radius p.positive
+
+abbrev Diff : (p : B.Motion) → Path p → ℝ → Type 1
+Diff p u d = DerivAt u p.time (at p) d
+
+fixed : (p : B.Motion) (a : ℝ) → Diff p (λ y z. a) 𝟘
+fixed p a = DerivAt-of_DerivEverywhere (λ _. a) (λ _. 𝟘) (λ x h. constant a) p.time (at p)
+
+linear : (p : B.Motion) (u : Path p) (b m d : ℝ) →
+    Diff p u d → Diff p (λ y z. b + m * u y z) (m * d)
+linear p u b m d h =
+    let times = DerivAt-mul (λ y z. m) u p.time (at p) 𝟘 d (fixed p m) h in
+    let plus = DerivAt-add (λ y z. b) (λ y z. m * u y z) p.time (at p) _ _ (fixed p b) times in
+    DerivAt-same _ p.time (at p) (𝟘 + (𝟘 * u p.time (at p) + m * d)) (m * d)
+        (ring (reify atom) unfold alike in tt) plus
+
+pub cosine_slope : (p : B.Motion) (u : Path p) (a d : ℝ) → Diff p u d →
+    Diff p (λ y z. value (wave a) (u y z)) (a * ½ * sin (u p.time (at p)) * d)
+cosine_slope p u a d h =
+    let x = u p.time (at p) in
+    let cosine = DerivAt-after (λ y (k : y ≡ y). cos y) u (λ y z. refl) p.time (at p) d _
+        (DerivAt-of_DerivEverywhere cos (λ y. neg (sin y)) cos_deriv x refl) h in
+    let line = linear p (λ y z. cos (u y z)) (a * ½) (neg (a * ½)) (neg (sin x) * d) cosine in
+    let form : (b y : ℝ) → b + neg b * cos y ≡ b * (𝟙 - cos y) =
+        λ b y. ring (reify atom) unfold alike in tt in
+    let shape = subst (λ v. Diff p v (neg (a * ½) * (neg (sin x) * d)))
+        (λ i y z. form (a * ½) (u y z) i) line in
+    DerivAt-same _ p.time (at p) (neg (a * ½) * (neg (sin x) * d)) (a * ½ * sin x * d)
+        (ring (reify atom) unfold alike in tt) shape
+
+pub local : (p : B.Motion) (u : Path p) (l : Law) (d : ℝ) →
+    ((y : ℝ) (z : I.Window p.time p.radius y) → Stable l (u y z)) →
+    Diff p u d → Diff p (λ y z. value l (u y z)) (rate l (u p.time (at p)) * d)
+local p u (wave a) d valid h = cosine_slope p u a d h
+local p u (ramp r s) d valid h =
+    let c = center r in let e = edge r.kind r.tolerance in
+    let k = sense r.kind in let a = scale r in
+    let differential = linear p u (offset s c e k a) (factor s k a) d h in
+    subst (λ v. Diff p v (factor s k a * d))
+        (λ i y z. sym (affine s c e k a (u y z) (valid y z).1) i) differential
+
+-- Each active occurrence has its own physical law. A drop consumes no
+-- energy, slope or geometry certificate for the real-angle calculation.
+abbrev pub Models : List D.Decision → Type 1
+Models [] = Unit
+Models (D.drop f ∷ ds) = Models ds
+Models (D.take f t ∷ ds) = Law × Models ds
+
+abbrev pub Potential : (p : B.Motion) → Float → (ds : List D.Decision) →
+    B.Inputs p ds → Models ds → Path p
+Potential p w [] inputs laws y k = 𝟘
+Potential p w (D.drop f ∷ ds) inputs laws y k = Potential p w ds inputs laws y k
+Potential p w (D.take f t ∷ ds) inputs laws y k =
+    real w * value laws.0 (B.angle_at p f t inputs.0 y k) + Potential p w ds inputs.1 laws.1 y k
+
+-- Only the real centers of the two reference intervals are specified.
+-- The receipts bound the actual stored energy and rate against them.
+abbrev pub Aligned : (p : B.Motion) (ds : List D.Decision) →
+    B.Inputs p ds → Models ds → Type 1
+Aligned p [] inputs laws = Unit
+Aligned p (D.drop f ∷ ds) inputs laws = Aligned p ds inputs laws
+Aligned p (D.take f t ∷ ds) inputs laws =
+    let u = B.angle_at p f t inputs.0 in let x = u p.time (at p) in
+    ((y : ℝ) (z : I.Window p.time p.radius y) → Stable laws.0 (u y z)) ×
+    (t.value.0 ≡ value laws.0 x) × (t.derivative.0 ≡ rate laws.0 x) ×
+    Aligned p ds inputs.1 laws.1
+
+abbrev speed : B.Motion → D.Frame → ℝ
+speed p f = M.ideal p.x f (p.v f.ids.0) (p.v f.ids.1) (p.v f.ids.2) (p.v f.ids.3)
+
+row : (p : B.Motion) (w : Float) (f : D.Frame) (t : R.Term) (l : B.Live p f t) (law : Law) →
+    let u = B.angle_at p f t l in
+    D.Native p.x f → ((y : ℝ) (z : I.Window p.time p.radius y) → Stable law (u y z)) →
+    t.derivative.0 ≡ rate law (u p.time (at p)) →
+    Diff p (λ y z. real w * value law (u y z)) (real w * t.derivative.0 * speed p f)
+row p w f t l law frame stable link =
+    let u = B.angle_at p f t l in
+    let angle = I.ordinary p.time p.radius p.positive
+        (p.path f.ids.0) (p.path f.ids.1) (p.path f.ids.2) (p.path f.ids.3)
+        l.regular l.cut p.x f l.first l.last l.J
+        (p.v f.ids.0) (p.v f.ids.1) (p.v f.ids.2) (p.v f.ids.3)
+        l.a.0 l.b.0 l.c.0 l.d.0 l.a.1 l.b.1 l.c.1 l.d.1 l.domain frame l.i l.j l.jac
+        l.lo l.hi l.left l.right in
+    let slope = local p u law (speed p f) stable angle.0 in
+    let rate0 = rate law (u p.time (at p)) in
+    let potential : Path p = λ y z. value law (u y z) in
+    let weighted = DerivAt-mul (λ y z. real w) potential p.time (at p) 𝟘
+        (rate0 * speed p f) (fixed p (real w)) slope in
+    let assoc : (x a s d : ℝ) → 𝟘 * x + a * (s * d) ≡ a * s * d =
+        λ x a s d. ring (reify atom) unfold alike in tt in
+    DerivAt-same _ p.time (at p) _ (real w * t.derivative.0 * speed p f)
+        (assoc (potential p.time (at p)) (real w) rate0 (speed p f) ∙
+         ap (λ r. real w * r * speed p f) (sym link)) weighted
+
+pub differentiate : (p : B.Motion) (w : Float) (ds : List D.Decision)
+    (inputs : B.Inputs p ds) (laws : Models ds) →
+    D.Calls p.x ds → Aligned p ds inputs laws →
+    Diff p (Potential p w ds inputs laws) (B.reference p w ds)
+differentiate p w [] inputs laws frames valid = fixed p 𝟘
+differentiate p w (D.drop f ∷ ds) inputs laws frames valid =
+    differentiate p w ds inputs laws frames.3 valid
+differentiate p w (D.take f t ∷ ds) inputs laws frames valid =
+    let first = row p w f t inputs.0 laws.0 frames.0 valid.0 valid.2 in
+    let rest = differentiate p w ds inputs.1 laws.1 frames.4 valid.3 in
+    DerivAt-add (λ y k. real w * value laws.0 (B.angle_at p f t inputs.0 y k))
+        (Potential p w ds inputs.1 laws.1) p.time (at p)
+        (real w * t.derivative.0 * speed p f) (B.reference p w ds) first rest
+
+-- The energy computation is a left fold starting at a. Multiplication
+-- by w happens only once, after the ordered stored subtotal.
+pub score : (p : B.Motion) (w : Float) (a : ℝ) (ds : List D.Decision)
+    (inputs : B.Inputs p ds) (laws : Models ds) → Aligned p ds inputs laws →
+    real w * E.total a (R.scores (D.rows ds)) ≡
+        real w * a + Potential p w ds inputs laws p.time (at p)
+score p w a [] inputs laws valid = ring (reify atom) unfold alike in tt
+score p w a (D.drop f ∷ ds) inputs laws valid = score p w a ds inputs laws valid
+score p w a (D.take f t ∷ ds) inputs laws valid =
+    let rest = score p w (a + t.value.0) ds inputs.1 laws.1 valid.3 in
+    let tail = Potential p w ds inputs.1 laws.1 p.time (at p) in
+    let group : (b e x u : ℝ) → b * (e + x) + u ≡ b * e + (b * x + u) =
+        λ b e x u. ring (reify atom) unfold alike in tt in
+    rest ∙ group (real w) a t.value.0 tail ∙ ap (λ x. real w * a + (real w * x + tail)) valid.1
+
+exact : (w : Float) → Good w → F.Tracks w (real w, 𝟘)
+exact w good = (good, abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                                 (lin (≤_refl 𝟘) (reify atom) unfold follows in tt))
+
+abbrev pub uncertainty : Float → List D.Decision → ℝ
+uncertainty w ds =
+    let rows = R.scores (D.rows ds) in
+    (S.target w (E.final zero rows) (real w, 𝟘) (S.subtotal rows)).1
+
+pub total : (p : B.Motion) (w : Float) (g : X.Field) (ds : List D.Decision)
+    (inputs : B.Inputs p ds) (laws : Models ds)
+    (old : Float) (prior : F.Ref) (m : ℚ) (out : N.strain_finish_result) →
+    Good w → L.Ready g → D.Calls p.x ds → R.Receipts w g zero Q.𝟘 (D.rows ds) →
+    Aligned p ds inputs laws → E.State old m prior.0 prior.1 →
+    let subtotal = E.final zero (R.scores (D.rows ds)) in
+    S.Room w subtotal → E.Room m out.0 → N.strain_finish old w subtotal out →
+    let energy = Potential p w ds inputs laws in let d = B.reference p w ds in
+    (out.0 ≡ product w subtotal) × S.Add old out.0 out.1 m prior (energy p.time (at p), uncertainty w ds) ×
+    Diff p energy d × ((e : ℝ) → Diff p energy e → d ≡ e) ×
+    (abs (B.project p.n p.v (L.before g ds) - B.project p.n p.v g - d)
+        ≤ B.budget p w g ds inputs)
+total p w g ds inputs laws old prior m out weight ready frames receipts valid incoming room add post =
+    let rows = R.scores (D.rows ds) in
+    let energy = Potential p w ds inputs laws in
+    let facts = R.unpack w g zero Q.𝟘 (D.rows ds) receipts in
+    let stored = S.finish rows w old out (real w, 𝟘) prior m facts.0 facts.1 facts.2
+        (exact w weight) incoming room add post in
+    let strip : (a x : ℝ) → a * 𝟘 + x ≡ x = λ a x. ring (reify atom) unfold alike in tt in
+    let eq = score p w 𝟘 ds inputs laws valid ∙ strip (real w) (energy p.time (at p)) in
+    let measured = B.total p w g zero Q.𝟘 ds inputs weight ready frames receipts in
+    let derivative = differentiate p w ds inputs laws frames valid in
+    (stored.0, subst (λ x. S.Add old out.0 out.1 m prior (x, uncertainty w ds)) eq stored.1,
+     derivative, λ e. DerivAt-unique energy p.time (at p) (B.reference p w ds) e
+         (I.limit p.time p.radius p.positive) derivative,
+     measured.1)

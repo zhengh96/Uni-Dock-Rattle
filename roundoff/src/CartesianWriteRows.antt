@@ -1,0 +1,74 @@
+-- A sequence of complete ligand rows and active internal pairs. The
+-- caller supplies the actual sequence and the per-row wall gradients.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianWriteback as B
+use DockRoundoff.CartesianWrites as W
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+from Physics use zero
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub data Block : Type 0 where
+  ligand : ℕ → B.Point → List B.Hit → Block
+  inner_pair : ℕ → ℕ → N.internal_gradient_result → Block
+
+abbrev pub apply_block : C.Coordinate → W.Field → Block → W.Field
+apply_block axis g (ligand i wall hs) = B.commit axis (wall axis) g i hs
+apply_block axis g (inner_pair i j out) = B.pair axis g i j out
+
+abbrev block_ok : C.Coordinate → W.Field → Block → Type 0
+block_ok axis g (ligand i wall hs) = B.Calls axis (wall axis) g hs
+block_ok axis g (inner_pair i j out) = Unit
+
+abbrev pub Valid : C.Coordinate → W.Field → List Block → Type 0
+Valid axis g [] = Unit
+Valid axis g (b ∷ bs) = block_ok axis g b × Valid axis (apply_block axis g b) bs
+
+abbrev pub run : C.Coordinate → W.Field → List Block → W.Field
+run axis g [] = g
+run axis g (b ∷ bs) = run axis (apply_block axis g b) bs
+
+abbrev expand : C.Coordinate → Block → List W.Write → List W.Write
+expand axis (ligand i wall hs) ws =
+    B.writes axis hs ++ ((i, W.plus (B.local_fold axis (wall axis) hs)) ∷ ws)
+expand axis (inner_pair i j out) ws =
+    let v = C.component axis out.3 in
+    (i, W.plus v) ∷ (j, W.minus v) ∷ ws
+
+abbrev pub stream : C.Coordinate → List Block → List W.Write
+stream axis [] = []
+stream axis (b ∷ bs) = expand axis b (stream axis bs)
+
+append : (g : W.Field) (xs ys : List W.Write)
+    → W.execute (W.execute g xs) ys ≡ W.execute g (xs ++ ys)
+append g [] ys = refl
+append g (x ∷ xs) ys = append (W.issue g x) xs ys
+
+block_step : (axis : C.Coordinate) (g : W.Field) (b : Block) (ws : List W.Write)
+    → block_ok axis g b → W.execute (apply_block axis g b) ws ≡ W.execute g (expand axis b ws)
+block_step axis g (inner_pair i j out) ws ok = refl
+block_step axis g (ligand i wall hs) ws ok =
+    let state = B.walk axis (wall axis) g hs in
+    let linked = B.walk_correct axis (wall axis) g hs ok in
+    let edits = B.writes axis hs in
+    let local = B.local_fold axis (wall axis) hs in
+    let saved = W.execute g edits in
+    let update = ap (λ f. W.finish f i state.0) linked.1 ∙ ap (W.finish saved i) linked.0 in
+    ap (λ f. W.execute f ws) update ∙ append g edits ((i, W.plus local) ∷ ws)
+
+pub sequential : (axis : C.Coordinate) (g : W.Field) (bs : List Block)
+    → Valid axis g bs → run axis g bs ≡ W.execute g (stream axis bs)
+sequential axis g [] ok = refl
+sequential axis g (b ∷ bs) ok =
+    sequential axis (apply_block axis g b) bs ok.1 ∙ block_step axis g b (stream axis bs) ok.0
+
+abbrev pub cleared : W.Field
+cleared i = zero
+
+pub all_axes : (bs : List Block) → ((axis : C.Coordinate) → Valid axis cleared bs)
+    → (axis : C.Coordinate) (j : ℕ) →
+      run axis cleared bs j ≡ W.fold zero (W.history j (stream axis bs))
+all_axes bs ok axis j =
+    ap (λ (g : W.Field). g j) (sequential axis cleared bs (ok axis)) ∙
+    W.project j cleared (stream axis bs)

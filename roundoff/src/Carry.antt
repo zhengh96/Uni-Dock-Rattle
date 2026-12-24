@@ -1,0 +1,98 @@
+-- Signed radix digits. A final negative carry is equivalent to a negative
+-- unbounded integer, even for cancellation down to a single low bit.
+use Contact as C
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleIntegers.Integer use
+    floor_div, ltb_ℤ, magnitude, negative_part, negsuc, pos, positive_part, ℤ, ◌+ℤ◌, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use floor_div-modulo, modulo-lt
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Nat use add-zero, zero-add
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub base : ℕ
+base = 67108864
+
+abbrev pub Neg : ℤ → Type 0
+Neg z = positive_part z < negative_part z
+
+abbrev pub Same : ℤ → ℤ → Type 0
+Same x y = (Neg x → Neg y) × (Neg y → Neg x)
+
+pub sign_step : (c x y : ℤ)
+    → Same (floor_div (c +ℤ x) base +ℤ y) (c +ℤ (x +ℤ pos base *ℤ y))
+sign_step c x y =
+    let eq = floor_div-modulo base omega (c +ℤ x) in
+    let small = modulo-lt base omega (c +ℤ x) in
+    (λ h. omega (integers, eq, small), λ h. omega (integers, eq, small))
+
+abbrev pub pass : ℤ → List ℤ → ℤ
+pass c [] = c
+pass c (x ∷ xs) = pass (floor_div (c +ℤ x) base) xs
+
+abbrev pub value : List ℤ → ℤ
+value [] = pos 0
+value (x ∷ xs) = x +ℤ pos base *ℤ value xs
+
+pub carry_sign : (c : ℤ) (xs : List ℤ) → Same (pass c xs) (c +ℤ value xs)
+carry_sign c [] = (λ h. omega integers, λ h. omega integers)
+carry_sign c (x ∷ xs) =
+    let step = sign_step c x (value xs) in
+    let next = carry_sign (floor_div (c +ℤ x) base) xs in
+    (λ h. step.0 (next.0 h), λ h. next.1 (step.1 h))
+
+pub carry_bound : (c x : ℤ) → magnitude c ≤ 17179869184 → magnitude x ≤ 576460752303423488
+    → (magnitude (c +ℤ x) < 9223372036854775808) × (magnitude (floor_div (c +ℤ x) base) ≤ 17179869184)
+carry_bound c x C X =
+    let eq = floor_div-modulo base omega (c +ℤ x) in
+    let small = modulo-lt base omega (c +ℤ x) in
+    (omega integers, omega (integers, eq, small))
+
+abbrev pub Safe : List ℤ → Type 0
+Safe [] = Unit
+Safe (x ∷ xs) = (magnitude x ≤ 576460752303423488) × Safe xs
+
+abbrev pub StepOK : ℤ → List ℤ → Type 0
+StepOK c [] = magnitude c ≤ 17179869184
+StepOK c (x ∷ xs) = (magnitude (c +ℤ x) < 9223372036854775808)
+    × StepOK (floor_div (c +ℤ x) base) xs
+
+pub safe_pass : (c : ℤ) (xs : List ℤ) → magnitude c ≤ 17179869184 → Safe xs → StepOK c xs
+safe_pass c [] h _ = h
+safe_pass c (x ∷ xs) h s =
+    let ok = carry_bound c x h s.0 in
+    (ok.0, safe_pass (floor_div (c +ℤ x) base) xs ok.1 s.1)
+
+-- The Rattle invariant starts each suffix with the incoming carry.
+pub sweep_pass : (c : ℤ) (xs : List ℤ) → C.sweep c xs ≡ pass c xs
+sweep_pass c [] = refl
+sweep_pass c (x ∷ xs) = sweep_pass (C.carry26 c x) xs
+
+-- Reuse the exact Boolean comparison appearing in ClosedFilterOrder.
+pub negative_bit : (xs : List ℤ) →
+    let z = pass (pos 0) xs in C.negative xs ≡ ltb (positive_part z) (negative_part z)
+negative_bit xs =
+    let z = pass (pos 0) xs in
+    ap (λ i. ltb_ℤ i (pos 0)) (sweep_pass (pos 0) xs) ∙
+    ap (λ n. ltb n (0 + negative_part z)) (add-zero (positive_part z)) ∙
+    ap (ltb (positive_part z)) (zero-add (negative_part z))
+
+pub negative_iff : (xs : List ℤ) →
+    (C.negative xs ≡ true → Neg (pass (pos 0) xs)) ×
+    (Neg (pass (pos 0) xs) → C.negative xs ≡ true)
+negative_iff xs =
+    let z = pass (pos 0) xs in
+    let test = ltb-eq-true_iff (positive_part z) (negative_part z) in
+    (λ h. test.0 (sym (negative_bit xs) ∙ h), λ h. negative_bit xs ∙ test.1 h)
+
+-- (B-1) - B = -1.  The first positive digit must also be able to
+-- cancel a negative higher digit exactly when it equals B.
+pub borrow_cases :
+    (C.negative [] ≡ false) ×
+    (C.negative [ pos 67108863, negsuc 0 ] ≡ true) ×
+    Neg (pass (pos 0) [ pos 67108863, negsuc 0 ]) ×
+    (C.negative [ pos 67108864, negsuc 0 ] ≡ false) ×
+    (C.negative [ negsuc 0, pos 0 ] ≡ true)
+borrow_cases = (refl, refl, (negative_iff [ pos 67108863, negsuc 0 ]).0 refl, refl, refl)

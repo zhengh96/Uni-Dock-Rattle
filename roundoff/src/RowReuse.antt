@@ -1,0 +1,356 @@
+-- No-false-negative admission for the external Cartesian closed box.
+from Prim.Native.Nat use ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌
+use RattleFloats.Ieee as F
+use DockRoundoff.Band as Band
+use DockRoundoff.Buffer as Buffer
+use DockRoundoff.Carry as Carry
+use DockRoundoff.Encoding as Encoding
+use DockRoundoff.Expansion as Expansion
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Sphere use rounding
+use DockRoundoff.Words as Words
+from Physics use accumulate, below, definite, diff, distance2, excluded, lower, same, zero
+use Physics as Ph
+from RattleFloats.Ieee use Float, binary64, fin, inf, is_nan, nan, round
+from RattleFloats.Proofs.Bounds use finite_between, true_of_T, val_strict
+from RattleFloats.Proofs.ErrorFree use Good, Held-val
+from RattleFloats.Proofs.FloatOps use add_made, add_val, mul_made, sub_made
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Results use add_rounds
+from RattleFloats.Proofs.RoundRat use round_rat_mono
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, val
+from RattleIntegers.Integer use negsuc, pos
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Signs use IsSize, abs_size, huge, sized, with_sign-round
+from reals.Rational.Rat use computes, nat, neg, ℚ, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, ≤_dec
+from std.Bool use Bool, false, true, true≢false, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev up : Float
+up = fin false 1 (pos 3)
+
+abbrev down : Float
+down = fin true 1 (pos 3)
+
+abbrev pub outside : Float → Float → Bool
+outside p q = below q (accumulate p down) || below (accumulate p up) q
+
+-- Even the largest finite endpoint plus 8 rounds to a finite word.
+abbrev top : ℚ
+top = largest binary64 + nat 8
+
+ends : IsFinite (round_rat binary64 (neg top)) × IsFinite (round_rat binary64 top)
+unfolding round_rat computes
+ends = (tt, tt)
+
+small_add : (p b : Float) → Good p → IsFinite b →
+    neg (nat 8) ≤ val b → val b ≤ nat 8 →
+    HasVal (accumulate p b) (fl binary64 (val p + val b))
+small_add p b P B lo hi =
+    let v = val p + val b in
+    let bound = Good_in_range p P in
+    let finite : ¬ (v ≡ 𝟘) → IsFinite (accumulate p b) = λ nz.
+        rw (add_rounds binary64 p b P.0 B nz)
+          (finite_between _ _ _ ends.0 ends.1
+            (true_of_T _ (round_rat_mono binary64 (neg top) v
+                (lin (bound & lo) (reify atom) unfold follows in tt)))
+            (true_of_T _ (round_rat_mono binary64 v top
+                (lin (bound & hi) (reify atom) unfold follows in tt)))) in
+    let ok : 𝟘 ≤ largest binary64 = unfold computes in tt in
+    elim (≤_dec v (largest binary64)) [
+      | inr big ↦ rounding _ _ (add_made binary64 p b P.0 B)
+          (inr (finite (λ eq. big (rw eq ok))))
+      | inl good ↦ elim (≤_dec (neg (largest binary64)) v) [
+          | inl low ↦ add_val binary64 p b P.0 B (low, good)
+          | inr low ↦ rounding _ _ (add_made binary64 p b P.0 B)
+              (inr (finite (λ eq. low (rw eq (lin ok (reify atom) unfold follows in tt)))))
+        ]
+    ]
+
+no_less : (x y : Float) → IsFinite x → IsFinite y → val y ≤ val x → below x y ≡ false
+no_less x y X Y h = check (below x y) refl
+  where
+    check : (b : Bool) → below x y ≡ b → b ≡ false
+    check false _ = refl
+    check true eq = absurd (val_strict x y X Y eq h)
+
+pub planes : (p q : Float) → Good p → Good q →
+    val p - val q ≤ nat 8 → neg (nat 8) ≤ val p - val q → outside p q ≡ false
+planes p q P Q low high =
+    let a = small_add p down P tt (unfold val computes in tt) (unfold val computes in tt) in
+    let b = small_add p up P tt (unfold val computes in tt) (unfold val computes in tt) in
+    let lower_word : val down ≡ neg (nat 8) = unfold val computes in refl in
+    let upper_word : val up ≡ nat 8 = unfold val computes in refl in
+    let left : val p + val down ≤ val q = lin (low & lower_word) (reify atom) unfold follows in tt in
+    let right : val q ≤ val p + val up = lin (high & upper_word) (reify atom) unfold follows in tt in
+    let x = no_less q (accumulate p down) Q.0 a.0
+          (lin (a.1 & fl_mono binary64 _ _ left & Held-val q Q) (reify atom) unfold follows in tt) in
+    let y = no_less (accumulate p up) q b.0 Q.0
+          (lin (b.1 & fl_mono binary64 _ _ right & Held-val q Q) (reify atom) unfold follows in tt) in
+    rw (x, y) refl
+
+-- Signs entail that the strict fast-edge test cannot pass on infinity.
+positive_round : (n d : ℕ) → IsSize (round binary64 false n d)
+positive_round n d =
+    let x = round binary64 false n d in
+    let a = abs_size x (rw (is_nan-round binary64 false n d) tt) in
+    subst IsSize (with_sign-round false binary64 false n d) a
+
+positive_square : (x : Float) → IsFinite x → IsSize (Ph.square x)
+positive_square (fin false n d) _ = positive_round (n *ₙ F.up d *ₙ (n *ₙ F.up d)) (F.down d *ₙ F.down d)
+positive_square (fin true n d) _ = positive_round (n *ₙ F.up d *ₙ (n *ₙ F.up d)) (F.down d *ₙ F.down d)
+positive_square _ never = absurd never
+
+term : (p q : Float) → Good p → Good q → IsSize (Ph.square (diff p q))
+term p q P Q =
+    let (s, n, d, _, eq, _) = sub_made binary64 p q P.0 Q.0 in
+    check (diff p q) (ap is_nan eq ∙ is_nan-round binary64 s n d)
+  where
+    check : (x : Float) → is_nan x ≡ false → IsSize (Ph.square x)
+    check (fin s n d) _ = positive_square (fin s n d) tt
+    check (inf false) _ = huge
+    check (inf true) _ = huge
+    check (nan _ _ _) never = absurd (true≢false never)
+
+positive_sum : (x y : Float) → IsSize x → IsSize y → IsSize (accumulate x y)
+positive_sum _ _ huge huge = huge
+positive_sum _ _ huge (sized _ _) = huge
+positive_sum _ _ (sized _ _) huge = huge
+positive_sum _ _ (sized m e) (sized n d) =
+    positive_round (m *ₙ F.up e *ₙ F.down d +ₙ n *ₙ F.up d *ₙ F.down e) (F.down e *ₙ F.down d)
+
+finite_pair : (x y : Float) → IsSize x → IsSize y → IsFinite (accumulate x y)
+    → IsFinite x × IsFinite y
+finite_pair _ _ huge huge never = absurd never
+finite_pair _ _ huge (sized _ _) never = absurd never
+finite_pair _ _ (sized _ _) huge never = absurd never
+finite_pair _ _ (sized _ _) (sized _ _) _ = (tt, tt)
+
+finite_axis : (x : Float) → IsFinite (Ph.square x) → IsFinite x
+finite_axis (fin _ _ _) _ = tt
+finite_axis (inf false) never = absurd never
+finite_axis (inf true) never = absurd never
+finite_axis (nan _ _ _) never = absurd never
+
+nonneg : (x : Float) → IsSize x → 𝟘 ≤ val x
+unfolding val computes
+nonneg _ huge = tt
+nonneg _ (sized m e) = //_nonneg (m *ₙ F.up e) (F.down e)
+
+small_parts : (x y : Float) → IsSize x → IsSize y →
+    IsFinite (accumulate x y) → val (accumulate x y) < nat 64 →
+    (IsFinite x × val x < nat 64) × (IsFinite y × val y < nat 64)
+small_parts x y X Y F small =
+    let (U, V) = finite_pair x y X Y F in
+    let eq = rounding _ _ (add_made binary64 x y U V) (inr F) in
+    let bound : val x + val y < nat 64 = λ big.
+        let fixed : fl binary64 (nat 64) ≡ nat 64 =
+              unfold tests val in Held-val (fin false 1 (pos 6)) (tt, tt) in
+        small (lin (fixed & eq.1 & fl_mono binary64 _ _ big) (reify atom) unfold follows in tt) in
+    ((U, lin (bound & nonneg y Y) (reify atom) unfold follows in tt),
+     (V, lin (bound & nonneg x X) (reify atom) unfold follows in tt))
+
+small_difference : (x : ℚ) → x * x < nat 64 → (x < nat 8) × (neg (nat 8) < x)
+small_difference x close =
+    (lin (close & square (x - nat 8)) (reify atom) unfold follows in tt,
+     lin (close & square (x + nat 8)) (reify atom) unfold follows in tt)
+
+fast_axis : (p q : Float) → Good p → Good q →
+    let s = Ph.square (diff p q) in IsFinite s × val s < nat 64 → outside p q ≡ false
+fast_axis p q P Q (ok, small) =
+    let d = diff p q in
+    let D = finite_axis d ok in
+    let out = rounding _ _ (mul_made binary64 d d D D) (inr ok) in
+    let bound : val d * val d < nat 64 = λ big.
+        let fixed : fl binary64 (nat 64) ≡ nat 64 =
+              unfold tests val in Held-val (fin false 1 (pos 6)) (tt, tt) in
+        small (lin (fixed & out.1 & fl_mono binary64 _ _ big) (reify atom) unfold follows in tt) in
+    let near = small_difference (val d) bound in
+    let delta = rounding _ _ (sub_made binary64 p q P.0 Q.0) (inr D) in
+    let hi : fl binary64 (nat 8) ≡ nat 8 = unfold tests val in Held-val up (tt, tt) in
+    let lo : fl binary64 (neg (nat 8)) ≡ neg (nat 8) = unfold tests val in Held-val down (tt, tt) in
+    let x = val p - val q in
+    let left : x < nat 8 = λ big. near.0
+        (lin (hi & delta.1 & fl_mono binary64 _ _ big) (reify atom) unfold follows in tt) in
+    let right : neg (nat 8) < x = λ low. near.1
+        (lin (lo & delta.1 & fl_mono binary64 _ _ low) (reify atom) unfold follows in tt) in
+    planes p q P Q (lin left (reify atom) unfold follows in tt)
+        (lin right (reify atom) unfold follows in tt)
+
+abbrev pub Closed : Float → Float → Float → Float → Float → Float → Type 0
+Closed a b c u v w = (outside a u ≡ false) × (outside b v ≡ false) × (outside c w ≡ false)
+
+pub fast : (a b c u v w : Float) → Good a → Good b → Good c → Good u → Good v → Good w →
+    IsFinite (distance2 a b c u v w) → definite (distance2 a b c u v w) ≡ true →
+    Closed a b c u v w
+fast a b c u v w A B C U V W finite short =
+    let x = Ph.square (diff a u) in
+    let y = Ph.square (diff b v) in
+    let z = Ph.square (diff c w) in
+    let X = term a u A U in
+    let Y = term b v B V in
+    let small = val_strict (distance2 a b c u v w) lower finite tt short in
+    let strict : val lower ≤ nat 64 = unfold val computes in tt in
+    let (xy, sz) = small_parts (accumulate x y) z (positive_sum x y X Y) (term c w C W)
+        finite (lin (small & strict) (reify atom) unfold follows in tt) in
+    let (sx, sy) = small_parts x y X Y xy.0 xy.1 in
+    (fast_axis a u A U sx, fast_axis b v B V sy, fast_axis c w C W sz)
+
+-- The slow decision uses the same six words, including subnormals.
+abbrev pub Slow : Float → Float → Float → Float → Float → Float → Type 0
+Slow a b c u v w =
+    Carry.Neg (Carry.pass (pos 0) (Buffer.fixed (Words.pair a u) (Words.pair b v) (Words.pair c w)))
+
+abbrev pub Exact : Float → Float → Float → Float → Float → Float → Type 0
+Exact a b c u v w =
+    let sq = λ (x : ℚ). x * x in
+    sq (val a - val u) + sq (val b - val v) + sq (val c - val w) < nat 64
+
+encoded : (p q : Float) → Good p → Good q → Expansion.Encodes (Words.pair p q) (val p - val q)
+encoded p q P Q =
+    subst (λ x. Expansion.Encodes x (val p - val q))
+      (sym (Words.machine_axis p q P Q)) (Encoding.axis_encoded p q P Q)
+
+pub slow : (a b c u v w : Float) → Good a → Good b → Good c → Good u → Good v → Good w →
+    (Slow a b c u v w → Exact a b c u v w) × (Exact a b c u v w → Slow a b c u v w)
+slow a b c u v w A B C U V W =
+    let x = Words.pair a u in
+    let y = Words.pair b v in
+    let z = Words.pair c w in
+    let sign = Buffer.fixed_sign x y z in
+    let h = Expansion.strict_contact x y z _ _ _
+      (encoded a u A U) (encoded b v B V) (encoded c w C W) in
+    (λ k. h.0 (sign.0 k), λ k. sign.1 (h.1 k))
+
+exact_axis : (p q : Float) → Good p → Good q →
+    (val p - val q) * (val p - val q) < nat 64 → outside p q ≡ false
+exact_axis p q P Q small =
+    let both = small_difference (val p - val q) small in
+    planes p q P Q (lin both (reify atom) unfold follows in tt)
+        (lin both (reify atom) unfold follows in tt)
+
+pub exact : (a b c u v w : Float) → Good a → Good b → Good c → Good u → Good v → Good w →
+    Exact a b c u v w → Closed a b c u v w
+exact a b c u v w A B C U V W near =
+    let facts = near & square (val a - val u) & square (val b - val v) & square (val c - val w) in
+    (exact_axis a u A U (lin facts (reify atom) unfold follows in tt),
+     exact_axis b v B V (lin facts (reify atom) unfold follows in tt),
+     exact_axis c w C W (lin facts (reify atom) unfold follows in tt))
+
+-- The distance postcondition uses canonical equality. A sum of squares
+-- cannot be NaN, and positive infinity always fails the fast cutoff.
+size_same : (d s : Float) → IsSize s → same d s → d ≡ s
+size_same (fin _ _ _) _ huge h = h
+size_same (inf _) _ huge h = h
+size_same (nan _ _ _) _ huge h = absurd (true≢false (ap is_nan h))
+size_same (fin _ _ _) _ (sized _ _) h = h
+size_same (inf _) _ (sized _ _) h = h
+size_same (nan _ _ _) _ (sized _ _) h = absurd (true≢false (ap is_nan h))
+
+dispatch : (s : Float) (slow_path answer : Type 0) → IsSize s →
+    (IsFinite s → definite s ≡ true → answer) →
+    (slow_path → answer) → Band.choose (definite s) (excluded s) slow_path → answer
+dispatch _ _ _ huge _ _ never = absurd never
+dispatch _ slow_path answer (sized m e) quick precise path =
+    route (definite (fin false m e)) (excluded (fin false m e)) refl path
+  where
+    route : (i o : Bool) → definite (fin false m e) ≡ i → Band.choose i o slow_path → answer
+    route true _ eq _ = quick tt eq
+    route false true _ never = absurd never
+    route false false _ h = precise h
+
+abbrev pub Hit : Float → Float → Float → Float → Float → Float → Float → Type 0
+Hit a b c u v w s = Band.choose (definite s) (excluded s) (Slow a b c u v w)
+
+pub retained : (a b c u v w : Float) (d : N.displacement2_result) →
+    Good a → Good b → Good c → Good u → Good v → Good w →
+    N.displacement2 a b c u v w d → Hit a b c u v w d.3 → Closed a b c u v w
+retained a b c u v w d A B C U V W receipt hit =
+    let s = distance2 a b c u v w in
+    let xy = positive_sum _ _ (term a u A U) (term b v B V) in
+    let D = positive_sum _ _ xy (term c w C W) in
+    let h = subst (Hit a b c u v w) (size_same d.3 s D receipt.3) hit in
+    dispatch s _ _ D (fast a b c u v w A B C U V W)
+        (λ h. exact a b c u v w A B C U V W ((slow a b c u v w A B C U V W).0 h)) h
+
+-- Smallest positive subnormal. All three are true simultaneously:
+-- the slow expansion admits, the plane is tied, and the filter keeps.
+abbrev tiny : Float
+tiny = fin false 1 (negsuc 1073)
+
+abbrev s64 : Float
+s64 = fin false 1 (pos 6)
+
+abbrev e : N.displacement2_result
+e = (down, zero, zero, s64)
+
+pub strict_witness :
+    Good tiny × Good up × Good zero ×
+    N.displacement2 tiny zero zero up zero zero e ×
+    Hit tiny zero zero up zero zero s64 ×
+    (accumulate tiny up ≡ up) × (F.le (accumulate tiny up) up ≡ true) ×
+    (outside tiny up ≡ false)
+unfolding val computes tests
+strict_witness =
+    let A : Good tiny = (tt, tt) in
+    let B : Good up = (tt, tt) in
+    let Z : Good zero = (tt, tt) in
+    let near : Exact tiny zero zero up zero zero = λ h. h in
+    let h = (slow tiny zero zero up zero zero A Z Z B Z Z).1 near in
+    (A, B, Z, (refl, refl, refl, refl), h, refl, refl, refl)
+
+pub strict_boundary : ¬ (Hit zero zero zero up zero zero s64) ×
+    (outside zero up ≡ false)
+unfolding val computes tests
+strict_boundary =
+    let B : Good up = (tt, tt) in
+    let Z : Good zero = (tt, tt) in
+    (λ h. (slow zero zero zero up zero zero Z Z Z B Z Z).0 h tt, refl)
+
+pub fast_witness : Good zero × N.displacement2 zero zero zero zero zero zero (zero, zero, zero, zero) ×
+    (definite zero ≡ true) × Hit zero zero zero zero zero zero zero
+unfolding tests
+fast_witness = ((tt, tt), (refl, refl, refl, refl), refl, tt)
+
+-- Reflect the witness to cover the lower-plane comparison independently.
+abbrev minus_tiny : Float
+minus_tiny = fin true 1 (negsuc 1073)
+
+pub lower_witness :
+    Good minus_tiny × Good down × Good zero ×
+    N.displacement2 minus_tiny zero zero down zero zero (up, zero, zero, s64) ×
+    Hit minus_tiny zero zero down zero zero s64 ×
+    (accumulate minus_tiny down ≡ down) × (F.le down (accumulate minus_tiny down) ≡ true) ×
+    (outside minus_tiny down ≡ false)
+unfolding val computes tests
+lower_witness =
+    let A : Good minus_tiny = (tt, tt) in
+    let B : Good down = (tt, tt) in
+    let Z : Good zero = (tt, tt) in
+    let near : Exact minus_tiny zero zero down zero zero = λ h. h in
+    let h = (slow minus_tiny zero zero down zero zero A Z Z B Z Z).1 near in
+    (A, B, Z, (refl, refl, refl, refl), h, refl, refl, refl)
+
+-- Link all six strict comparisons with their own coordinate pairs.
+abbrev pub rejected : Float → Float → Float → Float → Float → Float → Bool
+rejected a b c u v w = (outside a u || outside b v) || outside c w
+
+pub guard : (a b c u v w : Float) (d : N.displacement2_result) →
+    Good a → Good b → Good c → Good u → Good v → Good w →
+    N.displacement2 a b c u v w d → Hit a b c u v w d.3 → rejected a b c u v w ≡ false
+guard a b c u v w d A B C U V W receipt hit =
+    let (x, y, z) = retained a b c u v w d A B C U V W receipt hit in
+    rw (x, y, z) refl
+
+-- Matched coordinates, with y and z separated by 16 Å from one another.
+pub matched :
+    Hit zero up down zero up down zero ×
+    N.displacement2 zero up down zero up down (zero, zero, zero, zero) ×
+    (rejected zero up down zero up down ≡ false) × (outside up down ≡ true)
+matched = (tt, (refl, refl, refl, refl), refl, refl)

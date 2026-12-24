@@ -1,0 +1,313 @@
+-- A retained pose covers later duplicates, never the other way round.
+from Prim.Native.Nat use ℕ, suc, zero as none_left, ◌<◌ as ◌<ₙ◌
+from native.Decide use dec_lt
+from DockRoundoff.Band use choose
+from DockRoundoff.Buffer use blank
+from DockRoundoff.Carry use Neg, pass
+from DockRoundoff.Distance use Inside, Pairs, count
+from DockRoundoff.Expansion use sq
+from DockRoundoff.Guarded use empty_radius, guarded_rmsd, walk
+from DockRoundoff.Mask use collect, counter, total_distance
+from DockRoundoff.Optimization use Bounded
+from Physics use accumulate, below, distance2, limit2, rmsd_hi, rmsd_lo, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negative_part, pos, positive_part
+from reals.Rational.Rat use nat, 𝟘, 𝟙, ◌*◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, subst, ◌≡◌
+
+abbrev Fit : Float → Pairs → Type 0
+Fit n [] = Unit
+Fit n (p ∷ ps) = Inside (p ∷ ps) × Bounded n (nat 8192) × (val n ≡ count (p ∷ ps)) ×
+    (𝟙 ≤ val n) × (counter (p ∷ ps) <ₙ 18446744073709551616)
+
+abbrev exact : Float → Pairs → Type 0
+exact r [] = 𝟘 < val r
+exact r (p ∷ ps) = total_distance (p ∷ ps) < sq (val r) * count (p ∷ ps)
+
+abbrev test : Float → Float → Pairs → Type 0
+test r n [] = below zero r ≡ true
+test r n (p ∷ ps) =
+    let t = limit2 r n in
+    let accurate = Neg (pass (pos 0) (collect (p ∷ ps) r (blank 161))) in
+    walk (rmsd_lo t n) (rmsd_hi t n) zero (p ∷ ps) accurate
+
+abbrev Both : Type 0 → Type 0 → Type 0
+Both a b = (a → b) × (b → a)
+
+pub stored_test : (r n : Float) (ps : Pairs) → Bounded r (nat 8) → Fit n ps
+    → Both (test r n ps) (exact r ps)
+stored_test r n [] R H = empty_radius r R.0
+stored_test r n (p ∷ ps) R H = guarded_rmsd (p ∷ ps) r n H.0 R H.1 H.2 H.3 H.4
+
+abbrev Keys : Type 0
+Keys = List ℕ
+
+abbrev Edge : Type 1
+Edge = ℕ → ℕ → Type 0
+
+abbrev scan : Edge → ℕ → Keys → Type 0
+scan d x [] = ⊥
+scan d x (k ∷ ks) = d k x ⊎ scan d x ks
+
+abbrev Same : Edge → Edge → Type 0
+Same d e = (k x : ℕ) → Both (d k x) (e k x)
+
+pub scan_change : (d e : Edge) (x : ℕ) (ks : Keys) → Same d e → Both (scan d x ks) (scan e x ks)
+scan_change d e x [] H = (λ h. h, λ h. h)
+scan_change d e x (k ∷ ks) H =
+    let rest = scan_change d e x ks H in
+    (⊎_elim (λ h. inl ((H k x).0 h)) (λ h. inr (rest.0 h)),
+     ⊎_elim (λ h. inl ((H k x).1 h)) (λ h. inr (rest.1 h)))
+
+-- Audit the decisions in input order. Store accepted keys newest first.
+abbrev Log : Type 0
+Log = List (ℕ × Bool)
+
+abbrev push : Bool → ℕ → Keys → Keys
+push false x ks = ks
+push true x ks = x ∷ ks
+
+abbrev allowed : Bool → Type 0 → Type 0
+allowed true hit = ¬ hit
+allowed false hit = hit
+
+abbrev Run : Edge → Log → Keys → Type 0
+Run d [] ks = Unit
+Run d (p ∷ xs) ks =
+    allowed p.1 (scan d p.0 ks) × Run d xs (push p.1 p.0 ks)
+
+abbrev finish : Log → Keys → Keys
+finish [] ks = ks
+finish (p ∷ xs) ks = finish xs (push p.1 p.0 ks)
+
+pub run_change : (d e : Edge) (xs : Log) (ks : Keys) → Same d e → Run d xs ks → Run e xs ks
+run_change d e [] ks H R = tt
+run_change d e ((x, true) ∷ xs) ks H R =
+    (λ h. R.0 ((scan_change d e x ks H).1 h), run_change d e xs (x ∷ ks) H R.1)
+run_change d e ((x, false) ∷ xs) ks H R =
+    ((scan_change d e x ks H).0 R.0, run_change d e xs ks H R.1)
+
+abbrev clear : Edge → Keys → Type 0
+clear d [] = Unit
+clear d (k ∷ ks) = (¬ scan d k ks) × clear d ks
+
+pub packing : (d : Edge) (xs : Log) (ks : Keys) → Run d xs ks → clear d ks → clear d (finish xs ks)
+packing d [] ks R C = C
+packing d ((x, true) ∷ xs) ks R C = packing d xs (x ∷ ks) R.1 (R.0, C)
+packing d ((x, false) ∷ xs) ks R C = packing d xs ks R.1 C
+
+abbrev member : ℕ → Keys → Type 0
+member x [] = ⊥
+member x (k ∷ ks) = (x ≡ k) ⊎ member x ks
+
+pub still_near : (d : Edge) (x : ℕ) (xs : Log) (ks : Keys) → scan d x ks → scan d x (finish xs ks)
+still_near d x [] ks H = H
+still_near d x ((k, false) ∷ xs) ks H = still_near d x xs ks H
+still_near d x ((k, true) ∷ xs) ks H = still_near d x xs (k ∷ ks) (inr H)
+
+still_in : (x : ℕ) (xs : Log) (ks : Keys) → member x ks → member x (finish xs ks)
+still_in x [] ks H = H
+still_in x ((k, false) ∷ xs) ks H = still_in x xs ks H
+still_in x ((k, true) ∷ xs) ks H = still_in x xs (k ∷ ks) (inr H)
+
+abbrev covered : Edge → ℕ → Keys → Type 0
+covered d k out = member k out ⊎ scan d k out
+
+abbrev All : Edge → Log → Keys → Type 0
+All d [] out = Unit
+All d (p ∷ xs) out = covered d p.0 out × All d xs out
+
+pub cover : (d : Edge) (xs : Log) (ks : Keys) → Run d xs ks → All d xs (finish xs ks)
+cover d [] ks R = tt
+cover d ((x, true) ∷ xs) ks R =
+    (inl (still_in x xs (x ∷ ks) (inl refl)), cover d xs (x ∷ ks) R.1)
+cover d ((x, false) ∷ xs) ks R =
+    (inr (still_near d x xs ks R.0), cover d xs ks R.1)
+
+abbrev Pairing : Type 0
+Pairing = ℕ → ℕ → Pairs
+
+abbrev metric : Float → Pairing → Edge
+metric r f k x = exact r (f k x)
+
+abbrev machine : Float → Float → Pairing → Edge
+machine r n f k x = test r n (f k x)
+
+pub greedy : (r n : Float) (f : Pairing) (xs : Log) → Bounded r (nat 8)
+    → ((k x : ℕ) → Fit n (f k x))
+    → Run (machine r n f) xs []
+    → Run (metric r f) xs [] × clear (metric r f) (finish xs []) × All (metric r f) xs (finish xs [])
+greedy r n f xs R H T =
+    let V = run_change (machine r n f) (metric r f) xs []
+        (λ k x. stored_test r n (f k x) R (H k x)) T in
+    (V, packing (metric r f) xs [] V tt, cover (metric r f) xs [] V)
+
+-- Construct a decision for every comparison without a completeness axiom.
+try_edge : (a b : Bool) (q : Type 0) → Dec q → Dec (choose a b q)
+try_edge true b q h = yes tt
+try_edge false true q h = no (λ v. v)
+try_edge false false q h = h
+
+decide_walk : (lo hi s : Float) (ps : Pairs) (q : Type 0) → Dec q → Dec (walk lo hi s ps q)
+decide_walk lo hi s [] q h = try_edge (below s lo) false q h
+decide_walk lo hi s (p ∷ ps) q h =
+    let sum = accumulate s (distance2 p.0 p.1 p.2 p.3 p.4 p.5) in
+    try_edge false (below hi sum) _ (decide_walk lo hi sum ps q h)
+
+is_true : (b : Bool) → Dec (b ≡ true)
+is_true true = yes refl
+is_true false = no false≢true
+
+pub decide_test : (r n : Float) (ps : Pairs) → Dec (test r n ps)
+decide_test r n [] = is_true (below zero r)
+decide_test r n (p ∷ ps) =
+    let c = pass (pos 0) (collect (p ∷ ps) r (blank 161)) in
+    let t = limit2 r n in
+    decide_walk (rmsd_lo t n) (rmsd_hi t n) zero (p ∷ ps) (Neg c)
+        (dec_lt (positive_part c) (negative_part c))
+
+either : (a b : Type 0) → Dec a → Dec b → Dec (a ⊎ b)
+either a b (yes h) tail = yes (inl h)
+either a b (no h) (yes v) = yes (inr v)
+either a b (no h) (no v) = no (⊎_elim h v)
+
+abbrev Total : Edge → Type 0
+Total d = (k x : ℕ) → Dec (d k x)
+
+pub decide_scan : (d : Edge) → Total d → (x : ℕ) (ks : Keys) → Dec (scan d x ks)
+decide_scan d A x [] = no (λ v. v)
+decide_scan d A x (k ∷ ks) = either _ _ (A k x) (decide_scan d A x ks)
+
+abbrev keep : (q : Type 0) → Dec q → Bool
+keep q (yes h) = false
+keep q (no h) = true
+
+keeper : (q : Type 0) (h : Dec q) → allowed (keep q h) q
+keeper q (yes h) = h
+keeper q (no h) = h
+
+abbrev record_log : (d : Edge) → Total d → Keys → Keys → Log
+record_log d A [] ks = []
+record_log d A (x ∷ xs) ks =
+    let b = keep _ (decide_scan d A x ks) in
+    (x, b) ∷ record_log d A xs (push b x ks)
+
+pub recorded : (d : Edge) (A : Total d) (xs ks : Keys) → Run d (record_log d A xs ks) ks
+recorded d A [] ks = tt
+recorded d A (x ∷ xs) ks =
+    let hit = decide_scan d A x ks in
+    (keeper _ hit, recorded d A xs (push (keep _ hit) x ks))
+
+pub candidate : (r n : Float) (f : Pairing) (xs : Keys) → Bounded r (nat 8)
+    → ((k x : ℕ) → Fit n (f k x))
+    → let d = machine r n f in
+      let A : Total d = λ k x. decide_test r n (f k x) in
+      let log = record_log d A xs [] in
+      Run (metric r f) log [] × clear (metric r f) (finish log []) × All (metric r f) log (finish log [])
+candidate r n f xs R H =
+    let A : Total (machine r n f) = λ k x. decide_test r n (f k x) in
+    greedy r n f _ R H (recorded (machine r n f) A xs [])
+
+abbrev keys : Log → Keys
+keys [] = []
+keys (p ∷ xs) = p.0 ∷ keys xs
+
+pub keys_exact : (d : Edge) (A : Total d) (xs ks : Keys) → keys (record_log d A xs ks) ≡ xs
+keys_exact d A [] ks = refl
+keys_exact d A (x ∷ xs) ks =
+    ap (λ ys. x ∷ ys) (keys_exact d A xs (push (keep _ (decide_scan d A x ks)) x ks))
+
+pub from_input : (xs : Log) (ks : Keys) (x : ℕ)
+    → member x (finish xs ks) → member x ks ⊎ member x (keys xs)
+from_input [] ks x h = inl h
+from_input ((y, false) ∷ xs) ks x h =
+    ⊎_elim inl (λ p. inr (inr p)) (from_input xs ks x h)
+from_input ((y, true) ∷ xs) ks x h =
+    ⊎_elim (⊎_elim (λ p. inr (inl p)) inl) (λ p. inr (inr p)) (from_input xs (y ∷ ks) x h)
+
+pub selection : (r n : Float) (f : Pairing) (xs : Keys) → Bounded r (nat 8)
+    → ((k x : ℕ) → Fit n (f k x))
+    → let d = machine r n f in
+      let A : Total d = λ k x. decide_test r n (f k x) in
+      let log = record_log d A xs [] in let out = finish log [] in
+      (keys log ≡ xs) × ((k : ℕ) → member k out → member k xs) ×
+      Run (metric r f) log [] × clear (metric r f) out × All (metric r f) log out
+selection r n f xs R H =
+    let d = machine r n f in
+    let A : Total d = λ k x. decide_test r n (f k x) in
+    let log = record_log d A xs [] in
+    let order = keys_exact d A xs [] in
+    let checked = candidate r n f xs R H in
+    (order, (λ k m. subst (λ ys. member k ys) order
+        (⊎_elim (λ no_member. absurd no_member) (λ p. p) (from_input log [] k m))),
+        checked.0, checked.1, checked.2)
+
+-- The output list is in priority order. It may be shorter than the limit.
+abbrev accepted : Log → Keys
+accepted [] = []
+accepted ((x, false) ∷ xs) = accepted xs
+accepted ((x, true) ∷ xs) = x ∷ accepted xs
+
+abbrev all_yes : Keys → Log
+all_yes [] = []
+all_yes (x ∷ xs) = (x, true) ∷ all_yes xs
+
+abbrev take : ℕ → Keys → Keys
+take none_left xs = []
+take (suc n) [] = []
+take (suc n) (x ∷ xs) = x ∷ take n xs
+
+abbrev first : ℕ → Keys → Type 0
+first x [] = ⊥
+first x (k ∷ ks) = x ≡ k
+
+forced : (q : Type 0) (b : Bool) (h : Dec q) → allowed b q → keep q h ≡ b
+forced q true (yes h) w = absurd (w h)
+forced q true (no h) w = refl
+forced q false (yes h) w = refl
+forced q false (no h) w = absurd (h w)
+
+pub recover : (d : Edge) (A : Total d) (xs : Log) (ks : Keys) → Run d xs ks
+    → record_log d A (keys xs) ks ≡ xs
+recover d A [] ks R = refl
+recover d A ((x, b) ∷ xs) ks R =
+    let h = forced _ b (decide_scan d A x ks) R.0 in
+    rw h (ap (λ part. (x, b) ∷ part) (recover d A xs (push b x ks) R.1))
+
+pub project : (d : Edge) (xs : Log) (ks : Keys) → Run d xs ks
+    → Run d (all_yes (accepted xs)) ks
+project d [] ks R = tt
+project d ((x, false) ∷ xs) ks R = project d xs ks R.1
+project d ((x, true) ∷ xs) ks R = (R.0, project d xs (x ∷ ks) R.1)
+
+pub prefix_ok : (d : Edge) (n : ℕ) (xs ks : Keys) → Run d (all_yes xs) ks
+    → Run d (all_yes (take n xs)) ks
+prefix_ok d none_left xs ks R = tt
+prefix_ok d (suc n) [] ks R = tt
+prefix_ok d (suc n) (x ∷ xs) ks R = (R.0, prefix_ok d n xs (x ∷ ks) R.1)
+
+pub top_kept : (d : Edge) (n x : ℕ) (b : Bool) (xs : Log)
+    → Run d ((x, b) ∷ xs) [] → first x (take (suc n) (accepted ((x, b) ∷ xs)))
+top_kept d n x false xs R = absurd R.0
+top_kept d n x true xs R = refl
+
+names : (xs : Keys) → keys (all_yes xs) ≡ xs
+names [] = refl
+names (x ∷ xs) = ap (λ ys. x ∷ ys) (names xs)
+
+pub stable_output : (d : Edge) (A : Total d) (n x : ℕ) (xs : Keys)
+    → let log = record_log d A (x ∷ xs) [] in
+      let emitted = take (suc n) (accepted log) in
+      first x emitted × (record_log d A emitted [] ≡ all_yes emitted)
+stable_output d A n x xs =
+    let log = record_log d A (x ∷ xs) [] in
+    let emitted = take (suc n) (accepted log) in
+    let R = recorded d A (x ∷ xs) [] in
+    let S = prefix_ok d (suc n) (accepted log) [] (project d log [] R) in
+    (top_kept d n x _ _ R,
+     subst (λ ys. record_log d A ys [] ≡ all_yes emitted) (names emitted)
+        (recover d A (all_yes emitted) [] S))

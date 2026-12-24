@@ -1,0 +1,333 @@
+-- One attempt to restore a saturated threefold derivative. The read
+-- prefix can end on any failed site. No receipt for a later site is needed.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainSweep as X
+from Physics use accumulate, product, same, unit, zero
+from RattleFloats.Ieee use Float, canonicalize, fin, finite, inf, nan
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Site : Type 0
+Site = ℕ × Float × Float × Float
+
+abbrev pub Reply : Type 0
+Reply = N.strain_write_result
+
+abbrev pub ids : List Site → List ℕ
+ids [] = []
+ids (e ∷ es) = e.0 ∷ ids es
+
+abbrev saved : G.Coordinate → Reply → Float
+saved a r = G.pick a r.4 r.5 r.6
+
+abbrev pub Write : Float → Float → X.Field → Site → Reply → Type 0
+Write w rate g e r =
+    N.strain_write w rate e.1 e.2 e.3 (g G.first e.0) (g G.second e.0) (g G.third e.0) r
+
+abbrev put : X.Field → Site → Reply → X.Field
+put g e r a = Z.store (g a) e.0 (saved a r)
+
+abbrev pub Sequential : Float → Float → X.Field → List Site → List Reply → Type 0
+Sequential w rate g [] [] = Unit
+Sequential w rate g (e ∷ es) (r ∷ rs) =
+    Write w rate g e r × Sequential w rate (put g e r) es rs
+Sequential _ _ _ _ _ = ⊥
+
+abbrev pub updated : X.Field → List Site → List Reply → X.Field
+updated g (e ∷ es) (r ∷ rs) = updated (put g e r) es rs
+updated g _ _ = g
+
+abbrev ok : Reply → Bool
+ok r = finite r.4 && finite r.5 && finite r.6
+
+abbrev pub Trial : Float → Float → X.Field → List Site → List Reply → Type 0
+Trial w rate g [] [] = Unit
+Trial w rate g (e ∷ es) (r ∷ rs) =
+    Write w rate g e r × cond (ok r) (Trial w rate g es rs) (rs ≡ [])
+Trial _ _ _ _ _ = ⊥
+
+-- The private scratch field records the tentative writes. An unsuccessful
+-- return exposes only the original buffer, including after a late error.
+abbrev pub attempt : X.Field → X.Field → List Site → List Reply → Bool × X.Field
+attempt g p [] [] = (true, p)
+attempt g p (e ∷ es) (r ∷ rs) =
+    cond (ok r) (attempt g (put p e r) es rs) (false, g)
+attempt g _ _ _ = (false, g)
+
+-- The independent prediction uses only the initial field and operands.
+abbrev delta : Float → Float → Site → G.Coordinate → Float
+delta w rate e a = product (product w rate) (G.pick a e.1 e.2 e.3)
+
+abbrev pub expected : Float → Float → X.Field → Site → G.Coordinate → Float
+expected w rate g e a = accumulate (g a e.0) (delta w rate e a)
+
+abbrev live : Float → Float → X.Field → Site → Bool
+live w rate g e =
+    let v = expected w rate g e in
+    finite (v G.first) && finite (v G.second) && finite (v G.third)
+
+abbrev pub complete : Float → Float → X.Field → List Site → Bool
+complete w rate g [] = true
+complete w rate g (e ∷ es) = live w rate g e && complete w rate g es
+
+-- Replacing a NaN payload does not affect any of the three operations.
+times : (x j : Float) → product (canonicalize x) j ≡ product x j
+times (nan _ _ _) j = refl
+times (inf _) j = refl
+times (fin _ _ _) j = refl
+
+left : (g x : Float) → accumulate (canonicalize g) x ≡ accumulate g x
+left (nan _ _ _) x = refl
+left (inf _) x = refl
+left (fin _ _ _) x = refl
+
+right : (g x : Float) → accumulate g (canonicalize x) ≡ accumulate g x
+right (nan _ _ _) (nan _ _ _) = refl
+right (inf _) (nan _ _ _) = refl
+right (fin _ _ _) (nan _ _ _) = refl
+right g (inf _) = refl
+right g (fin _ _ _) = refl
+
+axis : (w rate j old f x z : Float) → same f (product w rate) → same x (product f j) →
+    same z (accumulate old x) → same z (accumulate old (product (product w rate) j))
+axis w rate j old f x z factor change value =
+    let scaled = sym (times f j) ∙ ap (λ t. product t j) factor ∙ times (product w rate) j in
+    let step = change ∙ ap canonicalize scaled in
+    let next = sym (right old x) ∙ ap (accumulate old) step ∙ right old (product (product w rate) j) in
+    value ∙ ap canonicalize next
+
+pub component : (w rate : Float) (g : X.Field) (e : Site) (r : Reply) →
+    Write w rate g e r → (a : G.Coordinate) → same (saved a r) (expected w rate g e a)
+component w rate g e r post G.first =
+    axis w rate e.1 (g G.first e.0) r.0 r.1 r.4 post.0 post.1 post.4
+component w rate g e r post G.second =
+    axis w rate e.2 (g G.second e.0) r.0 r.2 r.5 post.0 post.2 post.5
+component w rate g e r post G.third =
+    axis w rate e.3 (g G.third e.0) r.0 r.3 r.6 post.0 post.3 post.6
+
+kind : (x : Float) → finite (canonicalize x) ≡ finite x
+kind (fin _ _ _) = refl
+kind (nan _ _ _) = refl
+kind (inf _) = refl
+
+test : (x y : Float) → same x y → finite x ≡ finite y
+test x y link = sym (kind x) ∙ ap finite link ∙ kind y
+
+pub decision : (w rate : Float) (g : X.Field) (e : Site) (r : Reply) →
+    Write w rate g e r → ok r ≡ live w rate g e
+decision w rate g e r post =
+    let link = component w rate g e r post in
+    let check = λ (a : G.Coordinate). test (saved a r) (expected w rate g e a) (link a) in
+    λ i. check G.first i && check G.second i && check G.third i
+
+cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+abbrev Fresh : X.Field → X.Field → List Site → Type 0
+Fresh g p es = (a : G.Coordinate) (i : ℕ) → I.Has i (ids es) → p a i ≡ g a i
+
+advance : (g p : X.Field) (e : Site) (es : List Site) (r : Reply) →
+    I.Distinct (ids (e ∷ es)) → Fresh g p (e ∷ es) → Fresh g (put p e r) es
+advance g p e es r separate fresh a i later =
+    Z.frame (p a) e.0 (saved a r) i
+        (λ eq. separate.0 (subst (λ j. I.Has j (ids es)) eq later)) ∙ fresh a i (inr later)
+
+-- An all-finite trial can be read as a sequential trace only because
+-- the unwritten sites are distinct from all prior scratch writes.
+pub prefix : (w rate : Float) (g p : X.Field) (es : List Site) (rs : List Reply) →
+    I.Distinct (ids es) → Fresh g p es → Trial w rate g es rs →
+    ((complete w rate g es ≡ true) × (attempt g p es rs ≡ (true, updated p es rs)) ×
+        Sequential w rate p es rs) ⊎
+    ((complete w rate g es ≡ false) × (attempt g p es rs ≡ (false, g)))
+prefix w rate g p [] [] separate fresh read = inl (refl, refl, tt)
+prefix w rate g p [] (r ∷ rs) separate fresh never = absurd never
+prefix w rate g p (e ∷ es) [] separate fresh never = absurd never
+prefix w rate g p (e ∷ es) (r ∷ rs) separate fresh read =
+    let link = decision w rate g e r read.0 in
+    elim (cases (ok r)) [
+      | inr off ↦ inr (rw (← link, off) refl, rw off refl)
+      | inl on ↦
+          let later = advance g p e es r separate fresh in
+          let item : Write w rate p e r =
+              rw (fresh G.first e.0 (inl refl), fresh G.second e.0 (inl refl),
+                  fresh G.third e.0 (inl refl)) read.0 in
+          let tail = prefix w rate g (put p e r) es rs separate.1 later (rw on at read.1) in
+          elim tail [
+            | inl done ↦ inl (rw (← link, on) done.0, rw on done.1, (item, done.2))
+            | inr failed ↦ inr (rw (← link, on) failed.0, rw on failed.1)
+          ]
+    ]
+
+-- A per-index history uses the input Jacobian, not the returned changes.
+abbrev pub writes : Float → Float → G.Coordinate → List Site → List Z.Write
+writes w rate a [] = []
+writes w rate a (e ∷ es) = (e.0, Z.plus (delta w rate e a)) ∷ writes w rate a es
+
+abbrev Related : Z.Field → Z.Field → Type 0
+Related u v = (i : ℕ) → same (u i) (v i)
+
+select : (b : Bool) (x y p q : Float) → same x y → same p q →
+    same (cond b x p) (cond b y q)
+select true x y p q matched old = matched
+select false x y p q matched old = old
+
+step : (w rate : Float) (g : X.Field) (e : Site) (r : Reply) (a : G.Coordinate)
+    (v : Z.Field) → Write w rate g e r → Related (g a) v →
+    Related (put g e r a) (Z.issue v (e.0, Z.plus (delta w rate e a)))
+step w rate g e r a v post old i =
+    let u = g a e.0 in let t = v e.0 in let z = delta w rate e a in
+    let change = sym (left u z) ∙ ap (λ b. accumulate b z) (old e.0) ∙ left t z in
+    let value = component w rate g e r post a ∙ ap canonicalize change in
+    select (eqb i e.0) (saved a r) (accumulate t z) (g a i) (v i) value (old i)
+
+ordered : (w rate : Float) (g : X.Field) (es : List Site) (rs : List Reply)
+    (a : G.Coordinate) (v : Z.Field) → Sequential w rate g es rs → Related (g a) v →
+    Related (updated g es rs a) (Z.execute v (writes w rate a es))
+ordered w rate g [] [] a v calls old = old
+ordered w rate g [] (r ∷ rs) a v never old = absurd never
+ordered w rate g (e ∷ es) [] a v never old = absurd never
+ordered w rate g (e ∷ es) (r ∷ rs) a v calls old =
+    ordered w rate (put g e r) es rs a (Z.issue v (e.0, Z.plus (delta w rate e a)))
+        calls.1 (step w rate g e r a v calls.0 old)
+
+abbrev pub History : Float → Float → X.Field → List Site → X.Field → Type 0
+History w rate g es out = (a : G.Coordinate) (i : ℕ) →
+    same (out a i) (Z.fold (g a i) (Z.history i (writes w rate a es)))
+
+pub history : (w rate : Float) (g : X.Field) (es : List Site) (rs : List Reply) →
+    Sequential w rate g es rs → History w rate g es (updated g es rs)
+history w rate g es rs calls a i =
+    ordered w rate g es rs a (g a) calls (λ j. refl) i ∙
+    ap canonicalize (Z.project i (g a) (writes w rate a es))
+
+-- Follow the return value of the trial, including the buffer it exposes.
+abbrev pub Run : Float → Float → X.Field → List Site → List Reply → List Reply → Type 0
+Run w rate g es rs zs =
+    let p = attempt g g es rs in
+    Trial w rate g es rs × cond p.0 (zs ≡ []) (Sequential w zero p.1 es zs)
+
+abbrev pub final : X.Field → List Site → List Reply → List Reply → X.Field
+final g es rs zs =
+    let p = attempt g g es rs in cond p.0 p.1 (updated p.1 es zs)
+
+abbrev pub Choice : Float → Float → X.Field → List Site → List Reply → List Reply → Type 0
+Choice w rate g es rs zs =
+    let out = final g es rs zs in
+    ((complete w rate g es ≡ true) × (attempt g g es rs ≡ (true, updated g es rs)) ×
+        (zs ≡ []) × Sequential w rate g es rs × (out ≡ updated g es rs) × History w rate g es out) ⊎
+    ((complete w rate g es ≡ false) × (attempt g g es rs ≡ (false, g)) ×
+        Sequential w zero g es zs × (out ≡ updated g es zs) × History w zero g es out)
+
+pub transaction : (w rate : Float) (g : X.Field) (es : List Site) (rs zs : List Reply) →
+    I.Distinct (ids es) → Run w rate g es rs zs → Choice w rate g es rs zs
+transaction w rate g es rs zs separate run =
+    let finish = λ (p : Bool × X.Field). cond p.0 p.1 (updated p.1 es zs) in
+    let after = λ (p : Bool × X.Field). cond p.0 (zs ≡ []) (Sequential w zero p.1 es zs) in
+    elim (prefix w rate g g es rs separate (λ a i h. refl) run.0) [
+      | inl done ↦
+          let result = ap finish done.1 in
+          inl (done.0, done.1, subst after done.1 run.1, done.2, result,
+              subst (History w rate g es) (sym result) (history w rate g es rs done.2))
+      | inr failed ↦
+          let result = ap finish failed.1 in
+          let replay = subst after failed.1 run.1 in
+          inr (failed.0, failed.1, replay, result,
+              subst (History w zero g es) (sym result) (history w zero g es zs replay))
+    ]
+
+abbrev slot : ℕ → Float × Float × Float → Site
+slot i j = (i, j.0, j.1, j.2)
+
+abbrev pub row : ℕ × ℕ × ℕ × ℕ → N.dihedral_jacobian_result → List Site
+row k j = [ slot k.0 j.5, slot k.1 j.8, slot k.2 j.9, slot k.3 j.6 ]
+
+pub four : (w rate : Float) (g : X.Field) (k : ℕ × ℕ × ℕ × ℕ)
+    (j : N.dihedral_jacobian_result) (rs zs : List Reply) →
+    I.Distinct [ k.0, k.1, k.2, k.3 ] → Run w rate g (row k j) rs zs →
+    Choice w rate g (row k j) rs zs
+four w rate g k j rs zs separate run = transaction w rate g (row k j) rs zs separate run
+
+-- Synthetic write inputs. The test concerns the update interface only.
+-- The last product is finite in both cases. Changing only the incoming
+-- z of site 3 makes the twelfth addition overflow.
+abbrev half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev slope : Float
+slope = fin false 1 (pos 1020)
+
+abbrev huge : Float
+huge = fin false 1 (pos 1023)
+
+abbrev start : Float → X.Field
+start x G.first i = fin true 0 (pos 0)
+start x G.second i = zero
+start x G.third i = cond (eqb i 3) x zero
+
+abbrev jac : N.dihedral_jacobian_result
+jac = (zero, zero, zero, zero, zero, (unit, unit, unit), (unit, unit, fin false 1 (pos 4)),
+       (zero, zero, zero), (fin false 1 (pos 1), unit, unit), (fin false 1 (pos 2), unit, unit))
+
+abbrev sites : List Site
+sites = row (0, 1, 2, 3) jac
+
+abbrev call : Float → X.Field → ℕ → Float × Float × Float → Reply
+call rate g i j =
+    let f = product half rate in
+    let x = product f j.0 in let y = product f j.1 in let z = product f j.2 in
+    (f, x, y, z, accumulate (g G.first i) x, accumulate (g G.second i) y,
+        accumulate (g G.third i) z)
+
+abbrev replies : Float → X.Field → List Reply
+replies rate g =
+    [ call rate g 0 jac.5, call rate g 1 jac.8, call rate g 2 jac.9, call rate g 3 jac.6 ]
+
+pub late_failure :
+    let g = start huge in let rs = replies slope g in let zs = replies zero g in
+    let d = call slope g 3 jac.6 in let out = final g sites rs zs in
+    Run half slope g sites rs zs × Choice half slope g sites rs zs ×
+    (d.3 ≡ huge) × (finite d.4 ≡ true) × (finite d.5 ≡ true) × (d.6 ≡ inf false) ×
+    (complete half slope g sites ≡ false) × (attempt g g sites rs ≡ (false, g)) ×
+    (out G.first 0 ≡ zero) × (out G.third 3 ≡ huge)
+late_failure =
+    let g = start huge in let rs = replies slope g in let zs = replies zero g in
+    let trial : Trial half slope g sites rs =
+        ((refl, refl, refl, refl, refl, refl, refl),
+         ((refl, refl, refl, refl, refl, refl, refl),
+          ((refl, refl, refl, refl, refl, refl, refl),
+           ((refl, refl, refl, refl, refl, refl, refl), refl)))) in
+    let replay : Sequential half zero g sites zs =
+        ((refl, refl, refl, refl, refl, refl, refl),
+         ((refl, refl, refl, refl, refl, refl, refl),
+          ((refl, refl, refl, refl, refl, refl, refl),
+           ((refl, refl, refl, refl, refl, refl, refl), tt)))) in
+    let run : Run half slope g sites rs zs = (trial, replay) in
+    let distinct = I.indices_distinct 0 [ true, true, true, true ] in
+    (run, four half slope g (0, 1, 2, 3) jac rs zs distinct run,
+     refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub neighbor :
+    let g = start zero in let rs = replies slope g in let out = final g sites rs [] in
+    Run half slope g sites rs [] × Choice half slope g sites rs [] ×
+    (complete half slope g sites ≡ true) × ((attempt g g sites rs).0 ≡ true) ×
+    (out G.first 0 ≡ fin false 1 (pos 1019)) × (out G.first 1 ≡ slope) ×
+    (out G.first 2 ≡ fin false 1 (pos 1021)) × (out G.third 3 ≡ huge)
+neighbor =
+    let g = start zero in let rs = replies slope g in
+    let trial : Trial half slope g sites rs =
+        ((refl, refl, refl, refl, refl, refl, refl),
+         ((refl, refl, refl, refl, refl, refl, refl),
+          ((refl, refl, refl, refl, refl, refl, refl),
+           ((refl, refl, refl, refl, refl, refl, refl), tt)))) in
+    let run : Run half slope g sites rs [] = (trial, refl) in
+    let distinct = I.indices_distinct 0 [ true, true, true, true ] in
+    (run, four half slope g (0, 1, 2, 3) jac rs [] distinct run, refl, refl, refl, refl, refl, refl)

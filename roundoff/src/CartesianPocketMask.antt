@@ -1,0 +1,118 @@
+-- Receptor selection uses closed binary64 planes. The later distance
+-- cutoff is a separate, strict test on a ligand/receptor pair.
+from Prim.Native.Nat use ℕ, suc
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridRead as T
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.GradientNative as N
+from Physics use accumulate, diff
+from RattleFloats.Ieee use Float, fin, le
+from RattleFloats.Proofs.Bounds use true_of_T, val_mono
+from RattleFloats.Proofs.FloatOps use le_iff
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from std.Bool use Bool, and-eq-true_iff, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub eight : Float
+eight = fin false 1 (pos 3)
+
+abbrev pub Closed : Float → Float → Float → Type 0
+Closed low high x =
+    (val (diff low eight) ≤ val x) × (val x ≤ val (accumulate high eight))
+
+pub pocket_closed : (low high x : Float) (b : Bool)
+    → N.pocket_axis low high x b
+    → IsFinite (diff low eight) → IsFinite (accumulate high eight) → IsFinite x
+    → ((b ≡ true → Closed low high x) × (Closed low high x → b ≡ true))
+pocket_closed low high x b call lo hi X =
+    let l = diff low eight in
+    let h = accumulate high eight in
+    let both = and-eq-true_iff (le l x) (le x h) in
+    (λ ok. let pair = both.0 (sym call ∙ ok) in
+              (val_mono l x lo X pair.0, val_mono x h X hi pair.1),
+     λ pair. call ∙ both.1 (true_of_T _ ((le_iff l x lo X).1 pair.0),
+                            true_of_T _ ((le_iff x h X hi).1 pair.1)))
+
+-- Independent reference uses the exact same planes as grid construction.
+abbrev pub inside : T.Pocket → G.Origin → Bool
+inside p v =
+    let l = T.origin p in
+    let h = T.endpoint p in
+    (le l.0 v.0 && le v.0 h.0) &&
+    ((le l.1 v.1 && le v.1 h.1) && (le l.2 v.2 && le v.2 h.2))
+
+abbrev pub Answers : Type 0
+Answers = Bool × Bool × Bool
+
+abbrev pub Axes : T.Pocket → G.Origin → Answers → Type 0
+Axes p v a =
+    N.pocket_axis p.low.0 p.high.0 v.0 a.0 ×
+    (a.0 ≡ true → N.pocket_axis p.low.1 p.high.1 v.1 a.1 ×
+    (a.1 ≡ true → N.pocket_axis p.low.2 p.high.2 v.2 a.2))
+
+abbrev pub all : Answers → Bool
+all a = a.0 && (a.1 && a.2)
+
+step : (a b c d : Bool) → a ≡ b → (a ≡ true → c ≡ d) → a && c ≡ b && d
+step false b c d first rest = ap (λ t. t && d) first
+step true b c d first rest = rest refl ∙ ap (λ t. t && d) first
+
+pub point_bound : (p : T.Pocket) (v : G.Origin) (a : Answers)
+    → Axes p v a → all a ≡ inside p v
+point_bound p v a calls =
+    step a.0 _ (a.1 && a.2) _ calls.0 (λ x.
+        let rest = calls.1 x in
+        step a.1 _ a.2 _ rest.0 rest.1)
+
+-- input.rs skips the call for kind zero. Both lists use false in its
+-- otherwise unobserved second field and still advance the original index.
+abbrev pub atoms : R.Model → T.Pocket → ℕ → List ℕ → List M.Atom
+atoms m p i [] = []
+atoms m p i (k ∷ ks) =
+    (k, cond (not (eqb k 0)) (inside p (T.xyz (m.receptor i))) false) ∷
+    atoms m p (suc i) ks
+
+abbrev pub returned : ℕ → List ℕ → (ℕ → Answers) → List M.Atom
+returned i [] rs = []
+returned i (k ∷ ks) rs =
+    (k, cond (not (eqb k 0)) (all (rs i)) false) ∷ returned (suc i) ks rs
+
+abbrev pub Calls : R.Model → T.Pocket → ℕ → List ℕ → (ℕ → Answers) → Type 0
+Calls m p i [] rs = Unit
+Calls m p i (k ∷ ks) rs =
+    (not (eqb k 0) ≡ true → Axes p (T.xyz (m.receptor i)) (rs i)) ×
+    Calls m p (suc i) ks rs
+
+used : (b x y : Bool) → (b ≡ true → x ≡ y) → cond b x false ≡ cond b y false
+used false x y f = refl
+used true x y f = f refl
+
+pub bound : (m : R.Model) (p : T.Pocket) (i : ℕ) (kinds : List ℕ) (rs : ℕ → Answers)
+    → Calls m p i kinds rs → returned i kinds rs ≡ atoms m p i kinds
+bound m p i [] rs calls = refl
+bound m p i (k ∷ ks) rs calls =
+    let v = T.xyz (m.receptor i) in
+    let bit = used (not (eqb k 0)) (all (rs i)) (inside p v)
+           (λ keep. point_bound p v (rs i) (calls.0 keep)) in
+    ap (λ b. (k, b) ∷ returned (suc i) ks rs) bit ∙
+    ap (λ tail. (k, cond (not (eqb k 0)) (inside p v) false) ∷ tail)
+        (bound m p (suc i) ks rs calls.1)
+
+pub roster_bound : (m : R.Model) (p : T.Pocket) (kinds : List ℕ) (rs : ℕ → Answers)
+    → Calls m p 0 kinds rs →
+      M.heavy (returned 0 kinds rs) ≡ I.indices 0 (M.mask (atoms m p 0 kinds))
+roster_bound m p kinds rs calls =
+    ap M.heavy (bound m p 0 kinds rs calls) ∙ M.positions (atoms m p 0 kinds)
+
+-- fl(2^-51 - 8) = -8, while adding 8 to x first gives zero.
+pub moved_padding :
+    let low = fin false 1 (negsuc 50) in
+    let x = fin true 1 (pos 3) in
+    N.pocket_axis low eight x true × (le low (accumulate x eight) ≡ false)
+moved_padding = (refl, refl)

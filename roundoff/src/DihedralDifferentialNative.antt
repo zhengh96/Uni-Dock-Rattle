@@ -1,0 +1,121 @@
+-- A real contraction of the twelve returned words. No floating-point dot
+-- with the trial velocity and no evaluation of the host atan2 is assumed.
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular, Velocity
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralCenter as C
+use DockRoundoff.DihedralCenterBounds as R
+from DockRoundoff.DihedralDifferential use embed, reference
+from DockRoundoff.DihedralDifferentialPlane use V, dot, minus, negate, plus, scale
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle, dihedral_derivative
+use DockRoundoff.DihedralEnds as E
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-sub
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Analysis.Partial use DerivAt
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.Size use ≤±-abs, ≤±-mul
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+abbrev pub Word : Type 0
+Word = Float × Float × Float
+
+abbrev pub point : Word → V
+point p = (real p.0, real p.1, real p.2)
+
+edge : (a b : Word) (x y : V) → x ≡ point a → y ≡ point b → minus y x ≡ embed (T.delta a b)
+edge a b x y p q =
+    (λ i. minus (q i) (p i)) ∙ sym (λ i.
+        (rat-sub (val b.0) (val a.0) i, rat-sub (val b.1) (val a.1) i, rat-sub (val b.2) (val a.2) i))
+
+abbrev pub size : V → ℝ
+size p = abs p.0 + abs p.1 + abs p.2
+
+abbrev pub budget : V → V → V → V → ℝ
+budget p h k r = rat (bit 36) * (size p + size r) + rat (bit 31) * (size h + size k)
+
+abbrev pub contraction : N.dihedral_jacobian_result → V → V → V → V → ℝ
+contraction J p h k r = dot (point J.5) p + dot (point J.8) h + dot (point J.9) k + dot (point J.6) r
+
+row : (j a p : V) (e : ℝ) →
+    abs (j.0 - a.0) ≤ e → abs (j.1 - a.1) ≤ e → abs (j.2 - a.2) ≤ e →
+    dot j p - dot a p ≤± e * size p
+row j a p e x y z =
+    let facts = ≤±-mul _ _ _ _ (of_abs_le _ _ x) (≤±-abs p.0)
+        & ≤±-mul _ _ _ _ (of_abs_le _ _ y) (≤±-abs p.1)
+        & ≤±-mul _ _ _ _ (of_abs_le _ _ z) (≤±-abs p.2) in
+    lin facts (reify atom) unfold follows in tt
+
+combine : (J : N.dihedral_jacobian_result) (a b c d p h k r : V) →
+    dot (point J.5) p - dot a p ≤± rat (bit 36) * size p →
+    dot (point J.8) h - dot b h ≤± rat (bit 31) * size h →
+    dot (point J.9) k - dot c k ≤± rat (bit 31) * size k →
+    dot (point J.6) r - dot d r ≤± rat (bit 36) * size r →
+    abs (contraction J p h k r - (dot a p + dot b h + dot c k + dot d r)) ≤ budget p h k r
+combine J a b c d p h k r first second third last =
+    let facts = first & second & third & last in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub ideal : D.Points → D.Frame → V → V → V → V → ℝ
+ideal x f p h k r =
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    reference (T.delta a b) (T.delta b c) (T.delta c d) p h k r
+
+pub estimate : (x : D.Points) (f : D.Frame) (firstDot lastDot : Float) (J : N.dihedral_jacobian_result)
+    (p h k r : V) → T.Domain x f → D.Native x f →
+    A.ordered f.result.0 f.result.1 firstDot → A.ordered f.result.2 f.result.1 lastDot →
+    A.Jacobian f firstDot lastDot J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ Q.nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    abs (contraction J p h k r - ideal x f p h k r) ≤ budget p h k r
+estimate x f firstDot lastDot J p h k r dom frame i j jac lo hi left right =
+    let ends = E.ends x f firstDot lastDot J dom frame jac lo hi left right in
+    let mid = C.center x f firstDot lastDot J dom frame i j jac lo hi left right in
+    let a = x f.ids.0 in let b = x f.ids.1 in let c = x f.ids.2 in let d = x f.ids.3 in
+    let u = T.delta a b in let v = T.delta b c in let w = T.delta c d in
+    let L = sqrt (rat {R = ℝ} (T.square v)) in
+    let X = C.endpoint (neg L) (T.left_normal x f) in let Z = C.endpoint L (T.right_normal x f) in
+    let K = minus (scale (rat (R.ratio u v)) X) (scale (rat (R.ratio w v)) Z) in
+    let B = negate (plus X K) in let H = minus K Z in
+    combine J X B H Z p h k r
+        (row (point J.5) X p _ ends.0.0.1 ends.0.1.1 ends.0.2.1)
+        (row (point J.8) B h _ mid.0.0.1 mid.1.0.1 mid.2.0.1)
+        (row (point J.9) H k _ mid.0.1.1 mid.1.1.1 mid.2.1.1)
+        (row (point J.6) Z r _ ends.1.0.1 ends.1.1.1 ends.1.2.1)
+
+mod _ {κ} {Domain : ℝ → Type κ} where
+  pub measured : (a b c d : Curve) (ok : Regular (ray c b))
+      (cut : Admissible (ray b a) (ray c b) (ray d c) ok) (t : ℝ) (z : Domain t)
+      (x : D.Points) (f : D.Frame) (firstDot lastDot : Float) (J : N.dihedral_jacobian_result) (p h k r : V) →
+      a t z ≡ point (x f.ids.0) → b t z ≡ point (x f.ids.1) →
+      c t z ≡ point (x f.ids.2) → d t z ≡ point (x f.ids.3) →
+      Velocity a t z p → Velocity b t z h → Velocity c t z k → Velocity d t z r →
+      T.Domain x f → D.Native x f →
+      A.ordered f.result.0 f.result.1 firstDot → A.ordered f.result.2 f.result.1 lastDot →
+      A.Jacobian f firstDot lastDot J →
+      let q = T.exact x f in
+      Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ Q.nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+      DerivAt (angle (ray b a) (ray c b) (ray d c) ok cut) t z (ideal x f p h k r) ×
+      (abs (contraction J p h k r - ideal x f p h k r) ≤ budget p h k r)
+  measured a b c d ok cut t z x f firstDot lastDot J p h k r A0 B0 C0 D0 da db dc dd dom frame i j jac lo hi left right =
+      let aa = x f.ids.0 in let bb = x f.ids.1 in let cc = x f.ids.2 in let dd0 = x f.ids.3 in
+      let q = T.exact x f in
+      let pos : Q.𝟘 <ᵣ q.0 = S.lin lo (reify S.atom) unfold S.follows in tt in
+      let fl : Q.𝟘 <ᵣ q.1 = S.lin left (reify S.atom) unfold S.follows in tt in
+      let fr : Q.𝟘 <ᵣ q.2 = S.lin right (reify S.atom) unfold S.follows in tt in
+      (dihedral_derivative a b c d ok cut t z (T.delta aa bb) (T.delta bb cc) (T.delta cc dd0)
+          p h k r (edge aa bb _ _ A0 B0) (edge bb cc _ _ B0 C0) (edge cc dd0 _ _ C0 D0)
+          pos fl fr da db dc dd,
+       estimate x f firstDot lastDot J p h k r dom frame i j jac lo hi left right)

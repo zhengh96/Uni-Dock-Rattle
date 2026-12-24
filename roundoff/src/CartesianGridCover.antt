@@ -1,0 +1,111 @@
+-- Successful conversions of two actual sites sharing the stored origin.
+-- The conclusion concerns one receptor occurrence and one in-range bucket.
+from Prim.Native.Nat use ◌≤◌ as ◌≤ₙ◌
+use Contact as C
+use DockRoundoff.CartesianGridAxis as A
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridGuard as G
+use DockRoundoff.CartesianGridHits as H
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridPush as P
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as S
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use nat, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use square_nonneg
+from std.Bool use Bool, false, true
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub Reading : Type 0
+Reading = N.shifted_tick_result × N.grid_index_result
+
+abbrev pub Passed : Float → Float → Reading → Type 0
+Passed a o w =
+    IsFinite a × IsFinite o × N.shifted_tick a o w.0 ×
+    N.grid_index w.0.0 w.0.1 w.1 × (w.1.0 ≡ true)
+
+pub accurate : (a o : Float) (w : Reading) → Passed a o w → A.Accurate a o w.1.1
+accurate a o w h = (G.from_source a o w.0 w.1 h.0 h.1 h.2 h.3 h.4).4
+
+abbrev pub Triple : Type 0
+Triple = Reading × Reading × Reading
+
+abbrev pub point : Triple → C.Point
+point w = (w.0.1.1, w.1.1.1, w.2.1.1)
+
+abbrev pub Source : T.Prepared → S.Origin → Triple → Triple → Type 0
+Source p o r q =
+    Passed p.rx o.0 r.0 × Passed p.ry o.1 r.1 × Passed p.rz o.2 r.2 ×
+    Passed p.lx o.0 q.0 × Passed p.ly o.1 q.1 × Passed p.lz o.2 q.2
+
+enabled : (b : Bool) → ¬ (b ≡ false) → b ≡ true
+enabled true _ = refl
+enabled false h = absurd (h refl)
+
+-- A missed window places the sites at least 8 angstroms apart on this axis.
+pub window : (r l o : Float) (u v : Reading) → Passed r o u → Passed l o v
+    → (val l - val r) * (val l - val r) < nat 64 → W.window u.1.1 v.1.1 ≡ true
+window r l o u v Rr Ll near =
+    let x = u.1.1 in
+    let y = v.1.1 in
+    let miss : ¬ (W.window x y ≡ false) =
+        λ off.
+        let far : ¬ (C.gap x y ≤ₙ 8000002) =
+            λ small. W.window_miss x y off (C.fine_range x y small) in
+        let h = A.by_error r l o x y 8000000 (accurate r o u Rr) (accurate l o v Ll) omega in
+        let sq = R.lower_square (A.angstrom 8000000) (val l - val r) h in
+        near (lin sq (reify atom) unfold follows in tt) in
+    enabled (W.window x y) miss
+
+pub axis : (r l o : Float) (u v : Reading) → Passed r o u → Passed l o v
+    → let b = A.bound u.1.1 v.1.1 in b * b ≤ (val l - val r) * (val l - val r)
+axis r l o u v Rr Ll =
+    let x = u.1.1 in
+    let y = v.1.1 in
+    R.lower_square (A.bound x y) (val l - val r)
+        (A.by_error r l o x y (C.separation x (C.fine y))
+            (accurate r o u Rr) (accurate l o v Ll) (C.cell_lower x y))
+
+pub raster : (p : T.Prepared) (o : S.Origin) (r q : Triple)
+    → Source p o r q → T.square p < nat 64 → W.raster (point r) (point q) ≡ true
+raster p o r q h near =
+    let x = point r in
+    let y = point q in
+    let u = axis p.rx p.lx o.0 r.0 q.0 h.0 h.3 in
+    let v = axis p.ry p.ly o.1 r.1 q.1 h.1 h.4 in
+    let w = axis p.rz p.lz o.2 r.2 q.2 h.2 h.5 in
+    let miss : ¬ (W.raster x y ≡ false) =
+        λ off.
+        let far = S.raster_far (C.separation x.0 (C.fine y.0))
+            (C.separation x.1 (C.fine y.1)) (C.separation x.2 (C.fine y.2)) off in
+        near (lin (u & v & w & far) (reify atom) unfold follows in tt) in
+    enabled (W.raster x y) miss
+
+pub wanted : (p : T.Prepared) (o : S.Origin) (r q : Triple)
+    → Source p o r q → T.square p < nat 64 → H.Wanted (point r) (point q)
+wanted p o r q h near =
+    let dx = square_nonneg ℚ_algebra (val p.lx - val p.rx) in
+    let dy = square_nonneg ℚ_algebra (val p.ly - val p.ry) in
+    let dz = square_nonneg ℚ_algebra (val p.lz - val p.rz) in
+    (window p.rx p.lx o.0 r.0 q.0 h.0 h.3
+        (λ far. near (lin (far & dy & dz) (reify atom) unfold follows in tt)),
+     window p.ry p.ly o.1 r.1 q.1 h.1 h.4
+        (λ far. near (lin (dx & far & dz) (reify atom) unfold follows in tt)),
+     window p.rz p.lz o.2 r.2 q.2 h.2 h.5
+        (λ far. near (lin (dx & dy & far) (reify atom) unfold follows in tt)),
+     raster p o r q h near)
+
+pub contact_push : (p : T.Prepared) (o : S.Origin) (r q : Triple) (n : C.Point)
+    → Source p o r q → T.square p < nat 64 → L.Inside n (B.cells (point q))
+    → (xs : F.Bucket) → P.build_one n (point r) (point q) p.right_index xs
+        ≡ xs ++ (p.right_index ∷ [])
+contact_push p o r q n h near inside =
+    P.one_push n (point r) (point q) p.right_index inside (wanted p o r q h near)

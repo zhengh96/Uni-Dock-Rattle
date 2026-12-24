@@ -1,0 +1,29 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+ghost { use Rattle.core.specs.Numbers.Elementary as Elementary };
+
+/// Two Vina Gaussian terms at surface separation d in angstroms.
+/// Return the arguments and exponential witnesses before the weighted
+/// components, energy (kcal/mol) and derivative (kcal/mol/angstrom).
+#[inline(never)]
+#[total]
+pub fn gaussian_pair(d: f64, a: f64, b: f64) -> (f64, f64, f64, f64, f64, f64, f64, f64)
+    ensures argument_one { specs.same result.0 (specs.first_exponent d) }
+    ensures argument_two { specs.same result.1 (specs.second_exponent d) }
+    ensures first_exp { Elementary.Near64 (Elementary.exp result.0) result.2 }
+    ensures second_exp { Elementary.Near64 (Elementary.exp result.1) result.3 }
+    ensures first_component { specs.same result.4 (specs.weighted a result.2) }
+    ensures second_component { specs.same result.5 (specs.weighted b result.3) }
+    ensures energy { specs.same result.6 (specs.gauss_sum a b result.2 result.3) }
+    ensures derivative { specs.same result.7 (specs.gauss_rate d a b result.2 result.3) }
+{
+    let far = d - 3.0;
+    let p = -4.0*d*d;
+    let q = -0.25*far*far;
+    let x = p.exp();
+    let y = q.exp();
+    let g1 = a*x;
+    let g2 = b*y;
+    (p, q, x, y, g1, g2, g1+g2, -8.0*d*g1 - 0.5*far*g2)
+}

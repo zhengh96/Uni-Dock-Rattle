@@ -1,0 +1,133 @@
+-- One bounded Workspace::projected line and its optional reset.
+-- Begin with retry=false, as at initialization or just after a commit.
+-- The State is the incumbent position, gradient and energy, not its Hessian.
+from Prim.Native.Nat use ℕ, suc, zero as nil
+use DockRoundoff.LineTrial as L
+from Physics use product, unit, zero
+from RattleFloats.Ieee use Float, neg
+from RattleFloats.Value use IsFinite
+from native.List use length
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The slot index counts down, so different attempts can have the
+-- same rounded alpha and position but receive different answers.
+pub record Plan : Type 0 where
+    pub alpha : Float
+    pub direction : List Float
+    pub project : ℕ → L.State → List Float → Bool × List Float
+    pub reply : ℕ → List Float → L.Reply
+
+abbrev pub attempt : L.State → Plan → ℕ → Float → L.Trial
+attempt s p i α =
+    let raw = L.shift α s.x p.direction in
+    let point = p.project i s raw in
+    let obs = p.reply i point.1 in
+    record { next = record { x = point.1; g = obs.gradient; energy = obs.energy };
+             returned = point.0 && obs.some; arm = obs.decision }
+
+abbrev pub schedule : ℕ → L.State → Plan → Float → List L.Trial
+schedule nil s p α = []
+schedule (suc n) s p α = attempt s p n α ∷ schedule n s p (product α L.half)
+
+abbrev pub line : L.State → Plan → List L.Trial
+line s p = schedule 24 s p p.alpha
+
+pub budget : (s : L.State) (p : Plan) → length (line s p) ≡ 24
+budget s p = refl
+
+-- The retry direction and its initial step size may differ. Its
+-- projections must start from whatever state the first scan returned.
+abbrev pub extra : ℕ → Plan → L.State → List L.Trial
+extra nil reset s = []
+extra (suc n) reset s = line s reset
+
+abbrev pub resume : (L.State → List L.Trial) → Bool × L.State → Bool × L.State
+resume more (true, s) = (true, s)
+resume more (false, s) = L.scan s (more s)
+
+abbrev pub run : ℕ → L.State → Plan → Plan → Bool × L.State
+run steps s first reset = resume (extra steps reset) (L.scan s (line s first))
+
+-- A reference list independent of the first scan's intermediate state.
+abbrev pub flat : ℕ → L.State → Plan → Plan → List L.Trial
+flat steps s first reset = line s first ++ extra steps reset s
+
+pub splice : (s : L.State) (rows : List L.Trial) (more : L.State → List L.Trial) →
+    resume more (L.scan s rows) ≡ L.scan s (rows ++ more s)
+splice s [] more = refl
+splice s (a ∷ rest) more = go (L.keep s a) (splice s rest more)
+  where
+    go : (k : Bool) → resume more (L.scan s rest) ≡ L.scan s (rest ++ more s) →
+        resume more (cond k (true, a.next) (L.scan s rest)) ≡
+        cond k (true, a.next) (L.scan s (rest ++ more s))
+    go false ih = ih
+    go true ih = refl
+
+-- L.Calls requests no evidence for slots after the first acceptance.
+pub certified : (steps : ℕ) (s : L.State) (first reset : Plan) →
+    IsFinite s.energy → L.Calls s (flat steps s first reset) →
+    L.Outcome s (flat steps s first reset) (run steps s first reset)
+certified steps s first reset finite calls =
+    let xs = flat steps s first reset in
+    let agreement = splice s (line s first) (extra steps reset) in
+    subst (L.Outcome s xs) (sym agreement) (L.ordered s xs finite calls)
+
+pub unchanged : (steps : ℕ) (s : L.State) (first reset : Plan) →
+    L.Calls s (flat steps s first reset) → L.Miss s (flat steps s first reset) →
+    run steps s first reset ≡ (false, s)
+unchanged steps s first reset calls missed =
+    splice s (line s first) (extra steps reset) ∙
+    L.exhausted s (flat steps s first reset) calls missed
+
+-- A previously accepted state, including its gradient and energy, must
+-- survive a later double exhaustion without reverting to the initial one.
+pub retained : (steps : ℕ) (s winner : L.State) (a b c d : Plan) →
+    run steps s a b ≡ (true, winner) →
+    let next = flat (suc steps) winner c d in
+    L.Calls winner next → L.Miss winner next →
+    run (suc steps) (run steps s a b).1 c d ≡ (false, winner)
+retained steps s winner a b c d accepted calls missed =
+    ap (λ v. run (suc steps) v.1 c d) accepted ∙
+    unchanged (suc steps) winner c d calls missed
+
+-- A projection can turn a valid descent into a veto, or replace the
+-- raw full step by a half displacement. Use the post-projection position.
+abbrev start : L.State
+start = record { x = [ zero ]; g = [ unit ]; energy = unit }
+
+abbrev half_step : L.State
+half_step = record { x = [ neg L.half ]; g = [ zero ]; energy = zero }
+
+abbrev plan : Bool → Plan
+plan ok = record { alpha = unit; direction = [ unit ];
+    project = λ i s raw. (ok, [ neg L.half ]);
+    reply = λ i x. record { some = true; energy = zero; gradient = [ zero ]; decision = true } }
+
+pub witness :
+    let blocked = attempt start (plan false) 23 unit in
+    let valid = attempt start (plan true) 23 unit in
+    L.Contract start valid × (L.eligible start valid ≡ true) ×
+    (L.eligible start blocked ≡ false) ×
+    (run 0 start (plan false) (plan true) ≡ (false, start)) ×
+    (run 1 start (plan false) (plan true) ≡ (true, half_step)) ×
+    (run 1 start (plan true) (plan false) ≡ (true, half_step))
+witness = (λ _. refl, refl, refl, refl, refl, refl)
+
+-- A fully checked reset success. Although the discarded slots carry
+-- dummy favorable replies, no contract is needed after the winning slot.
+preface : (n : ℕ) (α : Float) (tail : List L.Trial) → L.Calls start tail →
+    L.Calls start (schedule n start (plan false) α ++ tail)
+preface nil α tail calls = calls
+preface (suc n) α tail calls =
+    (λ _. refl, λ _. preface n (product α L.half) tail calls)
+
+pub reset_hit :
+    let rows = flat 1 start (plan false) (plan true) in
+    L.Calls start rows × L.Outcome start rows (true, half_step)
+reset_hit =
+    let ok : L.Calls start (line start (plan true)) =
+        (λ _. refl, λ bad. absurd (true≢false bad)) in
+    let log = preface 24 unit (line start (plan true)) ok in
+    (log, certified 1 start (plan false) (plan true) tt log)

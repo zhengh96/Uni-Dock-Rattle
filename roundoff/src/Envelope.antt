@@ -1,0 +1,49 @@
+-- A squared-distance estimate that retains the scale of small separations.
+from RattleFloats.Ieee use binary64
+from RattleFloats.Proofs.Rounding use abs-fl, fl_error, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use fl
+from reals.Rational.Rat use abs, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-square, abs_nonneg, abs_of_nonneg
+
+abbrev pub Envelope : ℚ → ℚ → ℚ → ℚ → Type 0
+Envelope x s e d = (𝟘 ≤ x) × (𝟘 ≤ s) × (s ≤ x + e * x + d) × (x ≤ s + e * x + d)
+
+square_gap : (x y : ℚ) → 𝟘 ≤ x → 𝟘 ≤ y → x ≤ nat 32768
+    → y ≤ x + bit 53 * x + bit 140 → x ≤ y + bit 53 * x + bit 140
+    → Envelope (x * x) (y * y) (bit 51) (bit 100)
+square_gap x y X Y bound hi lo =
+    let pos : 𝟘 ≤ x + y = lin (X & Y) (reify atom) unfold follows in tt in
+    let limit : x + y ≤ nat 3 * x + bit 140 = lin (X & hi) (reify atom) unfold follows in tt in
+    let control = limit ✕ X & limit & bound & square x in
+    (square x, square y,
+        lin (control & hi ✕ pos) (reify atom) unfold follows in tt,
+        lin (control & lo ✕ pos) (reify atom) unfold follows in tt)
+
+pub axis : (x : ℚ) → abs x ≤ nat 32768 → let y = fl binary64 x in
+    Envelope (x * x) (fl binary64 (y * y)) (bit 50) (bit 99)
+axis x bound =
+    let y = fl binary64 x in
+    let m = abs x in
+    let n = abs y in
+    let pos = abs_nonneg ℚ_algebra x in
+    let err = fl_error binary64 m & abs_of_nonneg ℚ_algebra m pos & abs-fl binary64 x in
+    let gap = square_gap m n pos (abs_nonneg ℚ_algebra y) bound
+        (lin err (reify atom) unfold follows in tt) (lin err (reify atom) unfold follows in tt) in
+    let links = gap & abs-square ℚ_algebra x & abs-square ℚ_algebra y
+        & abs_of_nonneg ℚ_algebra (y * y) (square y) & fl_error binary64 (y * y) in
+    (square x, fl_nonneg binary64 _ (square y), lin links (reify atom) unfold follows in tt,
+        lin links (reify atom) unfold follows in tt)
+
+pub combine : (x y s t e d : ℚ) → e ≤ bit 48 → 𝟘 ≤ d
+    → Envelope x s e d → Envelope y t e d
+    → Envelope (x + y) (fl binary64 (s + t)) (e + bit 51) (nat 3 * d + bit 100)
+combine x y s t e d small positive left right =
+    let a : 𝟘 ≤ x + y = lin (left.0 & right.0) (reify atom) unfold follows in tt in
+    let b : 𝟘 ≤ s + t = lin (left.1 & right.1) (reify atom) unfold follows in tt in
+    let facts = left & right & small ✕ a & positive & a & abs_of_nonneg ℚ_algebra (s + t) b
+        & fl_error binary64 (s + t) in
+    (a, fl_nonneg binary64 _ b,
+        lin facts (reify atom) unfold follows in tt, lin facts (reify atom) unfold follows in tt)

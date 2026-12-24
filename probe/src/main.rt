@@ -1,0 +1,45 @@
+//! Line protocol for independent differential tests. The numerical contract is on contact.
+#![dialect(Rust)]
+
+use std::io;
+
+fn main() -> u8 {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => return 0,
+            Err(_) => return 1,
+            Ok(_) => {}
+        }
+        let mut row = [0u32; 8];
+        let mut fields = line.split_ascii_whitespace();
+        if fields.clone().next() == Some("origin") {
+            fields.next();
+            let Some(seed) = fields.next().and_then(|v| v.parse::<u64>().ok()) else { return 2 };
+            let Some(key) = fields.next().and_then(|v| v.parse::<u64>().ok()) else { return 2 };
+            if fields.next().is_some() { return 2; }
+            println!("{}", contact::chain_origin(seed, key));
+            continue;
+        }
+        for item in &mut row {
+            match fields.next().and_then(|s| s.parse::<u32>().ok()) {
+                Some(value) => *item = value,
+                None => return 2,
+            }
+        }
+        if fields.next().is_some() {
+            return 2;
+        }
+        let hit = contact::pair_contact((row[0], row[1], row[2]), (row[3], row[4], row[5]));
+        let (lo, hi) = contact::cell_window(row[0]);
+        let (rep, hydro, hb) = contact::radial(row[6], row[7]);
+        let (start, end) = contact::fine_window(row[0]);
+        let dx = contact::cell_separation(row[0], contact::fine_window(row[3]).1 - 4);
+        let dy = contact::cell_separation(row[1], contact::fine_window(row[4]).1 - 4);
+        let dz = contact::cell_separation(row[2], contact::fine_window(row[5]).1 - 4);
+        let keep = contact::raster(dx, dy, dz);
+        println!("{} {} {} {} {} {} {} {} {} {} {} {}", if hit { 1 } else { 0 },
+                 lo, hi, rep, hydro, hb, start, end, dx, dy, dz, if keep { 1 } else { 0 });
+    }
+}

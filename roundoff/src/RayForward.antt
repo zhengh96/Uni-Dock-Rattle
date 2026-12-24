@@ -1,0 +1,165 @@
+-- The checked row suffix supplies the contact ID, flags, displacement,
+-- surface, weights, search result and side branch for this occurrence.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as B
+use DockRoundoff.CartesianStep as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionHit as H
+use DockRoundoff.DirectionRoles as R
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayAttachment as J
+use DockRoundoff.RayChoice as C
+use DockRoundoff.RaySample as S
+use DockRoundoff.RayScanNative as U
+from RattleFloats.Ieee use Float
+from reals.Rational.Rat use nat
+from std.Bool use Bool, So, true
+from std.List use List, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub issued : J.Event → R.Contact
+issued e =
+    let h = K.make e.extra (e.key, e.result) in
+    (e.model.direction e.key, h.derivative, R.side h.side)
+
+abbrev pub Proved : J.Event → F.Result → (ℕ → List ℕ) → Float → Type 0
+Proved e z hydrogens old =
+    (p : F.Candidate) × (z ≡ F.offer p) × C.Member p.1 (hydrogens e.key.0) ×
+    let h = J.positions e p.1 in
+    S.Valid h → S.Near (J.donor e) h → S.Near (J.acceptor e) h →
+    S.Ramp (J.donor e) h (J.acceptor e) →
+    J.Primary e p.1 old × (Bounded (e.field p.1) (nat 1073741824) → J.Answer e p.1)
+
+resolve : (e : J.Event) (ps : List F.Candidate) (z : F.Result) (hydrogens : ℕ → List ℕ) →
+    C.ids ps ≡ hydrogens e.key.0 → ¬ F.Upper F.seed ps → F.Maximum F.seed ps z → J.Routed e z →
+    issued e ≡ R.ligand z → (old : Float) → J.MainCall e old → Proved e z hydrogens old
+resolve e ps z hydrogens order positive best (inl empty) copy old main =
+    absurd (positive ((F.retained F.seed z ps best).0 empty))
+resolve e ps z hydrogens order positive best (inr (p, here, apply₀)) copy old main =
+    (p, here, C.member p ps z (hydrogens e.key.0) order positive best here,
+     λ valid first second ramp. apply₀ copy valid first second ramp old main)
+
+pub forward : (e : J.Event) (hydrogens : ℕ → List ℕ) (atoms : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (ks : List I.Key) (s energy old : Float) (log : T.Journal (B.batch e.model B.scan ks))
+    (head : F.Candidate) (tail : List F.Candidate) (answers : F.Replies (head ∷ tail))
+    (y : F.Result) (path : R.Route) →
+    let m = e.model in let k = e.key in let keys = k ∷ ks in
+    let l = (atoms.ligand k.0).marks in let r = (atoms.receptor k.1).marks in
+    let ps = head ∷ tail in let z = F.winner F.seed ps answers in
+    let h = K.make e.extra (k, e.result) in
+    let hs = K.hits e.extra (K.items (B.batch m B.scan ks) log) in
+    let rows : T.Journal (B.batch m B.scan keys) =
+        ((e.delta, inr (e.surface, e.result), energy), log) in
+    T.Run s (B.batch m B.scan keys) rows → D.CheckedFor m atoms keys s rows →
+    A.Receipts m enabled replies e.extra keys rows → So (A.called (replies k)) →
+    C.ids ps ≡ hydrogens k.0 → F.Finite ps → F.Calls F.seed ps answers →
+    C.Log (J.donor e) (J.positions e) (J.acceptor e) ps →
+    R.Receipts l r z y true path → R.Safe l r y path →
+    R.packet (A.selected (replies k)) ≡ R.output z y path →
+    W.Calls e.axis old e.field (h ∷ hs) →
+    ¬ F.Upper F.seed ps → ¬ R.Better l r z y →
+    A.Dispatch enabled l r e.surface.0 e.surface.1 × F.Maximum F.seed ps z ×
+    H.Effect e.axis old e.field h hs (R.output z y path) × Proved e z hydrogens old
+forward e hydrogens atoms enabled replies ks s energy old log head tail answers y path
+    run typed gates fired order finite comparisons rays roles safe copied updates positive stays =
+    let m = e.model in let k = e.key in let ps = head ∷ tail in
+    let z = F.winner F.seed ps answers in
+    let rows : T.Journal (B.batch m B.scan (k ∷ ks)) =
+        ((e.delta, inr (e.surface, e.result), energy), log) in
+    let decisions = A.gate_batch m atoms enabled replies e.extra (k ∷ ks) s rows run typed gates in
+    let full = H.same_hit m atoms enabled replies e.extra k ks e.delta e.surface e.result
+        energy log z y true path e.axis old e.field decisions fired
+        (F.explicit ps answers finite comparisons).0.0 roles safe copied updates in
+    let inside = (T.strict_decision (B.prepare m k) e.delta run.0 run.1).0 run.2.0 in
+    let bounds = run.2.1 in let source = run.2.3 in
+    let ready : J.Ready e =
+        ((run.0.0, run.0.1, run.0.2), (run.0.3, run.0.4, run.0.5), inside,
+         bounds.0, bounds.1, bounds.2, bounds.3, bounds.4, bounds.5, bounds.6,
+         source.1, source.2, run.1, run.2.2, full.1, full.3.0) in
+    let routed = J.attached e head tail answers ready finite comparisons rays in
+    (full.0, routed.0, full.3, resolve e ps z hydrogens order positive routed.0 routed.1 (full.2.1 stays) old updates.0)
+
+pub forward_step : (e : J.Event) (hydrogens : ℕ → List ℕ) (atoms : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (ks : List I.Key) (s energy : Float) (old : W.Point) (log : T.Journal (B.batch e.model B.scan ks))
+    (head : F.Candidate) (tail : List F.Candidate) (answers : F.Replies (head ∷ tail))
+    (y : F.Result) (path : R.Route) →
+    let m = e.model in let k = e.key in let keys = k ∷ ks in
+    let l = (atoms.ligand k.0).marks in let r = (atoms.receptor k.1).marks in
+    let candidates = head ∷ tail in let z = F.winner F.seed candidates answers in
+    let h = K.make e.extra (k, e.result) in
+    let hs = K.hits e.extra (K.items (B.batch m B.scan ks) log) in
+    let rows : T.Journal (B.batch m B.scan keys) =
+        ((e.delta, inr (e.surface, e.result), energy), log) in
+    X.Receipt e old → X.Context e s energy → T.Run energy (B.batch m B.scan ks) log →
+    D.CallsFor m atoms keys rows →
+    A.Receipts m enabled replies e.extra keys rows → So (A.called (replies k)) →
+    C.ids candidates ≡ hydrogens k.0 → F.Finite candidates → F.Calls F.seed candidates answers →
+    C.Log (J.donor e) (J.positions e) (J.acceptor e) candidates →
+    R.Receipts l r z y true path → R.Safe l r y path →
+    R.packet (A.selected (replies k)) ≡ R.output z y path →
+    X.Domain e old → W.SideCheck e.axis e.field (W.angular h) h.side →
+    W.Calls e.axis (h.updated e.axis).2 (W.scatter e.axis e.field h.side) hs →
+    ¬ F.Upper F.seed candidates → ¬ R.Better l r z y →
+    A.Dispatch enabled l r e.surface.0 e.surface.1 × F.Maximum F.seed candidates z ×
+    H.Effect e.axis (old e.axis) e.field h hs (R.output z y path) × Proved e z hydrogens (old e.axis)
+forward_step e hydrogens atoms enabled replies ks s energy old log head tail answers y path
+    post ctx rest flags gates fired order finite comparisons rays roles safe copied domain side later positive stays =
+    let proof = X.joint e old atoms ks s energy log post ctx rest flags domain side later in
+    forward e hydrogens atoms enabled replies ks s energy (old e.axis) log head tail answers y path
+        proof.0 proof.1 gates fired order finite comparisons rays roles safe copied proof.2 positive stays
+
+abbrev pub Selected : J.Event → F.Result → (ℕ → List ℕ) → Float → Type 0
+Selected e z hydrogens old =
+    (winner : F.Candidate) × (z ≡ F.offer winner) × C.Member winner.1 (hydrogens e.key.0) ×
+    let h = J.positions e winner.1 in
+    S.Valid h × S.Near (J.donor e) h × S.Near (J.acceptor e) h ×
+    (S.Ramp (J.donor e) h (J.acceptor e) →
+     J.Primary e winner.1 old × (Bounded (e.field winner.1) (nat 1073741824) → J.Answer e winner.1))
+
+-- A nonempty explicit scan is required. Empty lists dispatch to another branch.
+pub forward_samples : (e : J.Event) (hydrogens : ℕ → List ℕ) (atoms : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (ks : List I.Key) (s score : Float) (old : W.Point) (log : T.Journal (B.batch e.model B.scan ks))
+    (j : ℕ) (js : List ℕ) (samples : U.Runs (j ∷ js))
+    (answers : F.Replies (U.packets (j ∷ js) samples))
+    (y : F.Result) (path : R.Route) →
+    let m = e.model in let k = e.key in let keys = k ∷ ks in
+    let l = (atoms.ligand k.0).marks in let r = (atoms.receptor k.1).marks in
+    let candidates = U.packets (j ∷ js) samples in let z = F.winner F.seed candidates answers in
+    let h = K.make e.extra (k, e.result) in
+    let hs = K.hits e.extra (K.items (B.batch m B.scan ks) log) in
+    let rows : T.Journal (B.batch m B.scan keys) =
+        ((e.delta, inr (e.surface, e.result), score), log) in
+    X.Receipt e old → X.Context e s score → T.Run score (B.batch m B.scan ks) log →
+    D.CallsFor m atoms keys rows →
+    A.Receipts m enabled replies e.extra keys rows → So (A.called (replies k)) →
+    (j ∷ js) ≡ hydrogens k.0 →
+    U.Observed (J.donor e) (J.positions e) (J.acceptor e) (j ∷ js) samples →
+    F.Calls F.seed candidates answers →
+    R.Receipts l r z y true path → R.Safe l r y path →
+    R.packet (A.selected (replies k)) ≡ R.output z y path →
+    X.Domain e old → W.SideCheck e.axis e.field (W.angular h) h.side →
+    W.Calls e.axis (h.updated e.axis).2 (W.scatter e.axis e.field h.side) hs →
+    ¬ F.Upper F.seed candidates → ¬ R.Better l r z y →
+    A.Dispatch enabled l r e.surface.0 e.surface.1 × F.Maximum F.seed candidates z ×
+    H.Effect e.axis (old e.axis) e.field h hs (R.output z y path) × Selected e z hydrogens (old e.axis)
+forward_samples e hydrogens atoms enabled replies ks s score old log j js samples answers y path
+    post ctx rest flags gates fired order seen comparisons roles safe copied domain side later positive stays =
+    let D : S.Valid (J.donor e) = (ctx.0.0, ctx.0.1, ctx.0.2) in
+    let A₀ : S.Valid (J.acceptor e) = (ctx.0.3, ctx.0.4, ctx.0.5) in
+    let p = U.ordered (J.donor e) (J.positions e) (J.acceptor e) (j ∷ js) samples D A₀ seen in
+    let head : F.Candidate = (C.direction samples.0.2 samples.0.3, j) in
+    let result = forward_step e hydrogens atoms enabled replies ks s score old log head (U.packets js samples.1) answers y path
+        post ctx rest flags gates fired (p.0 ∙ order) p.1 comparisons p.2 roles safe copied domain side later positive stays in
+    let chosen = result.3 in
+    let i = chosen.0.1 in
+    let member = subst (C.Member i) (sym order) chosen.2 in
+    let valid = U.member_domain (J.donor e) (J.positions e) (J.acceptor e) (j ∷ js) samples i seen member in
+    (result.0, result.1, result.2, (chosen.0, chosen.1, chosen.2,
+        (valid.0, valid.1, valid.2, chosen.3 valid.0 valid.1 valid.2)))

@@ -1,0 +1,35 @@
+-- Perturb one component of the explicit tangent before arithmetic rounding.
+from RattleFloats.Proofs.Real use abs_le, of_abs_le
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.Size use ≤±-mul
+from reals.Rational.Rat use nat, ◌//◌
+
+pub perturb : (p k c t u v x y : ℝ)
+    → abs p ≤ rat (nat 1500000) → abs (p - k) ≤ rat (bit 24)
+    → abs t ≤ 𝟙 → abs (c - t) ≤ rat (bit 32)
+    → abs x ≤ 𝟙 → abs y ≤ 𝟙
+    → abs (u - x) ≤ rat (bit 36) → abs (v - y) ≤ rat (bit 36)
+    → abs (p * (v - c * u) - k * (y - t * x)) ≤ rat (bit 11)
+perturb p k c t u v x y gain drift cosine dc axis other du dv =
+    let T = of_abs_le _ _ cosine in
+    let X = of_abs_le _ _ axis in
+    let C = of_abs_le _ _ dc in
+    let U = of_abs_le _ _ du in
+    let base = of_abs_le _ _ other & ≤±-mul _ _ _ _ T X in
+    let ideal : abs (y - t * x) ≤ 𝟙 + 𝟙 =
+        abs_le _ _ (lin base (reify atom) unfold follows in tt)
+                   (lin base (reify atom) unfold follows in tt) in
+    -- cu - tx = (c-t)x + t(u-x) + (c-t)(u-x).
+    let delta = of_abs_le _ _ dv & ≤±-mul _ _ _ _ C X &
+                ≤±-mul _ _ _ _ T U & ≤±-mul _ _ _ _ C U in
+    let shift : abs ((v - c * u) - (y - t * x)) ≤ rat (5 // 17179869184) =
+        abs_le _ _ (lin delta (reify atom) unfold follows in tt)
+                   (lin delta (reify atom) unfold follows in tt) in
+    let facts = ≤±-mul _ _ _ _ (of_abs_le _ _ gain) (of_abs_le _ _ shift) &
+                ≤±-mul _ _ _ _ (of_abs_le _ _ drift) (of_abs_le _ _ ideal) in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)

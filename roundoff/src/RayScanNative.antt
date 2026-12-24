@@ -1,0 +1,83 @@
+-- The roster fixes the number and order of native returns. Two entries
+-- with the same ID have two obligations, which may share a proof.
+from Prim.Native.Nat use ℕ
+from DockRoundoff.DirectionBound use from_vectors
+use DockRoundoff.DirectionFold as F
+from DockRoundoff.ExplicitRays use guarded_ray
+use DockRoundoff.GradientNative as N
+use DockRoundoff.RayChoice as C
+use DockRoundoff.RaySample as S
+use DockRoundoff.RaySampleNative as R
+from Physics use zero
+from RattleFloats.Value use IsFinite
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+-- Weight finiteness does not require the exact angle to lie on the
+-- open ramp. Short, saturated and losing entries are also included.
+weight : (d h a : S.Site) (p : F.Candidate) →
+    S.Valid d → S.Valid h → S.Valid a → S.Near d h → S.Near a h →
+    C.Captured d h a p → IsFinite p.0.weight
+weight d h a p D H A dh ah (l, r, L, R₀, inl short) =
+    subst (λ b. IsFinite b.weight) (sym short.1) tt
+weight d h a p D H A dh ah (l, r, L, R₀, inr (angle, info)) =
+    let u = l.2 in let v = r.2 in
+    let P = (guarded_ray d.0 d.1 d.2 h.0 h.1 h.2 l D.0 D.1 D.2 H.0 H.1 H.2
+        dh L info.0).1 in
+    let Q = (guarded_ray a.0 a.1 a.2 h.0 h.1 h.2 r A.0 A.1 A.2 H.0 H.1 H.2
+        ah R₀ info.1).1 in
+    let range = from_vectors u.1 u.2 u.3 v.1 v.2 v.3 angle
+        P.0 P.1 P.2 Q.0 Q.1 Q.2 info.2 in
+    subst IsFinite (sym info.3) range.0
+
+abbrev pub Runs : List ℕ → Type 0
+Runs [] = Unit
+Runs (k ∷ ks) = N.explicit_sample_result × Runs ks
+
+abbrev pub packets : (ks : List ℕ) → Runs ks → List F.Candidate
+packets [] rows = []
+packets (k ∷ ks) rows = (C.direction rows.0.2 rows.0.3, k) ∷ packets ks rows.1
+
+abbrev pub Observed : S.Site → C.Positions → S.Site → (ks : List ℕ) → Runs ks → Type 0
+Observed d x a [] rows = Unit
+Observed d x a (k ∷ ks) rows =
+    let h = x k in
+    S.Valid h × S.Near d h × S.Near a h ×
+    N.explicit_sample d.0 d.1 d.2 h.0 h.1 h.2 a.0 a.1 a.2 rows.0 ×
+    Observed d x a ks rows.1
+
+-- The chosen site's geometric preconditions were checked as part of the scan.
+pub member_domain : (d : S.Site) (x : C.Positions) (a : S.Site) (ks : List ℕ) (rows : Runs ks)
+    (i : ℕ) → Observed d x a ks rows → C.Member i ks →
+    S.Valid (x i) × S.Near d (x i) × S.Near a (x i)
+member_domain d x a [] rows i seen impossible = absurd impossible
+member_domain d x a (k ∷ ks) rows i seen (inl same) =
+    subst (λ j. S.Valid (x j) × S.Near d (x j) × S.Near a (x j))
+        (sym same) (seen.0, seen.1, seen.2)
+member_domain d x a (k ∷ ks) rows i seen (inr later) =
+    member_domain d x a ks rows.1 i seen.4 later
+
+pub ordered : (d : S.Site) (x : C.Positions) (a : S.Site) (ks : List ℕ) (rows : Runs ks) →
+    S.Valid d → S.Valid a → Observed d x a ks rows →
+    let ps = packets ks rows in
+    (C.ids ps ≡ ks) × F.Finite ps × C.Log d x a ps
+ordered d x a [] rows D A seen = (refl, tt, tt)
+ordered d x a (k ∷ ks) rows D A seen =
+    let h = x k in
+    let p : F.Candidate = (C.direction rows.0.2 rows.0.3, k) in
+    let step = R.capture d h a k rows.0 D seen.0 A seen.1 seen.2 seen.3 in
+    let next = ordered d x a ks rows.1 D A seen.4 in
+    (ap (λ tail. k ∷ tail) next.0,
+     (weight d h a p D seen.0 A seen.1 seen.2 step, next.1), (step, next.2))
+
+pub scan : (d : S.Site) (x : C.Positions) (a : S.Site) (ks : List ℕ) (rows : Runs ks)
+    (answers : F.Replies (packets ks rows)) →
+    S.Valid d → S.Valid a → Observed d x a ks rows →
+    F.Calls F.seed (packets ks rows) answers →
+    let ps = packets ks rows in let z = F.winner F.seed ps answers in
+    (C.ids ps ≡ ks) × F.Maximum F.seed ps z × ((z ≡ F.seed) ⊎ C.Chosen d x a z)
+scan d x a ks rows answers D A seen comparisons =
+    let proof = ordered d x a ks rows D A seen in
+    let best = C.choice d x a (packets ks rows) answers proof.1 comparisons proof.2 in
+    (proof.0, best.0, best.1)

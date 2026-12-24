@@ -1,0 +1,187 @@
+-- Projection uses the signed binary64 differences, not the exact
+-- coordinate differences. Squaring can underflow before the additions.
+from DockRoundoff.ContactRadius use upper
+from DockRoundoff.ContactRadiusBounds use interior_bounds
+from DockRoundoff.Distance use exact2
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RadialProjection use Regular
+from Physics use accumulate, diff, distance2, radius, zero
+use Physics as Ph
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good, add_good, in_range, mul_good, sub_good
+from RattleFloats.Proofs.Exact use fl-val, val_units, zero_or_step
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Rounding use abs-fl, fl_error_of_result, fl_mono, fl_nonneg
+from RattleFloats.Proofs.Sqrt use root_to_round-zero
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, root, root_to_round, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-square, abs_nonneg, abs_of_nonneg, mul_mono₂, ≤_of_squares
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Noncoincident points can map to zero radius. At the least positive
+-- radius the represented displacement can already exceed that radius.
+pub tiny_contacts :
+    let a = fin false 1 (negsuc 537) in
+    let b = fin false 9 (negsuc 539) in
+    let s = distance2 a zero zero zero zero zero in
+    let t = distance2 b zero zero zero zero zero in
+    (𝟘 < exact2 a zero zero zero zero zero) ×
+    (exact2 b zero zero zero zero zero < nat 64) ×
+    (s ≡ zero) × (radius s ≡ zero) ×
+    (t ≡ fin false 1 (negsuc 1073)) ×
+    (val (radius t) ≡ bit 537) × (val (radius t) < val (diff b zero))
+unfolding val computes
+tiny_contacts = ((λ bad. bad), (λ bad. bad), refl, refl, refl, ≤_antisymm _ _ tt tt, (λ bad. bad))
+
+-- The exact square root of the least subnormal is 2^-537. Subtracting
+-- 2^-600 more than covers root_slack but still rounds to that value.
+root_floor : fl binary64 (bit 537 - bit 600) ≡ bit 537
+unfolding tests val computes
+root_floor =
+    let a = fin false 1 (negsuc 536) in
+    let b = fin false 1 (negsuc 599) in
+    ap (fl binary64) (≤_antisymm (bit 537 - bit 600) (val a - val b) tt tt)
+        ∙ sym (sub_good a b (tt, tt) (tt, tt) tt).1 ∙ ≤_antisymm _ (bit 537) tt tt
+
+-- In the nonzero branch, bound the represented square in terms of
+-- the represented radius. The absolute term in the rounding error
+-- is retained even when the squared distance is subnormal.
+root_range : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ upper
+    → let r = val (radius s) in
+      (r ≡ 𝟘) ⊎ ((bit 1074 ≤ val s) × (bit 537 ≤ r) × (val s ≤ nat 2 * (r * r)))
+root_range s S sign limit =
+    let x = val s in
+    let r = val (radius s) in
+    let t = root_to_round x in
+    let near = root_to_round_near x in
+    let bounds = root_squares x sign in
+    let low = root_nonneg x in
+    let high = ≤_of_squares ℚ_algebra (root x) (nat 9) (unfold computes in tt)
+        (lin (bounds.0 & limit) (reify atom) unfold follows in tt) in
+    let positive : 𝟘 ≤ t = lin (low & near.0) (reify atom) unfold follows in tt in
+    let room = in_range t (lin (high & near.1 & abs_of_nonneg ℚ_algebra t positive)
+        (reify atom) unfold follows in tt) in
+    let e = (sqrt_val binary64 s S.0 sign room).1 in
+    elim (zero_or_step binary64 0 x (val_units binary64 s S.1 S.0)) [
+      | inl tiny ↦
+          let fixed : fl binary64 𝟘 ≡ 𝟘 =
+              unfold tests val in fl-val binary64 zero tt tt in
+          inl (rw (e, tiny, root_to_round-zero) fixed)
+      | inr step ↦
+          let first : bit 1074 ≤ x = lin (step & abs_of_nonneg ℚ_algebra x sign)
+              (reify atom) unfold follows in tt in
+          let y = root x + root_slack in
+          let nonnegative : 𝟘 ≤ y = lin low (reify atom) unfold follows in tt in
+          let floor = ≤_of_squares ℚ_algebra (bit 537) y nonnegative
+              (lin (first & bounds.1) (reify atom) unfold follows in tt) in
+          let safe : bit 537 - bit 600 ≤ t = lin (floor & near.0) (reify atom) unfold follows in tt in
+          let least : bit 537 ≤ r = lin (fl_mono binary64 _ _ safe & e & root_floor)
+              (reify atom) unfold follows in tt in
+          let err = fl_error_of_result binary64 t & abs_of_nonneg ℚ_algebra _ (fl_nonneg binary64 t positive) in
+          let scale : y ≤ 4 // 3 * r = lin (err & e & near.0 & least) (reify atom) unfold follows in tt in
+          let lifted = mul_mono₂ ℚ_algebra _ _ _ _ nonnegative nonnegative scale scale in
+          inr (first, least, lin (bounds.1 & lifted & square r) (reify atom) unfold follows in tt)
+    ]
+
+abbrev Squared : Float → Type 0
+Squared d =
+    let b = Ph.square d in
+    Good d × Good b × (𝟘 ≤ val b) × (val b ≤ nat 64) ×
+    (val b ≡ fl binary64 (val d * val d))
+
+axis : (a u : Float) → Good a → Good u
+    → (val a - val u) * (val a - val u) < nat 64 → Squared (diff a u)
+axis a u A U close =
+    let x = val a - val u in
+    let size = ≤_of_squares ℚ_algebra (abs x) (nat 8) (unfold computes in tt)
+        (lin (abs-square ℚ_algebra x & close) (reify atom) unfold follows in tt) in
+    let (D, e) = sub_good a u A U (lin size (reify atom) unfold follows in tt) in
+    let d = val (diff a u) in
+    let fixed : fl binary64 (nat 8) ≡ nat 8 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 3)) tt tt in
+    let cap : abs d ≤ nat 8 = lin (ap abs e & abs-fl binary64 x & fixed & fl_mono binary64 _ _ size)
+        (reify atom) unfold follows in tt in
+    let low = abs_nonneg ℚ_algebra d in
+    let bound : d * d ≤ nat 64 = lin (abs-square ℚ_algebra d
+        & mul_mono₂ ℚ_algebra _ _ _ _ low low cap cap) (reify atom) unfold follows in tt in
+    let (B, mul) = mul_good (diff a u) (diff a u) D D
+        (lin (bound & abs_of_nonneg ℚ_algebra _ (square d)) (reify atom) unfold follows in tt) in
+    let fixed64 : fl binary64 (nat 64) ≡ nat 64 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 6)) tt tt in
+    (D, B, rw mul (fl_nonneg binary64 _ (square d)),
+     lin (mul & fl_mono binary64 _ _ bound & fixed64) (reify atom) unfold follows in tt, mul)
+
+-- Every nonnegative represented summand is fixed by rounding. Thus a
+-- separately rounded sum dominates either summand, even at underflow.
+add_bounds : (a b : Float) (cap : ℚ) → Good a → Good b → 𝟘 ≤ val a → 𝟘 ≤ val b
+    → val a + val b ≤ cap → cap ≤ nat 256 → fl binary64 cap ≡ cap
+    → let t = accumulate a b in
+      Good t × (val a ≤ val t) × (val b ≤ val t) × (val t ≤ cap)
+add_bounds a b cap A B low sign bound limit fixed =
+    let v = val a + val b in
+    let positive : 𝟘 ≤ v = lin (low & sign) (reify atom) unfold follows in tt in
+    let (T, e) = add_good a b A B
+        (lin (abs_of_nonneg ℚ_algebra v positive & bound & limit) (reify atom) unfold follows in tt) in
+    let left = fl_mono binary64 (val a) v (lin sign (reify atom) unfold follows in tt) in
+    let right = fl_mono binary64 (val b) v (lin low (reify atom) unfold follows in tt) in
+    (T, lin (e & left & fl-val binary64 a A.1 A.0) (reify atom) unfold follows in tt,
+        lin (e & right & fl-val binary64 b B.1 B.0) (reify atom) unfold follows in tt,
+        lin (e & fl_mono binary64 _ _ bound & fixed) (reify atom) unfold follows in tt)
+
+-- The product can lose half of the least step. Since s is positive,
+-- this is at most half of s. The two quadratic bounds then give 2r.
+component : (d : Float) (s r : ℚ) → Squared d → val (Ph.square d) ≤ s
+    → bit 1074 ≤ s → bit 537 ≤ r → s ≤ nat 2 * (r * r) → Bounded d (nat 2 * r)
+component d s r D below first least scale =
+    let x = val d in
+    let mag = abs_of_nonneg ℚ_algebra _ (fl_nonneg binary64 _ (square x)) in
+    let bound : x * x ≤ nat 2 * s = lin (fl_error_of_result binary64 (x * x) & D.4 & mag & below & first)
+        (reify atom) unfold follows in tt in
+    (D.0, ≤_of_squares ℚ_algebra (abs x) (nat 2 * r) (lin least (reify atom) unfold follows in tt)
+        (lin (abs-square ℚ_algebra x & bound & scale) (reify atom) unfold follows in tt))
+
+-- The same differences must be supplied to the projection, in order.
+-- At zero radius no displacement condition is needed.
+pub contact_geometry : (a b c u v w : Float)
+    → Good a → Good b → Good c → Good u → Good v → Good w
+    → exact2 a b c u v w < nat 64
+    → let r = radius (distance2 a b c u v w) in
+      E.Radius r × ((val r ≡ 𝟘) ⊎ Regular r (diff a u) (diff b v) (diff c w))
+contact_geometry a b c u v w A B C U V W close =
+    let s = distance2 a b c u v w in
+    let r = radius s in
+    let ok = interior_bounds a b c u v w A B C U V W close in
+    let x = diff a u in
+    let y = diff b v in
+    let z = diff c w in
+    let nonnegative = square (val a - val u) & square (val b - val v) & square (val c - val w) in
+    let X = axis a u A U (lin (close & nonnegative) (reify atom) unfold follows in tt) in
+    let Y = axis b v B V (lin (close & nonnegative) (reify atom) unfold follows in tt) in
+    let Z = axis c w C W (lin (close & nonnegative) (reify atom) unfold follows in tt) in
+    let half : fl binary64 (nat 128) ≡ nat 128 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 7)) tt tt in
+    let whole : fl binary64 (nat 256) ≡ nat 256 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 8)) tt tt in
+    let pair = add_bounds (Ph.square x) (Ph.square y) (nat 128) X.1 Y.1 X.2 Y.2
+        (lin (X.3 & Y.3) (reify atom) unfold follows in tt) (unfold computes in tt) half in
+    let total = add_bounds (accumulate (Ph.square x) (Ph.square y)) (Ph.square z) (nat 256) pair.0 Z.1
+        (lin (pair.1 & X.2) (reify atom) unfold follows in tt) Z.2
+        (lin (pair.3 & Z.3) (reify atom) unfold follows in tt) (unfold computes in tt) whole in
+    (ok.3, elim (root_range s ok.0 ok.1 ok.2) [
+      | inl tiny ↦ inl tiny
+      | inr bounds ↦
+          let span = λ (d : Float). component d (val s) (val r) in
+          inr (bounds.1,
+              span x X (lin (pair.1 & total.1) (reify atom) unfold follows in tt) bounds.0 bounds.1 bounds.2,
+              span y Y (lin (pair.2 & total.1) (reify atom) unfold follows in tt) bounds.0 bounds.1 bounds.2,
+              span z Z total.2 bounds.0 bounds.1 bounds.2)
+    ])

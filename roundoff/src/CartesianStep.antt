@@ -1,0 +1,113 @@
+-- Reconstruct the first occurrence of an external traversal and the
+-- corresponding primary accumulator from one cartesian_step return.
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.GeometryOutputs as Geo
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as B
+use DockRoundoff.GradientUpdate as U
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayAttachment as J
+from Physics use zero
+from RattleFloats.Ieee use Float
+from reals.Rational.Rat use nat
+from std.Bool use true
+from std.List use List, ◌∷◌
+from std.Logic use inr
+
+abbrev pub Receipt : J.Event → W.Point → Type 0
+Receipt e old =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let h = K.make e.extra (k, e.result) in
+    let u = e.surface in
+    N.cartesian_step u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged l.x l.y l.z r.x r.y r.z
+        (old G.first) (old G.second) (old G.third)
+        (h.derivative G.first) (h.derivative G.second) (h.derivative G.third)
+        (e.result, h.updated G.first, h.updated G.second, h.updated G.third)
+
+abbrev Main : W.Hit → W.Point → G.Coordinate → Type 0
+Main h old i =
+    N.gradient_update (old i) (W.radial i h) (W.angular h) (h.derivative i) true (h.updated i)
+
+axes : (h : W.Hit) (old : W.Point) →
+    Main h old G.first → Main h old G.second → Main h old G.third →
+    (i : G.Coordinate) → Main h old i
+axes h old x y z G.first = x
+axes h old x y z G.second = y
+axes h old x y z G.third = z
+
+-- The coordinate and branch inputs, scalar addition and numerical
+-- domains remain conditions. Neither score nor main update is assumed.
+abbrev pub Context : J.Event → Float → Float → Type 0
+Context e s energy =
+    let m = e.model in let k = e.key in let p = R.prepare m k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    T.Coordinates p × T.Displaced p e.delta × T.Hit p e.delta.3 × T.Inputs p ×
+    T.Surface p e.delta e.surface × Bounded (m.direction k) (nat 1) ×
+    Bounded m.elec (nat 1) × P.Domain l.charge r.charge m.scale ×
+    N.accumulate s e.result.0.2.0 energy
+
+pub both : (e : J.Event) (old : W.Point) (s z : Float) → Receipt e old → Context e s z →
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let u = e.surface in let d = e.delta in
+    N.search_gradient u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged d.0 d.1 d.2 e.result ×
+    ((i : G.Coordinate) → Main (K.make e.extra (k, e.result)) old i)
+both e old s z post ctx =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let h = K.make e.extra (k, e.result) in
+    let u = e.surface in let d = e.delta in
+    let parts = B.step_contract u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged l.x l.y l.z r.x r.y r.z
+        (old G.first) (old G.second) (old G.third)
+        (h.derivative G.first) (h.derivative G.second) (h.derivative G.third)
+        (e.result, h.updated G.first, h.updated G.second, h.updated G.third) post in
+    let near = (T.strict_decision (R.prepare m k) d ctx.0 ctx.1).0 ctx.2 in
+    let ds = B.displacement_contract l.x l.y l.z r.x r.y r.z d ctx.1 in
+    let rs = B.surface_contract d.3 l.radius r.radius u ctx.4 in
+    let exact = (Geo.geometry_outputs l.x l.y l.z r.x r.y r.z l.radius r.radius d u
+        ctx.0.0.0 ctx.0.1.0 ctx.0.2.0 ctx.0.3.0 ctx.0.4.0 ctx.0.5.0 near
+        ctx.3.0 ctx.3.1 (ds, rs)).0 in
+    let dx = exact.0 in let dy = exact.1 in let dz = exact.2 in
+    (rw (dx, dy, dz) parts.0, axes h old parts.1 parts.2 parts.3)
+
+abbrev pub Domain : J.Event → W.Point → Type 0
+Domain e old =
+    let h = K.make e.extra (e.key, e.result) in
+    U.Domain true (old e.axis) (W.radial e.axis h) (W.angular h) (h.derivative e.axis)
+
+pub joint : (e : J.Event) (old : W.Point) (atoms : D.Atoms) (ks : List I.Key)
+    (s energy : Float) (log : T.Journal (R.batch e.model R.scan ks)) →
+    let m = e.model in let k = e.key in let keys = k ∷ ks in
+    let h = K.make e.extra (k, e.result) in
+    let hs = K.hits e.extra (K.items (R.batch m R.scan ks) log) in
+    let rows : T.Journal (R.batch m R.scan keys) =
+        ((e.delta, inr (e.surface, e.result), energy), log) in
+    Receipt e old → Context e s energy → T.Run energy (R.batch m R.scan ks) log →
+    D.CallsFor m atoms keys rows → Domain e old →
+    W.SideCheck e.axis e.field (W.angular h) h.side →
+    W.Calls e.axis (h.updated e.axis).2 (W.scatter e.axis e.field h.side) hs →
+    T.Run s (R.batch m R.scan keys) rows × D.CheckedFor m atoms keys s rows ×
+    W.Calls e.axis (old e.axis) e.field (h ∷ hs)
+joint e old atoms ks s energy log post ctx tail flags domain side later =
+    let m = e.model in let keys = e.key ∷ ks in
+    let rows : T.Journal (R.batch m R.scan keys) =
+        ((e.delta, inr (e.surface, e.result), energy), log) in
+    let checked = both e old s energy post ctx in
+    let run : T.Run s (R.batch m R.scan keys) rows =
+        (ctx.0, ctx.1, (ctx.2, ctx.3, ctx.4, (ctx.5, ctx.6, ctx.7, checked.0), ctx.8), tail) in
+    let h = K.make e.extra (e.key, e.result) in
+    let hs = K.hits e.extra (K.items (R.batch m R.scan ks) log) in
+    let updates : W.Calls e.axis (old e.axis) e.field (h ∷ hs) =
+        ((domain, checked.1 e.axis), side, later) in
+    (run, (D.external_batch m atoms keys s rows run flags).0, updates)

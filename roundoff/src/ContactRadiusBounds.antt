@@ -1,0 +1,335 @@
+-- The cutoffs classify exact squared displacements. All radii use
+-- separate rounded subtractions, products and left-associated adds.
+from Prim.Native.Nat use ℕ, ◌^◌
+use DockRoundoff.ContactRadius as End
+from DockRoundoff.Distance use exact2
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Envelope use axis
+use Physics as Ph
+from Physics use accumulate, diff, distance2, radius
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good, add_good, in_range, mul_good, sub_good
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Rounding use abs-fl, fl_error_in_binade, fl_mono, fl_nonneg, reach, step_pos
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, root, root_to_round, step, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm, ≤_dec
+from reals.Solver.Order use abs-square, abs_nonneg, abs_of_nonneg, mul_mono₂, ≤-abs, ≤_of_squares
+from std.Bool use false, true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev small : ℚ
+small = nat 16 + bit 48
+
+abbrev medium : ℚ
+medium = nat 32 - nat 7 * bit 50
+
+-- At the lower tie the even difference is 4. At the upper boundary
+-- a square strictly below 32 before rounding the difference can
+-- produce a represented square above 32. Leave room for that carry.
+pub binade_edges :
+    let four = fin false 1 (pos 2) in
+    let h = fin true 1 (negsuc 50) in
+    let a = fin false 6369051672525773 (negsuc 49) in
+    let t = fin false 7 (negsuc 53) in
+    let x = val a - val t in
+    (diff four h ≡ four) × (Ph.square (diff four h) ≡ fin false 1 (pos 4)) ×
+    (medium < x * x) × (x * x < nat 32) ×
+    (Ph.square (diff a t) ≡ fin false 4503599627370497 (negsuc 46))
+unfolding val computes
+binade_edges = (refl, refl, (λ bad. bad), (λ bad. bad), refl)
+
+-- Signed excess in units of U = 2^-46. The full relative bound is
+-- useful only for a tiny remaining axis. The three sharper bounds use
+-- the binades of the difference and of the square separately.
+abbrev excess : ℚ → ℚ → ℚ
+excess x b = nat (2 ^ 46) * (b - x * x)
+
+abbrev Axis : ℚ → ℚ → Type 0
+Axis x b = (𝟘 ≤ b) × (b ≤ x * x + bit 50 * (x * x) + bit 99) ×
+    (b < nat 16 → x * x ≤ small) ×
+    (x * x ≤ small → excess x b ≤ 1 // 32 * x + 1 // 16 + bit 56) ×
+    (x * x ≤ medium → excess x b ≤ 1 // 16 * x + 1 // 8 + bit 56) ×
+    (excess x b ≤ 1 // 16 * x + 1 // 4 + bit 56)
+
+upper : (j : ℕ) (x limit : ℚ) → 𝟘 ≤ x → x ≤ limit → fl binary64 limit ≡ limit
+    → limit ≤ reach binary64 j → fl binary64 x ≤ x + 1 // 2 * step binary64 j
+upper j x limit sign size fixed enough = elim (≤_dec limit x) [
+  | inl high ↦ lin (fl_mono binary64 x limit size & fixed & high & step_pos binary64 j)
+      (reify atom) unfold follows in tt
+  | inr low ↦
+      let near = fl_error_in_binade binary64 j x
+          (lin (low & abs_of_nonneg ℚ_algebra x sign & enough) (reify atom) unfold follows in tt) in
+      lin near.0 (reify atom) unfold follows in tt
+]
+
+four : fl binary64 (nat 4) ≡ nat 4
+four = unfold tests val in fl-val binary64 (fin false 1 (pos 2)) tt tt
+
+tie : fl binary64 (nat 4 + bit 51) ≡ nat 4
+unfolding tests val computes
+tie = sym (add_good (fin false 1 (pos 2)) (fin false 1 (negsuc 50)) (tt, tt) (tt, tt) tt).1
+
+eight : fl binary64 (nat 8) ≡ nat 8
+eight = unfold tests val in fl-val binary64 (fin false 1 (pos 3)) tt tt
+
+sixteen : fl binary64 (nat 16) ≡ nat 16
+sixteen = unfold tests val in fl-val binary64 (fin false 1 (pos 4)) tt tt
+
+up_square : (x y : ℚ) → 𝟘 ≤ x → x ≤ y → x * x ≤ y * y
+up_square x y sign le = mul_mono₂ ℚ_algebra x y x y sign sign le le
+
+small_square : (x : ℚ) → 𝟘 ≤ x → x * x ≤ small
+    → let y = fl binary64 x in
+      excess x (fl binary64 (y * y)) ≤ 1 // 32 * x + 1 // 16 + bit 56
+small_square x sign size =
+    let y = fl binary64 x in
+    let low = fl_nonneg binary64 x sign in
+    let near = ≤_of_squares ℚ_algebra x (nat 4 + bit 51) (unfold computes in tt)
+        (lin size (reify atom) unfold follows in tt) in
+    let hi : y ≤ nat 4 = lin (tie & fl_mono binary64 x _ near) (reify atom) unfold follows in tt in
+    let close : y ≤ x + bit 52 = elim (≤_dec x (nat 4)) [
+      | inl below ↦ lin (upper 1023 x _ sign below four (unfold computes in tt))
+          (reify atom) unfold follows in tt
+      | inr above ↦ lin (hi & above) (reify atom) unfold follows in tt
+    ] in
+    let bound : y * y ≤ nat 16 = lin (up_square y _ low hi) (reify atom) unfold follows in tt in
+    let rounded = upper 1025 _ _ (square y) bound sixteen (unfold computes in tt) in
+    lin (rounded & up_square y _ low close) (reify atom) unfold follows in tt
+
+rounded_axis : (x : ℚ) → 𝟘 ≤ x → x ≤ nat 8
+    → let y = fl binary64 x in Axis x (fl binary64 (y * y))
+rounded_axis x sign size =
+    let y = fl binary64 x in
+    let low = fl_nonneg binary64 x sign in
+    let rel = axis x (lin (abs_of_nonneg ℚ_algebra x sign & size) (reify atom) unfold follows in tt) in
+    let less : fl binary64 (y * y) < nat 16 → x * x ≤ small = λ little.
+        elim (≤_dec x (nat 4)) [
+          | inl below ↦ lin (up_square x _ sign below) (reify atom) unfold follows in tt
+          | inr above ↦
+              let lower : nat 4 ≤ y = lin (four & fl_mono binary64 (nat 4) x
+                  (lin above (reify atom) unfold follows in tt)) (reify atom) unfold follows in tt in
+              let bound : nat 16 ≤ y * y = lin (up_square _ y (unfold computes in tt) lower)
+                  (reify atom) unfold follows in tt in
+              absurd (little (lin (sixteen & fl_mono binary64 _ _ bound) (reify atom) unfold follows in tt))
+        ] in
+    let diff_up : y ≤ x + bit 51 = lin (upper 1024 x _ sign size eight (unfold computes in tt))
+        (reify atom) unfold follows in tt in
+    let sq = up_square y _ low diff_up in
+    let mid : x * x ≤ medium → excess x (fl binary64 (y * y)) ≤ 1 // 16 * x + 1 // 8 + bit 56 =
+        λ below.
+        let bound : y * y ≤ nat 32 = lin (sq & below & square (x - nat 8))
+            (reify atom) unfold follows in tt in
+        let fixed : fl binary64 (nat 32) ≡ nat 32 =
+            unfold tests val in fl-val binary64 (fin false 1 (pos 5)) tt tt in
+        let rounded = upper 1026 _ _ (square y) bound fixed (unfold computes in tt) in
+        lin (rounded & sq) (reify atom) unfold follows in tt in
+    let hi : y ≤ nat 8 = lin (eight & fl_mono binary64 x _ size) (reify atom) unfold follows in tt in
+    let bound : y * y ≤ nat 64 = lin (up_square y _ low hi) (reify atom) unfold follows in tt in
+    let fixed : fl binary64 (nat 64) ≡ nat 64 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 6)) tt tt in
+    let rounded = upper 1027 _ _ (square y) bound fixed (unfold computes in tt) in
+    (rel.1, rel.2, less, small_square x sign, mid, lin (rounded & sq) (reify atom) unfold follows in tt)
+
+axis_data : (a u : Float) → Good a → Good u
+    → let x = abs (val a - val u) in
+      let b = Ph.square (diff a u) in x * x < nat 64 → Good b × Axis x (val b)
+axis_data a u A U close =
+    let x = abs (val a - val u) in
+    let sign = abs_nonneg ℚ_algebra (val a - val u) in
+    let size = ≤_of_squares ℚ_algebra x (nat 8) (unfold computes in tt)
+        (lin close (reify atom) unfold follows in tt) in
+    let (D, e) = sub_good a u A U (lin size (reify atom) unfold follows in tt) in
+    let d = val (diff a u) in
+    let y = fl binary64 x in
+    let mag : abs d ≡ y = ap abs e ∙ abs-fl binary64 (val a - val u) in
+    let eq : d * d ≡ y * y = sym (abs-square ℚ_algebra d) ∙ ap (λ z. z * z) mag in
+    let hi : y ≤ nat 8 = lin (eight & fl_mono binary64 x _ size) (reify atom) unfold follows in tt in
+    let room = up_square y _ (fl_nonneg binary64 x sign) hi & eq & abs_of_nonneg ℚ_algebra _ (square d) in
+    let (B, mul) = mul_good (diff a u) (diff a u) D D (lin room (reify atom) unfold follows in tt) in
+    (B, rw (mul, eq) (rounded_axis x sign size))
+
+-- For the total budget, dominate each linear term by a quadratic
+-- with the same leading coefficient. Completing the square picks
+-- the two different contact points for the small and larger axes.
+abbrev cost : ℚ → ℚ → ℚ
+cost x a = excess x a - 1 // 144 * (x * x)
+
+cheap : (x a : ℚ) → Axis x a → x * x ≤ small → cost x a ≤ 1 // 10
+cheap x a X below = lin (X.3 below & square (x - 9 // 4)) (reify atom) unfold follows in tt
+
+normal : (x a : ℚ) → Axis x a → x * x ≤ medium → cost x a ≤ 4 // 15
+normal x a X below = lin (X.4 below & square (x - 9 // 2)) (reify atom) unfold follows in tt
+
+large : (x a : ℚ) → Axis x a → cost x a ≤ 2 // 5
+large x a X = lin (X.5 & square (x - 9 // 2)) (reify atom) unfold follows in tt
+
+-- Two large axes leave less than 7U/8 for the remaining exact square.
+-- Use its scale-sensitive bound instead of another half-step charge.
+two_large : (x y z a b c : ℚ) → Axis x a → Axis y b → Axis z c
+    → x * x + y * y + z * z < nat 64 → medium < x * x → medium < y * y → a + b + c < End.budget
+two_large x y z a b c X Y Z close first second =
+    let tiny : z * z < nat 7 * bit 49 = lin (close & first & second) (reify atom) unfold follows in tt in
+    let pair : excess x a + excess y b ≤ 29 // 24 + bit 55 =
+        lin (close & square z & X.5 & Y.5 & square (x - nat 6) & square (y - nat 6))
+            (reify atom) unfold follows in tt in
+    lin (tiny & Z.1 & pair & close) (reify atom) unfold follows in tt
+
+-- When exactly one axis is large, at least one of the other two is
+-- small since medium + 2*small exceeds 64.
+with_large : (x y z a b c : ℚ) → Axis x a → Axis y b → Axis z c
+    → x * x + y * y + z * z < nat 64 → medium < x * x → a + b + c < End.budget
+with_large x y z a b c X Y Z close big = elim (≤_dec (y * y) medium) [
+  | inr other ↦ two_large x y z a b c X Y Z close big other
+  | inl mid ↦ elim (≤_dec (z * z) medium) [
+      | inr other ↦
+          let bound = two_large x z y a c b X Z Y (lin close (reify atom) unfold follows in tt) big other in
+          lin bound (reify atom) unfold follows in tt
+      | inl last ↦ elim (≤_dec (y * y) small) [
+          | inl tiny ↦ lin (large x a X & cheap y b Y tiny & normal z c Z last & close)
+              (reify atom) unfold follows in tt
+          | inr above ↦
+              let tiny : z * z ≤ small = lin (close & big & above) (reify atom) unfold follows in tt in
+              lin (large x a X & normal y b Y mid & cheap z c Z tiny & close)
+                  (reify atom) unfold follows in tt
+        ]
+    ]
+]
+
+total : (x y z a b c : ℚ) → Axis x a → Axis y b → Axis z c
+    → x * x + y * y + z * z < nat 64 → a + b + c < End.budget
+total x y z a b c X Y Z close = elim (≤_dec (x * x) medium) [
+  | inr big ↦ with_large x y z a b c X Y Z close big
+  | inl first ↦ elim (≤_dec (y * y) medium) [
+      | inr big ↦
+          let bound = with_large y x z b a c Y X Z (lin close (reify atom) unfold follows in tt) big in
+          lin bound (reify atom) unfold follows in tt
+      | inl second ↦ elim (≤_dec (z * z) medium) [
+          | inr big ↦
+              let bound = with_large z x y c a b Z X Y (lin close (reify atom) unfold follows in tt) big in
+              lin bound (reify atom) unfold follows in tt
+          | inl last ↦ lin (normal x a X first & normal y b Y second & normal z c Z last & close)
+              (reify atom) unfold follows in tt
+        ]
+    ]
+]
+
+-- The narrow first-sum window needs a separate charge for the last
+-- square. A represented first or second square below 16 limits their
+-- joint excess to 7U/8. Thus an exact sum of represented operands
+-- above 64+U/2 leaves less than 3U/8 for the last exact square.
+remaining : (x y z a b c : ℚ) → Axis x a → Axis y b → Axis z c
+    → x * x + y * y + z * z < nat 64 → a < nat 16 → nat 64 + bit 47 < a + b → c < bit 47
+remaining x y z a b c X Y Z close little above =
+    let pair : excess x a + excess y b ≤ 7 // 8 =
+        lin (X.3 (X.2 little) & Y.5 & square (x - 7 // 2) & square (y - nat 7) & close & square z)
+            (reify atom) unfold follows in tt in
+    let room : z * z < nat 3 * bit 49 = lin (pair & close & above) (reify atom) unfold follows in tt in
+    lin (room & Z.1) (reify atom) unfold follows in tt
+
+-- A representable square with a radius at most 8 cannot exceed
+-- 64+U. Use a rational separator partway between that value and its
+-- successor. The lower witness for the root sits strictly above the
+-- midpoint even after allowing for root_slack.
+abbrev witness : ℚ
+witness = nat 8 + nat 9 * bit 53
+
+separator_down : fl binary64 End.budget ≡ End.upper
+unfolding tests val computes
+separator_down =
+    let a = fin false 1 (pos 6) in
+    let b = fin false 5 (negsuc 47) in
+    ap (fl binary64) (≤_antisymm End.budget (val a + val b) tt tt)
+        ∙ sym (add_good a b (tt, tt) (tt, tt) tt).1 ∙ ≤_antisymm _ End.upper tt tt
+
+witness_up : fl binary64 witness ≡ nat 8 + bit 49
+unfolding tests val computes
+witness_up =
+    let a = fin false 1 (pos 3) in
+    let b = fin false 9 (negsuc 52) in
+    ap (fl binary64) (≤_antisymm witness (val a + val b) tt tt)
+        ∙ sym (add_good a b (tt, tt) (tt, tt) tt).1 ∙ ≤_antisymm _ (nat 8 + bit 49) tt tt
+
+recover : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ nat 256 → E.Radius (radius s)
+    → val s ≤ End.upper
+recover s S sign limit ok = elim (≤_dec (val s) End.budget) [
+  | inl low ↦ lin (fl-val binary64 s S.1 S.0 & separator_down & fl_mono binary64 _ _ low)
+      (reify atom) unfold follows in tt
+  | inr high ↦
+      let x = val s in
+      let b = root_to_round x in
+      let sq = root_squares x sign in
+      let nonnegative = root_nonneg x in
+      let bound = ≤_of_squares ℚ_algebra (root x) (nat 16) (unfold computes in tt)
+          (lin (sq.0 & limit) (reify atom) unfold follows in tt) in
+      let lower = ≤_of_squares ℚ_algebra (witness + root_slack) (root x + root_slack)
+          (lin nonnegative (reify atom) unfold follows in tt)
+          (lin (sq.1 & high) (reify atom) unfold follows in tt) in
+      let close = root_to_round_near x in
+      let above : witness ≤ b = lin (lower & close.0) (reify atom) unfold follows in tt in
+      let low : 𝟘 ≤ b = lin above (reify atom) unfold follows in tt in
+      let room = in_range b (lin (bound & close.1 & abs_of_nonneg ℚ_algebra b low)
+          (reify atom) unfold follows in tt) in
+      let exact = (sqrt_val binary64 s S.0 sign room).1 in
+      let r = val (radius s) in
+      let contradiction : nat 8 < r = lin (exact & fl_mono binary64 _ _ above & witness_up)
+          (reify atom) unfold follows in tt in
+      absurd (contradiction (lin (≤-abs ℚ_algebra r & ok.0.1) (reify atom) unfold follows in tt))
+]
+
+-- Recover the range of the actual final sum as well as that of its
+-- radius. The limit of 256 is only used to fit the root operation.
+from_squares : (a b c : Float) → Good a → Good b → Good c
+    → 𝟘 ≤ val a + val b → 𝟘 ≤ val c
+    → val a + val b + val c < End.budget → End.Tail a b c
+    → let s = accumulate (accumulate a b) c in
+      Good s × (𝟘 ≤ val s) × (val s ≤ End.upper) × E.Radius (radius s)
+from_squares a b c A B C low sign sum tail =
+    let ok = End.radius_from_squares a b c A B C low sign sum tail in
+    let first = accumulate a b in
+    let F = End.last_add a b A B low (lin (sum & sign) (reify atom) unfold follows in tt) in
+    let v = val first + val c in
+    let positive : 𝟘 ≤ v = lin (F.1 & sign) (reify atom) unfold follows in tt in
+    let bound : v ≤ nat 256 = lin (F.2 & sum & low) (reify atom) unfold follows in tt in
+    let (S, e) = add_good first c F.0 C
+        (lin (abs_of_nonneg ℚ_algebra v positive & bound) (reify atom) unfold follows in tt) in
+    let s = accumulate first c in
+    let nonnegative : 𝟘 ≤ val s = rw e (fl_nonneg binary64 v positive) in
+    let fixed : fl binary64 (nat 256) ≡ nat 256 =
+        unfold tests val in fl-val binary64 (fin false 1 (pos 8)) tt tt in
+    let limit : val s ≤ nat 256 = lin (e & fixed & fl_mono binary64 _ _ bound)
+        (reify atom) unfold follows in tt in
+    (S, nonnegative, recover s S nonnegative limit ok, ok)
+
+pub interior_bounds : (a b c u v w : Float)
+    → Good a → Good b → Good c → Good u → Good v → Good w
+    → exact2 a b c u v w < nat 64
+    → let s = distance2 a b c u v w in
+      Good s × (𝟘 ≤ val s) × (val s ≤ End.upper) × E.Radius (radius s)
+interior_bounds a b c u v w A B C U V W inside =
+    let x = abs (val a - val u) in
+    let y = abs (val b - val v) in
+    let z = abs (val c - val w) in
+    let close : x * x + y * y + z * z < nat 64 =
+        rw (abs-square ℚ_algebra (val a - val u), abs-square ℚ_algebra (val b - val v),
+            abs-square ℚ_algebra (val c - val w)) inside in
+    let (F, X) = axis_data a u A U (lin (close & square y & square z) (reify atom) unfold follows in tt) in
+    let (G, Y) = axis_data b v B V (lin (close & square x & square z) (reify atom) unfold follows in tt) in
+    let (H, Z) = axis_data c w C W (lin (close & square x & square y) (reify atom) unfold follows in tt) in
+    let f = Ph.square (diff a u) in
+    let g = Ph.square (diff b v) in
+    let h = Ph.square (diff c w) in
+    let tail : End.Tail f g h = λ little above _. elim little [
+      | inl first ↦ remaining x y z _ _ _ X Y Z close first above
+      | inr other ↦ remaining y x z _ _ _ Y X Z (lin close (reify atom) unfold follows in tt)
+          other (lin above (reify atom) unfold follows in tt)
+    ] in
+    from_squares f g h F G H (lin (X.0 & Y.0) (reify atom) unfold follows in tt) Z.0
+        (total x y z _ _ _ X Y Z close) tail

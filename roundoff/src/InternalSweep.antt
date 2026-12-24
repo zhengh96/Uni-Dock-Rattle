@@ -1,0 +1,132 @@
+-- One observation per prepared pair. An inactive slot has no surface or
+-- returned score. There is no independently supplied list of active keys.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedInternal as D
+use DockRoundoff.CartesianWriteRows as Y
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.InternalContact as X
+use DockRoundoff.InternalWrites as W
+from DockRoundoff.Pruning use full
+from RattleFloats.Ieee use Float
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use ◌+◌, rat
+from reals.Rational.Rat use ℚ
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev Bounds : Type 0
+Bounds = G.Coordinate → ℚ
+
+abbrev Reference : Type 1
+Reference = G.Coordinate → F.Field
+
+abbrev Entry : Type 0
+Entry = N.displacement2_result × (Unit ⊎ (N.contact_surface_result × N.internal_step_result × Bounds × Bounds))
+
+abbrev pub Trace : List I.Key → Type 0
+Trace [] = Unit
+Trace (k ∷ ks) = Entry × Trace ks
+
+abbrev event : L.Inputs → I.Key → N.displacement2_result → N.contact_surface_result →
+    N.internal_step_result → X.Event
+event t k d u out = record { ligand = t; key = k; delta = d; surface = u; out = out }
+
+abbrev pub journal : (t : L.Inputs) → (ks : List I.Key) → Trace ks → Float → T.Journal (L.batch t ks)
+journal t [] log s = tt
+journal t (k ∷ ks) ((d, inl idle), tail) s =
+    ((d, inl idle, s), journal t ks tail s)
+journal t (k ∷ ks) ((d, inr (u, out, m, n)), tail) s =
+    ((d, inr (u, out.0), out.1), journal t ks tail out.1)
+
+abbrev pub Calls : L.Inputs → D.Ligand → (ks : List I.Key) →
+    Trace ks → Float → X.Field → ℚ → Type 0
+Calls t a [] log s g b = Unit
+Calls t a (k ∷ ks) ((d, inl idle), tail) s g b =
+    let p = L.prepare t k in
+    T.Coordinates p × T.Displaced p d × (¬ T.Hit p d.3) × Calls t a ks tail s g b
+Calls t a (k ∷ ks) ((d, inr (u, out, m, n)), tail) s g b =
+    let e = event t k d u out in
+    X.Context e × D.Call t a k × X.Receipt e s g × E.Room b out.0.2.0 ×
+    ((axis : G.Coordinate) → W.Fits (g axis) k.0 k.1 (X.force e axis) (m axis) (n axis)) ×
+    Calls t a ks tail out.1 (X.actual e g) (E.advance b out.0.2.0)
+
+abbrev pub final : L.Inputs → (ks : List I.Key) → Trace ks → X.Field → X.Field
+final t [] log g = g
+final t (k ∷ ks) ((d, inl idle), tail) g = final t ks tail g
+final t (k ∷ ks) ((d, inr (u, out, m, n)), tail) g =
+    final t ks tail (X.actual (event t k d u out) g)
+
+abbrev pub expected : L.Inputs → (ks : List I.Key) → Trace ks → Reference → Reference
+expected t [] log v = v
+expected t (k ∷ ks) ((d, inl idle), tail) v = expected t ks tail v
+expected t (k ∷ ks) ((d, inr (u, out, m, n)), tail) v =
+    expected t ks tail (λ axis. W.expected (v axis) k.0 k.1 (G.component axis out.0.3)
+        (X.target axis (L.prepare t k) t.intra d u) (m axis) (n axis))
+
+pub walk : (t : L.Inputs) (a : D.Ligand) (ks : List I.Key) (trace : Trace ks)
+    (s : Float) (g : X.Field) (b : ℚ) (prior err : ℝ) (v : Reference) →
+    Calls t a ks trace s g b → E.State s b prior err →
+    ((axis : G.Coordinate) → F.Matches (g axis) (v axis)) →
+    let log = journal t ks trace s in
+    T.Run s (L.batch t ks) log × D.Calls t a ks log × E.Fits b (T.events (L.batch t ks) log) ×
+    ((axis : G.Coordinate) →
+        (final t ks trace g axis ≡ Y.run axis (g axis) (L.blocks (L.pairs t ks log))) ×
+        F.Matches (final t ks trace g axis) (expected t ks trace v axis))
+walk t a [] trace s g b prior err v calls energy incoming =
+    (tt, tt, tt, λ axis. (refl, incoming axis))
+walk t a (k ∷ ks) ((d, inl idle), tail) s g b prior err v calls energy incoming =
+    let rest = walk t a ks tail s g b prior err v calls.3 energy incoming in
+    let p = L.prepare t k in
+    let strict = T.strict_decision p d calls.0 calls.1 in
+    let flag = T.rejected (T.square p) _ refl (λ near. calls.2 (strict.1 near)) in
+    ((calls.0, calls.1, (calls.2, refl), rest.0), (tt, rest.1), rw (← flag) rest.2, rest.3)
+walk t a (k ∷ ks) ((d, inr (u, out, m, n)), tail) s g b prior err v calls energy incoming =
+    let e = event t k d u out in
+    let p = L.prepare t k in
+    let local = X.joint e s g v b prior err m n calls.0 calls.2 energy calls.3 incoming calls.4 in
+    let near = (T.strict_decision p d calls.0.0 calls.0.1).0 calls.0.2 in
+    let flag = T.accepted (T.square p) _ refl near in
+    let ref : Reference = λ axis. W.expected (v axis) k.0 k.1 (X.force e axis)
+        (X.target axis p t.intra d u) (m axis) (n axis) in
+    let rest = walk t a ks tail out.1 (X.actual e g) (E.advance b out.0.2.0)
+        (prior + T.reference p u p.mode) (err + T.allowance p.mode + rat (E.loss b out.0.2.0))
+        ref calls.5 local.1 (λ axis. (local.2 axis).1) in
+    let blocks = L.blocks (L.pairs t ks (journal t ks tail out.1)) in
+    ((local.0.0, local.0.1, local.0.2, rest.0), (calls.1, rest.1), rw (← flag) (calls.3, rest.2),
+     λ axis. ((rest.3 axis).0 ∙ ap (λ h. Y.run axis h blocks) (local.2 axis).0, (rest.3 axis).1))
+
+pub sweep : (t : L.Inputs) (a : D.Ligand) (ks : List I.Key) (trace : Trace ks)
+    (s : Float) (g : X.Field) (b : ℚ) (prior err : ℝ) (v : Reference) →
+    Calls t a ks trace s g b → E.State s b prior err →
+    ((axis : G.Coordinate) → F.Matches (g axis) (v axis)) →
+    let log = journal t ks trace s in
+    let ps = L.batch t ks in let rows = T.events ps log in let xs = L.pairs t ks log in
+    T.Run s ps log × D.Checked t a ks s log ×
+    (T.length rows ≡ T.length ps) × (T.visited ps log ≡ T.expected ps) ×
+    (L.ids xs ≡ R.keys (T.expected ps)) ×
+    (D.tagged (T.visited ps log) ≡ D.reference a (L.ids xs)) ×
+    (E.final s rows ≡ full s (L.energies xs)) ×
+    E.State (E.final s rows) (E.magnitude b rows) (E.total prior rows) (E.uncertainty b err rows) ×
+    ((axis : G.Coordinate) →
+        F.Matches (final t ks trace g axis) (expected t ks trace v axis) ×
+        ((j : ℕ) → final t ks trace g axis j ≡ Z.fold (g axis j) (Z.history j (L.writes axis xs))))
+sweep t a ks trace s g b prior err v calls energy incoming =
+    let run = walk t a ks trace s g b prior err v calls energy incoming in
+    let log = journal t ks trace s in
+    let typed = D.typed_run t a ks s log run.0 run.1 in
+    let order = T.traversal s b prior err (L.batch t ks) log energy run.0 run.2 in
+    let origin = L.origin t ks log in
+    (run.0, typed.0, order.1, order.2, origin.0 ∙ ap R.keys order.2, typed.1,
+     order.4 ∙ ap (full s) (sym origin.1), order.5,
+     λ axis. ((run.3 axis).1, λ j. ap (λ (h : Z.Field). h j) (run.3 axis).0 ∙
+         (L.internal t ks log s run.0 axis (g axis) j).3))

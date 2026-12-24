@@ -1,0 +1,49 @@
+#![dialect(Rust)]
+
+// Diagnostic entry point. The request contains one planar donor with
+// hydrogen IDs 0 and 2, opposite a single acceptor.
+use std::io::{self, Read};
+use physics::input;
+use physics::objective::{Bias, RING, Search};
+use physics::vina::{SEARCH, Weights};
+
+fn main() -> u8 {
+    let mut text = String::new();
+    if io::stdin().read_to_string(&mut text).is_err() { return 1; }
+    let mut batch = match input::parse(&text) {
+        Ok(b) => b,
+        Err(_) => return 2,
+    };
+    if batch.inputs.len() != 1 { return 2; }
+    let sizes = (batch.inputs[0].xyz.len(), batch.receptor.xyz.len());
+    if sizes != (4, 1) && sizes != (1, 4) { return 2; }
+    for first in [0_usize, 2] {
+        let donor = if sizes.0 == 4 { &mut batch.inputs[0].ligand.sites[1] }
+                    else { &mut batch.receptor.sites[1] };
+        if first == 2 { donor.hydrogens.reverse(); }
+        if donor.rotatable || donor.hydrogens != [first, 2-first] { return 3; }
+        for (repulsion, strength) in [
+            (0., -1.), (0., 0.), (0., 1.),
+            (0.25, -1.), (0.25, 0.), (0.25, 1.),
+        ] {
+            let obj = Search {
+                rec: &batch.receptor, lig: &batch.inputs[0].ligand,
+                weights: Weights {
+                    gauss1: 0., gauss2: 0., repulsion, hydrophobic: 0., elec: 0.,
+                    hbond: strength * 0.76604444, arom_contact: 0.5, polar_env: -0.5, ..SEARCH
+                },
+                angular: true, inner: None, bias: Bias::Off,
+                anchors: &[], rings: &[], ring_weights: RING,
+            };
+            let x = &batch.inputs[0].xyz;
+            let mut g = vec![[f64::NAN; 3]; x.len()];
+            let energy = obj.cartesian(x, &mut g);
+            print!("{:016x}", energy.to_bits());
+            for row in g {
+                for v in row { print!(" {:016x}", v.to_bits()); }
+            }
+            println!();
+        }
+    }
+    0
+}

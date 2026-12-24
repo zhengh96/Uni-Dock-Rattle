@@ -1,0 +1,66 @@
+-- Each visited ligand index uses the same coordinates as pair preparation.
+-- The witness supplies native calls, not a bound on the returned wall word.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJoint as J
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitchHost as H
+use DockRoundoff.CartesianStitchRows as X
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+
+abbrev pub Returns : Type 0
+Returns = ℕ → N.box_wall_result
+
+abbrev pub point : R.Model → ℕ → O.Triple
+point m i = ((m.ligand i).x, (m.ligand i).y, (m.ligand i).z)
+
+abbrev pub walls : R.Model → O.Triple → O.Triple → Returns → X.Walls
+walls m lo hi out i = O.operand (point m i) lo hi (out i)
+
+abbrev pub gradients : Returns → J.Wall
+gradients out i = O.gradient (out i)
+
+abbrev pub Calls : Float → (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → O.Triple → O.Triple → Returns → Type 0
+Calls s m g [] ys logs lo hi out = Unit
+Calls s m g (i ∷ xs) ys logs lo hi out =
+    let ps = R.batch m g (I.row i ys) in
+    O.Receipt (point m i) lo hi (out i) × N.accumulate s (out i).0 logs.0.0 ×
+    Calls (X.last logs.0.0 ps logs.0.1) m g xs ys logs.1 lo hi out
+
+abbrev pub Gradients : R.Model → List ℕ → O.Triple → O.Triple → Returns → Type 1
+Gradients m [] lo hi out = Unit
+Gradients m (i ∷ xs) lo hi out =
+    O.Subgradient (point m i) lo hi (walls m lo hi out i).target (gradients out i) ×
+    O.Components (point m i) lo hi (gradients out i) × Gradients m xs lo hi out
+
+pub connect : (s : Float) (m : R.Model) (g : R.Grid) (xs ys : List ℕ)
+    (logs : R.Logs m g xs ys) (lo hi : O.Triple) (out : Returns)
+    → Calls s m g xs ys logs lo hi out
+    → X.Connect s m g xs ys logs (walls m lo hi out) × Gradients m xs lo hi out
+connect s m g [] ys logs lo hi out calls = (tt, tt)
+connect s m g (i ∷ xs) ys logs lo hi out calls =
+    let ps = R.batch m g (I.row i ys) in
+    let prior = X.last logs.0.0 ps logs.0.1 in
+    let row = O.verified (point m i) lo hi (out i) calls.0 in
+    let tail = connect prior m g xs ys logs.1 lo hi out calls.2 in
+    ((row.0, calls.1, tail.0), (row.1, row.2, tail.1))
+
+-- For the optional inner pocket, p is the represented centroid supplied
+-- to the wall call. Computing this centroid is a separate obligation.
+abbrev pub Inner : Float → (enabled : Bool) (xs : List ℕ) (p lo hi : O.Triple)
+    (out : N.box_wall_result) → H.Log (H.inner enabled xs (O.operand p lo hi out)) → Type 0
+Inner s false xs p lo hi out log = Unit
+Inner s true [] p lo hi out log = Unit
+Inner s true (i ∷ xs) p lo hi out log = O.Receipt p lo hi out × N.accumulate s out.0 log.0
+
+pub inner_call : (s : Float) (enabled : Bool) (xs : List ℕ) (p lo hi : O.Triple)
+    (out : N.box_wall_result) (log : H.Log (H.inner enabled xs (O.operand p lo hi out)))
+    → Inner s enabled xs p lo hi out log → H.Run s (H.inner enabled xs (O.operand p lo hi out)) log
+inner_call s false xs p lo hi out log calls = tt
+inner_call s true [] p lo hi out log calls = tt
+inner_call s true (i ∷ xs) p lo hi out log calls = ((O.verified p lo hi out calls.0).0, calls.1, tt)

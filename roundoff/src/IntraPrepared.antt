@@ -1,0 +1,89 @@
+-- Prepare once, before the pose-specific distance check and energy replay.
+from Prim.Native.Nat use ℕ, ◌<◌
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianLigandRows as M
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.IntraExclude as E
+use DockRoundoff.IntraRotor as V
+use DockRoundoff.IntraTriangle as T
+from Physics use zero
+from native.Bool use eqb
+from std.Bool use Bool, and-eq-true_iff, cond, false, false≢true, not, true, true≢false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌↔◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev pub keep : E.Nb → List I.Key → List V.Raw → I.Key → Bool
+keep nb xs ts p = not (E.skipped nb xs p.0 p.1) && V.separated (V.project ts) p.0 p.1
+
+clear : (b : Bool) → (not b ≡ true) ↔ (b ≡ false)
+clear false = (λ _. refl, λ _. refl)
+clear true = (λ h. absurd (false≢true h), λ h. absurd (true≢false h))
+
+pub eligible : (nb : E.Nb) (xs : List I.Key) (ts : List V.Raw) (i j : ℕ) →
+    (keep nb xs ts (i,j) ≡ true) ↔
+    ((¬ E.Excluded nb xs i j) × V.Exists (V.project ts) i j)
+eligible nb xs ts i j =
+    let left = E.skipped nb xs i j in
+    let b = and-eq-true_iff (not left) (V.separated (V.project ts) i j) in
+    let no = E.kept nb xs i j in let cut = V.correct (V.project ts) i j in
+    (λ h. let p = b.0 h in (no.0 ((clear left).0 p.0), cut.0 p.1),
+     λ p. b.1 ((clear left).1 (no.1 p.0), cut.1 p.1))
+
+abbrev pub keys : List U.Input → E.Nb → List I.Key → List V.Raw → List I.Key
+keys sites nb xs ts = T.pairs sites (keep nb xs ts)
+
+abbrev pub Matches : R.Model → List U.Input → E.Nb → List I.Key → List V.Raw → List I.Key → Type 0
+Matches m sites nb xs ts ks =
+    T.Ordered ks × I.Distinct ks ×
+    ((i j : ℕ) → I.Has (i,j) ks ↔
+        ((i < j) × (j < U.count sites) × M.Source m 0 sites i × M.Source m 0 sites j ×
+         (¬ E.Excluded nb xs i j) × V.Exists (V.project ts) i j))
+
+pub exact : (m : R.Model) (sites : List U.Input) (nb : E.Nb) (xs : List I.Key)
+    (ts : List V.Raw) → M.Aligned m 0 sites → Matches m sites nb xs ts (keys sites nb xs ts)
+exact m sites nb xs ts aligned =
+    let rows = T.roster m sites (keep nb xs ts) aligned in
+    (rows.0, rows.1, λ i j.
+        let rule = eligible nb xs ts i j in
+        (λ h. let p = rows.2 i j h in let q = rule.0 p.4 in
+             (p.0, p.1, p.2, p.3, q.0, q.1),
+         λ p. rows.3 i j p.0 p.2 p.3 (rule.1 (p.4, p.5))))
+
+-- An invalid late rotor is not equivalent to a legal empty roster.
+abbrev pub build : List U.Input → E.Nb → List I.Key → List V.Raw → Option (List I.Key)
+build sites nb xs ts = cond (V.valid (U.count sites) ts) (some (keys sites nb xs ts)) none
+
+pub checked : (m : R.Model) (sites : List U.Input) (nb : E.Nb) (xs : List I.Key)
+    (ts : List V.Raw) (ks : List I.Key) → M.Aligned m 0 sites → E.Legal (U.count sites) nb xs →
+    build sites nb xs ts ≡ some ks →
+    V.Legal (U.count sites) ts × (ks ≡ keys sites nb xs ts) × Matches m sites nb xs ts ks ×
+    ((i : ℕ) (prior : ℕ → Bool) → i < U.count sites →
+       ((j : ℕ) → I.Has j (E.writes nb xs i) → j < U.count sites) ×
+       ((j : ℕ) → j < U.count sites → (E.processed (U.count sites) nb xs i prior j ≡ true ↔ E.Excluded nb xs i j)))
+checked m sites nb xs ts ks aligned legal ok =
+    let p = unwrap (V.valid (U.count sites) ts) (keys sites nb xs ts) ks ok in
+    ((V.prepare (U.count sites) ts).0 p.0, sym p.1,
+     subst (Matches m sites nb xs ts) p.1 (exact m sites nb xs ts aligned),
+     λ i prior. E.active (U.count sites) nb xs i prior legal)
+  where
+    unwrap : (v : Bool) (us vs : List I.Key) → cond v (some us) none ≡ some vs →
+        (v ≡ true) × (us ≡ vs)
+    unwrap false us vs h = absurd (none-ne-some vs h)
+    unwrap true us vs h = (refl, some-injective us vs h)
+
+abbrev next : E.Nb
+next i = cond (eqb i 0) [ 1 ] (cond (eqb i 1) [ 2 ] (cond (eqb i 2) [ 3 ]
+    (cond (eqb i 3) [ 4 ] (cond (eqb i 4) [ 5 ] []))))
+
+pub chain :
+    let c : U.Input = (2, (zero,zero,zero)) in let h : U.Input = (0, (zero,zero,zero)) in
+    let sites = [ c,c,h,c,c,c ] in
+    let ts : List V.Raw = [ ((0,1,2,3), [ 2,3,4,5 ]), ((2,3,4,5), [ 4,5 ]) ] in
+    (build sites next [] ts ≡ some [ (0,4), (0,5), (1,5) ]) ×
+    (build sites next [ (5,0) ] ts ≡ some [ (0,3), (0,4), (1,5) ]) ×
+    (build sites next [] [] ≡ some []) ×
+    (build [] next [] [ ((0,1,2,3), []) ] ≡ none)
+chain = (refl, refl, refl, refl)

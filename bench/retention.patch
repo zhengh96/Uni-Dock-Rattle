@@ -1,0 +1,33 @@
+--- a/physics/src/search.rs
++++ b/physics/src/search.rs
+@@ -9,0 +10,12 @@
++
++fn trace(stage: &str, index: usize, value: f64, pose: &Pose) {
++    use std::io::Write;
++    let mut log = std::fs::OpenOptions::new().create(true).append(true)
++        .open("search.trace").expect("cannot open trace");
++    let row = format!("{stage} {index} {value} {:?}\n", pose.xyz);
++    log.write_all(row.as_bytes()).expect("cannot write trace");
++}
++
++fn snapshot(stage: &str, states: &[State]) {
++    for s in states { trace(stage, s.chain, s.energy, &s.pose); }
++}
+@@ -217,0 +230,2 @@
++        trace("trial", index, e, &current);
++        trace("accepted", index, e, &current);
+@@ -225,0 +240,2 @@
++            trace("trial", index, value, &trial);
++            if accepted { trace("accepted", index, value, &trial); }
+@@ -269,0 +286 @@
++        snapshot("record", &states);
+@@ -283,0 +301 @@
++        snapshot("cluster", &selected);
+@@ -289,0 +308 @@
++        snapshot("refine", &selected);
+@@ -295,0 +315 @@
++        snapshot("pocket", &selected);
+@@ -296,0 +317 @@
++        snapshot("pool", &selected);
+@@ -297,0 +319 @@
++        snapshot("window", &selected);

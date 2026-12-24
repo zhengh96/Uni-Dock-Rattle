@@ -1,0 +1,119 @@
+-- The parser appends one kind and one coordinate for every input record.
+-- Use the same finite sequence for the reference mask and array bounds.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌
+use DockRoundoff.CartesianGridBatch as B
+use DockRoundoff.CartesianGridCast as K
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridRead as T
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianGridSource as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianPocketMask as P
+use DockRoundoff.CartesianRows as R
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Input : Type 0
+Input = ℕ × G.Origin
+
+abbrev pub kinds : List Input → List ℕ
+kinds [] = []
+kinds (a ∷ xs) = a.0 ∷ kinds xs
+
+abbrev pub count : List Input → ℕ
+count [] = 0
+count (a ∷ xs) = suc (count xs)
+
+-- The only link between the finite input and the model is point identity.
+abbrev pub Aligned : R.Model → ℕ → List Input → Type 0
+Aligned m i [] = Unit
+Aligned m i (a ∷ xs) =
+    (T.xyz (m.receptor i) ≡ a.1) × Aligned m (suc i) xs
+
+abbrev pub flags : T.Pocket → List Input → List Bool
+flags p [] = []
+flags p (a ∷ xs) =
+    (not (eqb a.0 0) && P.inside p a.1) ∷ flags p xs
+
+abbrev pub roster : T.Pocket → List Input → F.Bucket
+roster p xs = I.indices 0 (flags p xs)
+
+gate : (b v : Bool) → (b && cond b v false) ≡ (b && v)
+gate false v = refl
+gate true v = refl
+
+pub aligned_mask : (m : R.Model) (p : T.Pocket) (i : ℕ) (xs : List Input)
+    → Aligned m i xs → M.mask (P.atoms m p i (kinds xs)) ≡ flags p xs
+aligned_mask m p i [] ok = refl
+aligned_mask m p i (a ∷ xs) ok =
+    let b = not (eqb a.0 0) in
+    let v = P.inside p (T.xyz (m.receptor i)) in
+    let rest = M.mask (P.atoms m p (suc i) (kinds xs)) in
+    let bit = gate b v ∙ ap (λ q. b && P.inside p q) ok.0 in
+    ap (λ t. t ∷ rest) bit ∙
+    ap (λ us. (b && P.inside p a.1) ∷ us) (aligned_mask m p (suc i) xs ok.1)
+
+pub exact_roster : (m : R.Model) (p : T.Pocket) (xs : List Input) (a : ℕ → P.Answers)
+    → Aligned m 0 xs → P.Calls m p 0 (kinds xs) a
+    → M.heavy (P.returned 0 (kinds xs) a) ≡ roster p xs
+exact_roster m p xs a ok scans =
+    P.roster_bound m p (kinds xs) a scans ∙ ap (I.indices 0) (aligned_mask m p 0 xs ok)
+
+pub limit : (p : T.Pocket) (xs : List Input) (base j : ℕ)
+    → I.Live base (flags p xs) j → j < base + count xs
+limit p [] base j h = absurd h
+limit p (a ∷ xs) base j (inl head) = omega (head.0)
+limit p (a ∷ xs) base j (inr tail) = omega (limit p xs (suc base) j tail)
+
+pub from_roster : (s : D.Source) (js : F.Bucket) (i j : ℕ)
+    → I.Has j (H.result s js i).0 → I.Has j js
+from_roster s js i j member =
+    let d = D.layout s js in
+    let order = O.lookup_order (D.shape s) d i js (D.query_inside s js i) in
+    M.source (λ u. W.choose d (i, u)) js j (subst (I.Has j) order member)
+
+abbrev pub Safe : T.Pocket → List Input → F.Bucket → Type 0
+Safe p xs ids =
+    (j : ℕ) → I.Has j ids → (j < count xs) × I.Live 0 (flags p xs) j
+
+pub safe : (s : D.Source) (p : T.Pocket) (xs : List Input) (i : ℕ)
+    → Safe p xs (H.result s (roster p xs) i).0
+safe s p xs i j member =
+    let h = I.index_sound 0 (flags p xs) j (from_roster s (roster p xs) i j member) in
+    (omega (limit p xs 0 j h), h)
+
+-- No free mask, arbitrary receptor length, or choice of index origin.
+pub contact_row : (m : R.Model) (p : T.Pocket) (xs : List Input) (a : ℕ → P.Answers)
+    (r : S.Calls) (i : ℕ) → Aligned m 0 xs → P.Calls m p 0 (kinds xs) a →
+    let atoms = P.returned 0 (kinds xs) a in
+    let js = M.heavy atoms in
+    let n = count xs in
+    S.Checked m p n r js i →
+    let row = H.result (S.actual p n r) js i in
+    (js ≡ roster p xs) ×
+    (row ≡ H.result (T.source m p K.cast n) (roster p xs) i) ×
+    I.Distinct row.0 × Safe p xs row.0 ×
+    B.Observed (R.batch m R.scan (I.row i row.0))
+        (I.selected (R.narrow m) (I.row i (roster p xs)))
+contact_row m p xs a r i ok scans checks =
+    let atoms = P.returned 0 (kinds xs) a in
+    let js = M.heavy atoms in
+    let n = count xs in
+    let s = S.actual p n r in
+    let ids = (H.result s js i).0 in
+    let eq = exact_roster m p xs a ok scans in
+    let result = S.contacts m p n r atoms i checks in
+    let reference = T.source m p K.cast n in
+    let bound = subst (λ us. Safe p xs (H.result s us i).0) (sym eq) (safe s p xs i) in
+    let target = sym (M.positions atoms) ∙ eq in
+    (eq, result.0 ∙ ap (λ us. H.result reference us i) eq, result.1, bound,
+     subst (λ us. B.Observed (R.batch m R.scan (I.row i ids))
+                 (I.selected (R.narrow m) (I.row i us))) target result.2)

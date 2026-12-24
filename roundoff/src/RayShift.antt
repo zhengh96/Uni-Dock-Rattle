@@ -1,0 +1,87 @@
+-- Change the weight and tangent together. The radius, displacements
+-- and all non-angular coefficients are fixed at their pair values.
+from DockRoundoff.CappedPairTransfer use partial, sensitivity, unit
+from DockRoundoff.Exponential use product
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientUpdate as U
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ≤_refl
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use inv, ◌//◌
+from std.Bool use Bool, cond, false, true
+
+abbrev pub change : ℝ → ℝ → ℝ → ℝ
+change a b c = abs c * rat (bit 32) + abs b * (rat (1 // 5) * (abs a * rat (bit 32)))
+
+-- a is the unscaled weight coefficient, b the radial derivative
+-- before the cap, and c the radial derivative of a.
+pub radial_change : (e a b c w v : ℝ) → abs (w - v) ≤ rat (bit 32) →
+    abs (partial e b - partial (e + a * (v - w)) (b + c * (v - w))) ≤ change a b c
+radial_change e a b c w v close =
+    let after = e + a * (v - w) in
+    let move = of_abs_le _ _ (product _ _ _ _ (≤_refl (abs a)) close) in
+    let small = abs_le (e - after) (abs a * rat (bit 32))
+        (lin move (reify atom) unfold follows in tt) (lin move (reify atom) unfold follows in tt) in
+    let factor = sensitivity e after _ small in
+    let rescaled = product _ _ _ _ (≤_refl (abs b)) factor in
+    let fresh = product _ _ _ _ (product _ _ _ _ (≤_refl (abs c)) close)
+        (product _ _ _ _ (unit after) (unit after)) in
+    let facts = of_abs_le _ _ rescaled & of_abs_le _ _ fresh in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub projected_error : Float → Float → ℝ → ℝ
+projected_error r u cost =
+    cond (eq r zero) 𝟘 (cost * abs (real u) * abs (rat (inv (val r))))
+
+pub projection_change : (r u : Float) (b c cost : ℝ) → abs (b - c) ≤ cost →
+    abs (B.projected r b u - B.projected r c u) ≤ projected_error r u cost
+projection_change r u b c cost distance =
+    at_zero (eq r zero) b c (real u) (rat (inv (val r))) cost distance
+  where
+    at_zero : (z : Bool) (x y v i bound : ℝ) → abs (x - y) ≤ bound →
+        abs (cond z 𝟘 (x * v * i) - cond z 𝟘 (y * v * i)) ≤ cond z 𝟘 (bound * abs v * abs i)
+    at_zero true x y v i bound h = abs_le _ _
+        (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+        (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+    at_zero false x y v i bound h =
+        let p = product _ _ _ _ (product _ _ _ _ h (≤_refl (abs v))) (≤_refl (abs i)) in
+        let facts = of_abs_le _ _ p in
+        abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                   (lin facts (reify atom) unfold follows in tt)
+
+selected : (on : Bool) (x y cost : ℝ) → abs (x - y) ≤ cost →
+    abs (cond on x 𝟘 - cond on y 𝟘) ≤ cond on cost 𝟘
+selected true x y cost h = h
+selected false x y cost h = abs_le _ _
+    (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+    (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+
+abbrev pub target : Bool → Float → ℝ → ℝ → ℝ → ℝ
+target on old r a d = real old + cond on r 𝟘 + a * d
+
+abbrev pub allowance : Bool → Float → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+allowance on d exact_angle local dr da dd =
+    local + cond on dr 𝟘 + da * abs (real d) + abs exact_angle * dd
+
+-- Use the stored derivative in the scale term and the corrected scale
+-- in the derivative term. This includes their product residual.
+pub adjust : (on : Bool) (old d out : Float)
+    (r a exact_r exact_angle exact_d local dr da dd : ℝ)
+    → abs (real out - U.target on old r a d) ≤ local
+    → abs (r - exact_r) ≤ dr → abs (a - exact_angle) ≤ da → abs (real d - exact_d) ≤ dd
+    → abs (real out - target on old exact_r exact_angle exact_d)
+        ≤ allowance on d exact_angle local dr da dd
+adjust on old d out r a exact_r exact_angle exact_d local dr da dd current radial angle tangent =
+    let change_a = product _ _ _ _ angle (≤_refl (abs (real d))) in
+    let change_d = product _ _ _ _ (≤_refl (abs exact_angle)) tangent in
+    let facts = of_abs_le _ _ current & of_abs_le _ _ (selected on r exact_r dr radial) &
+                of_abs_le _ _ change_a & of_abs_le _ _ change_d in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)

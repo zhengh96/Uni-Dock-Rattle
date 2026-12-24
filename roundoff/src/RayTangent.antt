@@ -1,0 +1,68 @@
+-- Joint claim for the explicit H ramp. Require both calls on the same
+-- source words. Derive the nonzero guard before asking for a tangent.
+from DockRoundoff.Distance use Coordinate, exact2
+from DockRoundoff.ExplicitAngle use threshold
+use DockRoundoff.ExplicitGain as G
+from DockRoundoff.ExplicitRays use from_rays
+use DockRoundoff.GradientNative as N
+from DockRoundoff.RayCosine use cosine, switch_from_coordinates, units
+from DockRoundoff.RayDomain use minimum
+from DockRoundoff.RayGain use bridge
+from DockRoundoff.RayOpen use active
+from DockRoundoff.RayRows use Rows, compose
+from DockRoundoff.RayTransfer use axis, normalized
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Real use ◌<◌
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌
+from reals.Rational.Rat use nat, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from std.Bool use false
+from std.Path use ◌≡◌
+
+pub gradient : (a b c x y z u v w : Float)
+    (left right : N.direction_ray_result) (out : N.explicit_direction_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate x → Coordinate y → Coordinate z
+    → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w <ᵣ nat 64 → exact2 x y z u v w <ᵣ nat 64
+    → N.direction_ray a b c u v w left → N.direction_ray x y z u v w right
+    → val minimum ≤ᵣ val left.1 → val minimum ≤ᵣ val right.1
+    → let p = left.2 in let q = right.2 in
+      N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 out →
+      let t = cosine a b c x y z u v w in
+      rat threshold + rat (bit 32) < t → t + rat (bit 32) < 𝟘 →
+      (eq out.2 zero ≡ false) ×
+      ((g : N.explicit_tangent_result) →
+        N.explicit_tangent left.1 right.1 out.0 p.1 p.2 p.3 q.1 q.2 q.3 g →
+        let l = exact2 a b c u v w in let r = exact2 x y z u v w in
+        Rows l r t (axis l (val a -ᵣ val u)) (axis r (val x -ᵣ val u)) g.2.0 g.3.0 g.4.0 ×
+        Rows l r t (axis l (val b -ᵣ val v)) (axis r (val y -ᵣ val v)) g.2.1 g.3.1 g.4.1 ×
+        Rows l r t (axis l (val c -ᵣ val w)) (axis r (val z -ᵣ val w)) g.2.2 g.3.2 g.4.2)
+gradient a b c x y z u v w left right out A B C X Y Z U V W
+         first second L R guard₁ guard₂ direction lower upper =
+    let t = cosine a b c x y z u v w in
+    let sw = switch_from_coordinates a b c x y z u v w left right out A B C X Y Z U V W
+        first second L R guard₁ guard₂ direction in
+    let gate = active t out.1 out.2 sw.1 lower upper in
+    let l = exact2 a b c u v w in let r = exact2 x y z u v w in
+    let low : bit 20 ≤ᵣ val left.1 = lin (G.minimum.0 & guard₁) (reify atom) unfold follows in tt in
+    let high : bit 20 ≤ᵣ val right.1 = lin (G.minimum.0 & guard₂) (reify atom) unfold follows in tt in
+    let P = normalized a b c u v w left A B C U V W first L low in
+    let Q = normalized x y z u v w right X Y Z U V W second R high in
+    let I = units a b c u v w P.0 in
+    let J = units x y z u v w Q.0 in
+    let donor = bridge (val left.1) l low P.0 P.1 in
+    let acceptor = bridge (val right.1) r high Q.0 Q.1 in
+    let p = left.2 in let q = right.2 in
+    (gate.1, λ g tangent.
+        let stored = from_rays a b c x y z u v w left right out g A B C X Y Z U V W
+            first second L R guard₁ guard₂ direction gate.1 tangent in
+        (compose l r t _ _ left.1 right.1 out.0 p.1 q.1 g.2.0 g.3.0 g.4.0
+             donor acceptor gate.0 sw.0 I.0 J.0 P.2 Q.2 stored.0,
+         compose l r t _ _ left.1 right.1 out.0 p.2 q.2 g.2.1 g.3.1 g.4.1
+             donor acceptor gate.0 sw.0 I.1 J.1 P.3 Q.3 stored.1,
+         compose l r t _ _ left.1 right.1 out.0 p.3 q.3 g.2.2 g.3.2 g.4.2
+             donor acceptor gate.0 sw.0 I.2 J.2 P.4 Q.4 stored.2))

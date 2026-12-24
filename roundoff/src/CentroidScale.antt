@@ -1,0 +1,106 @@
+-- One count shared by all coordinate sums and selected gradient components.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use product, quotient, same, unit
+from RattleFloats.Ieee use Float, binary64, div, fin
+from RattleFloats.Proofs.ErrorFree use div-fits, in_range, mul_good
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use
+    abs, computes, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from std.Bool use false
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Count : Float → Type 0
+Count count = Good count × (𝟙 ≤ val count)
+
+abbrev pub ideal : Float → ℚ
+ideal count = 𝟙 / val count
+
+abbrev pub Inverse : Float → Float → Type 0
+Inverse count i = Bounded i (nat 2) × (abs (val i - ideal count) ≤ bit 52)
+
+pub size : (count : Float) → Count count → abs (ideal count) ≤ 𝟙
+size count c =
+    let x = val count in
+    let q = ideal count in
+    let pos : 𝟘 < x = lin c.1 (reify atom) unfold follows in tt in
+    let exact : q * x ≡ 𝟙 = lin (mul-inv_of_pos x pos) (reify atom) unfold follows in tt in
+    let one : abs 𝟙 ≡ 𝟙 = unfold computes in ≤_antisymm _ _ tt tt in
+    let length = abs-mul ℚ_algebra q x ∙
+        ap (λ z. abs q * z) (abs_of_nonneg ℚ_algebra x (total x 𝟘 pos)) in
+    let scale = sym length ∙ ap abs exact ∙ one in
+    lin (abs_nonneg ℚ_algebra q ✕ c.1 & scale) (reify atom) unfold follows in tt
+
+pub reciprocal : (count i : Float) → Count count → same i (quotient unit count) → Inverse count i
+reciprocal count i c post =
+    let x = val count in
+    let q = ideal count in
+    let bound = size count c in
+    let pos : 𝟘 < x = lin c.1 (reify atom) unfold follows in tt in
+    let apart : ¬ (x ≡ 𝟘) = λ e. pos (rw e (unfold computes in tt)) in
+    let room = in_range q (lin bound (reify atom) unfold follows in tt) in
+    let step = div_val binary64 unit count tt c.0.0 apart (unfold val in room) in
+    let word = same_finite i (quotient unit count) step.0 post in
+    let good : Good (quotient unit count) = (step.0, div-fits binary64 unit count) in
+    let eq : val i ≡ fl binary64 q = ap val word ∙ (unfold val in step.1) in
+    let round = eq & fl_error binary64 q & bound in
+    let mag = round & ≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q in
+    ((subst Good (sym word) good, abs-≤ ℚ_algebra _ _
+        (lin mag (reify atom) unfold follows in tt) (lin mag (reify atom) unfold follows in tt)),
+     abs-≤ ℚ_algebra _ _ (lin round (reify atom) unfold follows in tt)
+                         (lin round (reify atom) unfold follows in tt))
+
+abbrev pub radius : Float → ℚ
+radius x = bit 51 * abs (val x) + bit 1075
+
+pub scale : (count i x y : Float) → Inverse count i → Bounded x (nat (2 ^ 1019)) →
+    same y (product i x) → Good y × (abs (val y - ideal count * val x) ≤ radius x)
+scale count i x y inverse input post =
+    let a = val i in
+    let b = val x in
+    let q = ideal count in
+    let r = a * b in
+    let positive = abs_nonneg ℚ_algebra b in
+    let mag = abs-mul ℚ_algebra a b & positive ✕ inverse.0.1 in
+    let op = mul_good i x inverse.0.0 input.0 (lin (mag & input.1) (reify atom) unfold follows in tt) in
+    let word = same_finite y (product i x) op.0.0 post in
+    let eq = ap val word ∙ op.1 in
+    let loss = (a - q) * b in
+    let drift = abs-mul ℚ_algebra (a - q) b & positive ✕ inverse.1 &
+                ≤-abs ℚ_algebra loss & neg-≤-abs ℚ_algebra loss in
+    let facts = eq & fl_error binary64 r & mag & drift in
+    (subst Good (sym word) op.0, abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))
+
+-- With the upper face equal to RN(RN(1/3)*5), even direct binary64
+-- division and the correct real mean are both strictly outside.
+pub face_crossing :
+    let n = fin false 3 (pos 0) in let x = fin false 5 (pos 0) in
+    let h = fin false 7505999378950826 (negsuc 51) in
+    (val (product (quotient unit n) x) ≡ val h) ×
+    (val h < ideal n * val x) × (val h < val (quotient x n))
+unfolding computes val tests
+face_crossing = (≤_antisymm _ _ tt tt, λ bad. bad, λ bad. bad)
+
+pub thirds_need_rounding :
+    let n = fin false 3 (pos 0) in
+    bit 56 < abs (val (quotient unit n) - ideal n)
+unfolding computes val tests
+thirds_need_rounding = λ bad. bad
+
+pub underflow :
+    let n = fin false 2 (pos 0) in let x = fin false 1 (negsuc 1073) in
+    bit 51 * abs (val x) < abs (val (product (quotient unit n) x) - ideal n * val x)
+unfolding computes val tests
+underflow = λ bad. bad

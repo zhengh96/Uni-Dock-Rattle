@@ -1,0 +1,71 @@
+-- A boundary carries the last observed accumulator, never a new seed.
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Operand : Type 1 where
+  pub word : Float
+  pub target : ℝ
+  pub cost : ℝ
+
+abbrev pub Accurate : Operand → Type 0
+Accurate x = E.Estimate x.word x.target x.cost
+
+abbrev pub event : Operand → Float → T.Event
+event x z = (true, x.word, z, x.target, x.cost)
+
+abbrev pub Linked : Float → E.Events → List Float → Float → Type 0
+Linked s rows words z =
+    E.Calls s rows × E.Local rows × (E.terms rows ≡ words) × (E.final s rows ≡ z)
+
+pub prepend : (s t z : Float) (x : Operand) (rows : E.Events) (words : List Float)
+    → Accurate x → N.accumulate s x.word t → Linked t rows words z
+    → Linked s (event x t ∷ rows) (x.word ∷ words) z
+prepend s t z x rows words good add tail =
+    ((add, tail.0), (good, tail.1), ap (λ es. x.word ∷ es) tail.2, tail.3)
+
+glue : (s : Float) (xs ys : E.Events)
+    → E.Calls s xs → E.Local xs → E.Calls (E.final s xs) ys → E.Local ys
+    → Linked s (xs ++ ys) (E.terms xs ++ E.terms ys) (E.final (E.final s xs) ys)
+glue s [] ys a b c d = (c, d, refl, refl)
+glue s ((false, x, z, t, e) ∷ xs) ys a b c d =
+    let next = glue z xs ys a.1 b c d in
+    ((a.0, next.0), next.1, next.2, next.3)
+glue s ((true, x, z, t, e) ∷ xs) ys a b c d =
+    let next = glue z xs ys a.1 b.1 c d in
+    ((a.0, next.0), (b.0, next.1), ap (λ ws. x ∷ ws) next.2, next.3)
+
+pub splice : (s t z : Float) (xs ys : E.Events) (a b : List Float)
+    → Linked s xs a t → Linked t ys b z → Linked s (xs ++ ys) (a ++ b) z
+splice s t z xs ys a b first rest =
+    let calls = subst (λ u. E.Calls u ys) (sym first.3) rest.0 in
+    let merged = glue s xs ys first.0 first.1 calls rest.1 in
+    (merged.0, merged.1,
+     merged.2 ∙ ap (λ ws. ws ++ E.terms ys) first.2 ∙ ap (λ ws. a ++ ws) rest.2,
+     merged.3 ∙ ap (λ u. E.final u ys) first.3 ∙ rest.3)
+
+pub batch : (s : Float) (ps : List T.Prepared) (log : T.Journal ps) → T.Run s ps log
+    → Linked s (T.events ps log) (T.issued ps log) (E.final s (T.events ps log))
+batch s ps log run =
+    let seen = T.derive s ps log run in
+    (seen.2, seen.3, seen.1, refl)
+
+pub result : (rows : E.Events) (words : List Float) (z : Float)
+    → Linked zero rows words z → E.Fits Q.𝟘 rows
+    → (z ≡ full zero words) ×
+      E.State z (E.magnitude Q.𝟘 rows) (E.total 𝟘 rows) (E.uncertainty Q.𝟘 𝟘 rows)
+result rows words z linked fits =
+    let sweep = E.from_zero rows linked.0 linked.1 fits in
+    (sym linked.3 ∙ sweep.0 ∙ ap (full zero) linked.2,
+     subst (λ u. E.State u (E.magnitude Q.𝟘 rows) (E.total 𝟘 rows) (E.uncertainty Q.𝟘 𝟘 rows))
+         linked.3 sweep.1)

@@ -1,0 +1,183 @@
+-- Explicit donor, hydrogen and acceptor in that order. Distances are
+-- positive on the path domain. The angle only has to be interior at x.
+from DockAnalysis.Displacement use offset
+from DockAnalysis.Geometry use
+    Curve, Regular, ScalarPath, Vector, Velocity, cosine, cosine_slope, dot, reciprocal
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere,
+    DerivAt-of_square, DerivAt-same
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use
+    In, inv, neg, rat, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, le-min, reify, zero-mul, ≤_of_<, ≤_refl
+from reals.Field.Size use ≤±_self
+from reals.Field.Strict use clamp, clamp_inside, inv_unique, positive_below, sub-pos, <-min
+from reals.Solver.Linear use lin, over, ◌&◌
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from std.Logic use inr, ∥∥₁_map
+from std.Path use ap, subst, ◌∙◌, ◌≡◌
+
+-- Equivalent to 1, -c/w and 0 on the lower plateau, ramp and upper
+-- plateau. This definition keeps the clamp in the differentiand.
+abbrev pub weight : (w : ℝ) → 𝟘 < w → ℝ → ℝ
+weight w positive c = neg (inv w (inr positive)) * clamp (neg w) 𝟘 c
+
+inside : (a b c y e : ℝ) → e ≤ c - a → e ≤ b - c → y - c ≤± e → In a b y
+inside = over (algebra ℝ) 5 _ λ ρ. simp reify λ l r d.
+    (lin (l & d.0 & d.1) unfold follows in tt, lin (r & d.0 & d.1) unfold follows in tt)
+
+linear : (k y c : ℝ) → neg k * y - neg k * c - (y - c) * neg k ≡ 𝟘
+linear = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- A rational neighbourhood fits between the two endpoints. The
+-- remainder there vanishes exactly, independent of the rest of the path.
+pub ramp_slope : (w k c : ℝ) (positive : 𝟘 < w) → w * k ≡ 𝟙 →
+    neg w < c → c < 𝟘 → DerivAt (λ y (h : Unit {0}). weight w positive y) c tt (neg k)
+ramp_slope w k c positive reciprocal_width left right =
+    let margin = <-min (c - neg w) (𝟘 - c) 𝟘 (sub-pos _ _ left) (sub-pos _ _ right) in
+    let at_c = clamp_inside (neg w) 𝟘 c (≤_of_< _ _ left, ≤_of_< _ _ right) in
+    let inverse = inv_unique w k (inr positive) reciprocal_width in
+    DerivAt-of_square (λ y (h : Unit {0}). weight w positive y) c tt (neg k) 𝟘
+      (∥∥₁_map (positive_below _ margin) λ (δ, p, h).
+        let gap = (le-min (c - neg w) (𝟘 - c) (rat δ)).0 (≤_of_< _ _ h) in
+        (δ, p, λ y t close.
+          let at_y = clamp_inside (neg w) 𝟘 y (inside _ _ c y _ gap.0 gap.1 close) in
+          rw (inverse, at_y, at_c, linear k y c, zero-mul ((y - c) * (y - c)))
+             (≤±_self 𝟘 (≤_refl 𝟘))))
+      (≤_refl 𝟘)
+
+opposite : (x : ℝ) → neg 𝟙 * x ≡ neg x
+opposite = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  minus : (f g : ScalarPath) (x : ℝ) (h : D x) (u v : ℝ) →
+      DerivAt f x h u → DerivAt g x h v → DerivAt (λ y t. f y t - g y t) x h (u - v)
+  minus f g x h u v df dg =
+      let p : (λ y (t : D y). neg 𝟙 * g y t) ≡ (λ y t. neg (g y t)) =
+          λ j y t. opposite (g y t) j in
+      let dc = DerivAt-of_DerivEverywhere {D = D} (λ _. neg 𝟙) (λ _. 𝟘)
+          (λ a b. constant (neg 𝟙)) x h in
+      let d = DerivAt-mul (λ y t. neg 𝟙) g x h _ _ dc dg in
+      let dn = DerivAt-same _ x h _ _ (slope (g x h) v) d in
+      DerivAt-add f (λ y t. neg (g y t)) x h u (neg v) df
+          (subst (λ z. DerivAt z x h (neg v)) p dn)
+    where
+      slope : (y v : ℝ) → 𝟘 * y + neg 𝟙 * v ≡ neg v
+      slope = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  abbrev pub ray : Curve {D = D} → Curve {D = D} → Curve {D = D}
+  ray p h y t = offset (p y t) (h y t)
+
+  pub ray_velocity : (p h : Curve) (x : ℝ) (t : D x) (u v : Vector) →
+      Velocity p x t u → Velocity h x t v → Velocity (ray p h) x t (offset u v)
+  ray_velocity p h x t u v dp dh =
+      (minus (λ y z. (p y z).0) (λ y z. (h y z).0) x t _ _ dp.0 dh.0,
+       minus (λ y z. (p y z).1) (λ y z. (h y z).1) x t _ _ dp.1 dh.1,
+       minus (λ y z. (p y z).2) (λ y z. (h y z).2) x t _ _ dp.2 dh.2)
+
+abbrev pub scale : ℝ → Vector → Vector
+scale k v = (k * v.0, k * v.1, k * v.2)
+
+abbrev pub tangent : ℝ → ℝ → ℝ → Vector → Vector → Vector
+tangent k i c u v = scale (neg (k * i)) (offset v (scale c u))
+
+abbrev pub balance : Vector → Vector → Vector
+balance d a = (neg (d.0 + a.0), neg (d.1 + a.1), neg (d.2 + a.2))
+
+abbrev pub Rows : Type 1
+Rows = Vector × Vector × Vector
+
+-- i and j are inverse ray lengths. The third atom's component uses the
+-- other inverse and the projections with the unit vectors exchanged.
+abbrev pub rows : ℝ → ℝ → ℝ → Vector → Vector → Rows
+rows k i j a b =
+    let u = scale i a in let v = scale j b in let c = dot u v in
+    let d = tangent k i c u v in let z = tangent k j c v u in
+    (d, balance d z, z)
+
+abbrev pub work : Rows → Vector → Vector → Vector → ℝ
+work g d h a = dot g.0 d + dot g.1 h + dot g.2 a
+
+pub normalized : (i j : ℝ) (a b : Vector) →
+    dot (scale i a) (scale j b) ≡ dot a b * (i * j)
+normalized i j a b = go i j a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (i j x y z r s t : ℝ) →
+        dot (scale i (x,y,z)) (scale j (r,s,t)) ≡ dot (x,y,z) (r,s,t) * (i * j)
+    go = over (algebra ℝ) 8 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+pub work_balance : (d a p h q : Vector) →
+    dot d (offset p h) + dot a (offset q h) ≡ work (d, balance d a, a) p h q
+work_balance d a p h q =
+    go d.0 d.1 d.2 a.0 a.1 a.2 p.0 p.1 p.2 h.0 h.1 h.2 q.0 q.1 q.2
+  where
+    go : (x y z u v w i j k l m n r s t : ℝ) →
+        let d : Vector = (x,y,z) in let a : Vector = (u,v,w) in
+        let p : Vector = (i,j,k) in let h : Vector = (l,m,n) in let q : Vector = (r,s,t) in
+        dot d (offset p h) + dot a (offset q h) ≡ work (d, balance d a, a) p h q
+    go = over (algebra ℝ) 15 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+abbrev radial : ℝ → Vector → Vector → ℝ
+radial i a p = (½ * i) * (dot p a + dot a p)
+
+-- The piece of the cosine differential due to a single moving ray.
+pub projection : (k i j c : ℝ) (a b p : Vector) →
+    neg k * (dot p b * (i * j) + neg (c * (radial i a p * i))) ≡
+    dot (tangent k i c (scale i a) (scale j b)) p
+projection k i j c a b p = go k i j c a.0 a.1 a.2 b.0 b.1 b.2 p.0 p.1 p.2
+  where
+    go : (k i j c x y z u v w r s t : ℝ) →
+        let a : Vector = (x,y,z) in let b : Vector = (u,v,w) in let p : Vector = (r,s,t) in
+        neg k * (dot p b * (i * j) + neg (c * (radial i a p * i))) ≡
+        dot (tangent k i c (scale i a) (scale j b)) p
+    go = over (algebra ℝ) 13 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub pullback : (k i j : ℝ) (a b p h q : Vector) →
+    let u = offset p h in let v = offset q h in
+    let c = dot a b * (i * j) in
+    neg k * ((dot u b + dot a v) * (i * j) + neg (c * (radial i a u * i + radial j b v * j)))
+        ≡ work (rows k i j a b) p h q
+pullback k i j a b p h q =
+    let u = offset p h in let v = offset q h in
+    let c = dot a b * (i * j) in
+    let d = tangent k i c (scale i a) (scale j b) in
+    let z = tangent k j c (scale j b) (scale i a) in
+    let first = projection k i j c a b u in
+    let second = projection k j i c b a v in
+    rw (normalized i j a b, swap a.0 a.1 a.2 v.0 v.1 v.2)
+       (split k i j c (dot u b) (dot v a) (radial i a u) (radial j b v)
+        ∙ ap (λ x. x + (neg k * (dot v a * (j * i) + neg (c * (radial j b v * j))))) first
+        ∙ ap (λ x. dot d u + x) second ∙ work_balance d z p h q)
+  where
+    swap : (x y z u v w : ℝ) → dot (x,y,z) (u,v,w) ≡ dot (u,v,w) (x,y,z)
+    swap = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+    split : (k i j c x y r s : ℝ) →
+        neg k * ((x + y) * (i * j) + neg (c * (r * i + s * j))) ≡
+        neg k * (x * (i * j) + neg (c * (r * i))) + neg k * (y * (j * i) + neg (c * (s * j)))
+    split = over (algebra ℝ) 8 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  pub explicit_slope : (w k : ℝ) (positive : 𝟘 < w) → w * k ≡ 𝟙 →
+      (donor hydrogen acceptor : Curve)
+      (left : Regular (ray donor hydrogen)) (right : Regular (ray acceptor hydrogen))
+      (x : ℝ) (t : D x) (p h q : Vector) →
+      Velocity donor x t p → Velocity hydrogen x t h → Velocity acceptor x t q →
+      let a = ray donor hydrogen in let b = ray acceptor hydrogen in
+      let angle = cosine a b left right in
+      let g = rows k (reciprocal a left x t) (reciprocal b right x t) (a x t) (b x t) in
+      neg w < angle x t → angle x t < 𝟘 →
+      DerivAt (λ y z. weight w positive (angle y z)) x t (work g p h q)
+  explicit_slope w k positive inverse donor hydrogen acceptor left right x t p h q dp dh dq lo hi =
+      let a = ray donor hydrogen in let b = ray acceptor hydrogen in
+      let i = reciprocal a left x t in let j = reciprocal b right x t in
+      let angle = cosine a b left right in
+      let da = ray_velocity donor hydrogen x t p h dp dh in
+      let db = ray_velocity acceptor hydrogen x t q h dq dh in
+      let dc = cosine_slope a b left right x t (offset p h) (offset q h) da db in
+      let ramp = ramp_slope w k (angle x t) positive inverse lo hi in
+      let derivative = DerivAt-after (λ y (z : Unit {0}). weight w positive y)
+          angle (λ y z. tt) x t _ _ ramp dc in
+      DerivAt-same _ x t _ _ (pullback k i j (a x t) (b x t) p h q) derivative

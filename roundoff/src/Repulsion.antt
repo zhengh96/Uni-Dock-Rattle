@@ -1,0 +1,165 @@
+-- Vina adds the quadratic overlap to the two Gaussian channels before
+-- applying any switches. Bound each actual return slot in this order.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use overlap, rep_energy, rep_slope, repulsion, same, zero
+from RattleFloats.Code use add, done, lit, mul
+from RattleFloats.Ieee use Float, fin, le
+from RattleFloats.Proofs.Bounds use true_of_T, val_mono
+from RattleFloats.Proofs.FloatOps use le_iff
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat_mono
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, min, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use min-eq_left, min-eq_right
+from reals.Rational.Dec use T
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌
+from reals.Rational.RatLaws use total
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Float → Result → Type 0
+Contract d w e s result =
+    same result.0 (repulsion d w) ×
+    same result.1 (rep_energy d w e) ×
+    same result.2 (rep_slope d w s)
+
+abbrev minus_zero : Float
+minus_zero = fin true 0 (pos 0)
+
+-- A tie keeps the sign of d. Adding two negative zeros also preserves it.
+pub at_contact :
+    (overlap zero ≡ zero) × (overlap minus_zero ≡ minus_zero) ×
+    (repulsion minus_zero (fin false 1 (pos 0)) ≡ zero) ×
+    (rep_slope minus_zero (fin false 1 (pos 0)) minus_zero ≡ minus_zero)
+at_contact = (refl, refl, refl, refl)
+
+abbrev pub gap : ℝ → ℝ
+gap d = min d 𝟘
+
+abbrev pub penalty : ℝ → ℝ → ℝ
+penalty d w = w * gap d * gap d
+
+abbrev pub radial : ℝ → ℝ → ℝ
+radial d w = rat (nat 2) * w * gap d
+
+abbrev selected : Float → Float → Type 1
+selected d z = Bounded z (nat 6) × (real z ≡ gap (real d))
+
+branch : (d : Float) (hit : Bool) → Bounded d (nat 6) → le d zero ≡ hit → selected d (overlap d)
+unfolding val tests computes
+branch d true D h =
+    let low = val_mono d zero D.0.0 tt h in
+    subst (λ b. selected d (cond b d zero)) (sym h)
+        (D, sym (min-eq_left ℝ (real d) 𝟘 (rat_mono (val d) Q.𝟘 low)))
+branch d false D h =
+    let high = total (val d) Q.𝟘
+        (λ p. false≢true (sym h ∙ true_of_T _ ((le_iff d zero D.0.0 tt).1 p))) in
+    subst (λ b. selected d (cond b d zero)) (sym h)
+        (((tt, tt), tt), sym (min-eq_right ℝ (real d) 𝟘 (rat_mono Q.𝟘 (val d) high)))
+
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 4; small = bit 100 }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 6), limit (nat 1), limit (nat 4), limit (nat 128) ]
+
+abbrev inputs : List Expr
+inputs = [ var 0, var 1, var 2, var 3 ]
+
+abbrev code : List Step
+code = (mul 1 0 λ t. mul t 0 λ penalty. add 2 penalty λ _.
+        lit 0x4000000000000000 λ twice. mul twice 1 λ u. mul u 0 λ r. add 3 r λ _. done) 4
+
+abbrev targets : List Claim
+targets = [
+    record { computed = var 5; wanted = var 1 ⊗ var 0 ⊗ var 0; most = bit 42; powers = [] },
+    record { computed = var 6; wanted = var 2 ⊕ (var 1 ⊗ var 0 ⊗ var 0);
+             most = bit 41; powers = [] },
+    record { computed = var 10; wanted = var 3 ⊕ (P.lit 2 1 ⊗ var 1 ⊗ var 0);
+             most = bit 39; powers = [] }
+]
+
+penalty_checked : T (accepts settings atoms inputs code targets)
+unfolding tests
+penalty_checked = tt
+
+abbrev rounded : Float → Float → Float → Float → Float → Float → Float → Type 0
+rounded z w e s p u r =
+    let q = val w *ᵣ val z *ᵣ val z in
+    Within p q (bit 42) × Within u (val e +ᵣ q) (bit 41) ×
+    Within r (val s +ᵣ (nat 2 *ᵣ val w *ᵣ val z)) (bit 39)
+
+evaluate : (d w e s : Float)
+    → Bounded (overlap d) (nat 6) → Bounded w (nat 1) → Bounded e (nat 4) → Bounded s (nat 128)
+    → rounded (overlap d) w e s (repulsion d w) (rep_energy d w e) (rep_slope d w s)
+unfolding tests eval
+evaluate d w e s Z W E S =
+    let z = overlap d in
+    let xs = [ z, w, e, s ] in
+    let (good, holds) = accurate settings atoms inputs code targets penalty_checked []
+      [ val z, val w, val e, val s ] xs tt refl
+      (size _ (val z) (unfold computes in tt) Z.1,
+       (size _ (val w) (unfold computes in tt) W.1,
+       (size _ (val e) (unfold computes in tt) E.1,
+       (size _ (val s) (unfold computes in tt) S.1, tt)))) tt
+      ((Z.0, refl), ((W.0, refl), ((E.0, refl), ((S.0, refl), tt)))) tt in
+    ((good_at (run code xs) 5 good, holds.0),
+     (good_at (run code xs) 6 good, holds.1.0),
+     (good_at (run code xs) 10 good, holds.1.1.0))
+
+abbrev pub Exact : Float → Float → Float → Float → Result → Type 0
+Exact d w e s r =
+    Good r.0 × Good r.1 × Good r.2 ×
+    (r.0 ≡ repulsion d w) × (r.1 ≡ rep_energy d w e) × (r.2 ≡ rep_slope d w s)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Type 0
+Errors d w e s p u r =
+    let v = penalty (real d) (real w) in
+    (abs (real p - v) ≤ rat (bit 42)) ×
+    (abs (real u - (real e + v)) ≤ rat (bit 41)) ×
+    (abs (real r - (real s + radial (real d) (real w))) ≤ rat (bit 39))
+
+lift : (d w e s p u r : Float)
+    → real (overlap d) ≡ gap (real d) → rounded (overlap d) w e s p u r
+    → Errors d w e s p u r
+lift d w e s p u r eq terms =
+    let z = val (overlap d) in
+    let q = val w *ᵣ z *ᵣ z in
+    let t = nat 2 *ᵣ val w *ᵣ z in
+    let a = lift_error p q (bit 42) terms.0 in
+    let b = lift_error u (val e +ᵣ q) (bit 41) terms.1 in
+    let c = lift_error r (val s +ᵣ t) (bit 39) terms.2 in
+    rw (← eq, ← rat-mul (val w) z, ← rat-mul (val w *ᵣ z) z, ← rat-add (val e) q,
+        ← rat-mul (nat 2) (val w), ← rat-mul (nat 2 *ᵣ val w) z, ← rat-add (val s) t)
+      (a, b, c)
+
+pub repulsion_return : (d w e s : Float) (result : Result)
+    → Bounded d (nat 6) → Bounded w (nat 1) → Bounded e (nat 4) → Bounded s (nat 128)
+    → Contract d w e s result
+    → Exact d w e s result × Errors d w e s result.0 result.1 result.2
+repulsion_return d w e s result D W E S contract =
+    let (z, eq) = branch d (le d zero) D refl in
+    let h = evaluate d w e s z W E S in
+    let P = same_finite result.0 (repulsion d w) h.0.0.0 contract.0 in
+    let U = same_finite result.1 (rep_energy d w e) h.1.0.0 contract.1 in
+    let R = same_finite result.2 (rep_slope d w s) h.2.0.0 contract.2 in
+    let a : rounded (overlap d) w e s result.0 result.1 result.2 = rw (P, U, R) h in
+    ((a.0.0, a.1.0, a.2.0, P, U, R), lift d w e s result.0 result.1 result.2 eq a)

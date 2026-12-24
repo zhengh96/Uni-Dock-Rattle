@@ -1,0 +1,120 @@
+-- The ordered outer accumulator of Search::cartesian. Both pair phases
+-- use one model. Non-pair operand accuracy remains a separate premise.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianStitchHost as H
+use DockRoundoff.CartesianStitchRows as X
+use DockRoundoff.CartesianTraversal as T
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from std.Bool use Bool
+from std.List use List, ◌++◌
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+pub record Job : Type 1 where
+  pub inputs : L.Inputs
+  pub grid : R.Grid
+  pub ligand : List Bool
+  pub receptor : List Bool
+  pub pairs : List I.Key
+  pub wall : X.Walls
+  pub plan : H.Plan
+
+abbrev pub sites : Job → List ℕ
+sites j = I.indices 0 j.ligand
+
+abbrev pub partners : Job → List ℕ
+partners j = I.indices 0 j.receptor
+
+abbrev pub middle : Job → List S.Operand
+middle j = H.middle j.plan (sites j)
+
+abbrev pub internal : Job → List T.Prepared
+internal j = L.batch j.inputs j.pairs
+
+-- Four stages, with no new incoming state stored at the transitions.
+abbrev pub Log : Job → Type 0
+Log j =
+    R.Logs j.inputs.model j.grid (sites j) (partners j)
+    × H.Log (middle j) × T.Journal (internal j) × H.Log (H.ending j.plan)
+
+abbrev pub after_rows : (j : Job) → Log j → Float
+after_rows j log = X.end_state zero j.inputs.model j.grid (sites j) (partners j) log.0
+
+abbrev pub after_inner : (j : Job) → Log j → Float
+after_inner j log = H.last (after_rows j log) (middle j) log.1
+
+abbrev pub after_pairs : (j : Job) → Log j → Float
+after_pairs j log = X.last (after_inner j log) (internal j) log.2
+
+abbrev pub output : (j : Job) → Log j → Float
+output j log = H.last (after_pairs j log) (H.ending j.plan) log.3
+
+abbrev pub Valid : (j : Job) → Log j → Type 0
+Valid j log =
+    R.Valid j.inputs.model j.grid (sites j) (partners j) log.0 ×
+    X.Connect zero j.inputs.model j.grid (sites j) (partners j) log.0 j.wall ×
+    H.Run (after_rows j log) (middle j) log.1 ×
+    T.Run (after_inner j log) (internal j) log.2 ×
+    H.Run (after_pairs j log) (H.ending j.plan) log.3
+
+abbrev pub events : (j : Job) → Log j → E.Events
+events j log =
+    X.rows j.inputs.model j.grid (sites j) (partners j) log.0 j.wall ++
+    (H.events (middle j) log.1 ++
+    (T.events (internal j) log.2 ++ H.events (H.ending j.plan) log.3))
+
+abbrev pub words : (j : Job) → Log j → List Float
+words j log =
+    X.words j.inputs.model j.grid (sites j) (partners j) log.0 j.wall ++
+    (H.middle_words j.plan.has_inner (sites j) j.plan.inner_wall.word ++
+    (L.energies (L.pairs j.inputs j.pairs log.2) ++ H.final_words j.plan))
+
+pub linked : (j : Job) (log : Log j) → Valid j log
+    → S.Linked zero (events j log) (words j log) (output j log)
+linked j log ok =
+    let a = after_rows j log in
+    let b = after_inner j log in
+    let c = after_pairs j log in
+    let z = output j log in
+    let first = X.linked_rows zero j.inputs.model j.grid (sites j) (partners j)
+                  log.0 j.wall ok.0 ok.1 in
+    let es = X.rows j.inputs.model j.grid (sites j) (partners j) log.0 j.wall in
+    let ws = X.words j.inputs.model j.grid (sites j) (partners j) log.0 j.wall in
+    let ie = H.events (middle j) log.1 in
+    let iw = H.middle_words j.plan.has_inner (sites j) j.plan.inner_wall.word in
+    let im = H.linked a (middle j) log.1 ok.2 in
+    let inner : S.Linked a ie iw b =
+        (im.0, im.1, im.2 ∙ H.inner_order j.plan.has_inner (sites j) j.plan.inner_wall, im.3) in
+    let pe = T.events (internal j) log.2 in
+    let pw = L.energies (L.pairs j.inputs j.pairs log.2) in
+    let pm = S.batch b (internal j) log.2 ok.3 in
+    let origin = L.origin j.inputs j.pairs log.2 in
+    let pairs : S.Linked b pe pw c =
+        (pm.0, pm.1, pm.2 ∙ sym origin.1, X.last_event b (internal j) log.2) in
+    let fe = H.events (H.ending j.plan) log.3 in
+    let fw = H.final_words j.plan in
+    let fm = H.linked c (H.ending j.plan) log.3 ok.4 in
+    let tail : S.Linked c fe fw z = (fm.0, fm.1, fm.2 ∙ H.ending_order j.plan, fm.3) in
+    let back = S.splice b c z pe fe pw fw pairs tail in
+    let rest = S.splice a b z ie (pe ++ fe) iw (pw ++ fw) inner back in
+    S.splice zero a z es (ie ++ (pe ++ fe)) ws (iw ++ (pw ++ fw)) first rest
+
+pub objective : (j : Job) (log : Log j) → Valid j log → E.Fits Q.𝟘 (events j log)
+    → let rows = events j log in
+      let z = output j log in
+      (E.terms rows ≡ words j log) × (E.final zero rows ≡ z) ×
+      (z ≡ full zero (words j log)) ×
+      E.State z (E.magnitude Q.𝟘 rows) (E.total 𝟘 rows) (E.uncertainty Q.𝟘 𝟘 rows)
+objective j log ok fits =
+    let all = linked j log ok in
+    let answer = S.result (events j log) (words j log) (output j log) all fits in
+    (all.2, all.3, answer.0, answer.1)

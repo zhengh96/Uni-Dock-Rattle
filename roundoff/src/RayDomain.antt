@@ -1,0 +1,225 @@
+-- Why the minimum length matters before applying the cosine switch.
+from DockRoundoff.DirectionMargin use Stable, certified_direction
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+from DockRoundoff.Envelope use Envelope
+use DockRoundoff.GradientNative as N
+use DockRoundoff.DirectionRay as D
+use DockRoundoff.RadialProjection as R
+from DockRoundoff.Root use Interval, rounded_root
+from DockRoundoff.VectorDirection use Component, exact
+from Physics use diff, distance2, radial_axis, radial_factor, radius, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Ordered use root_slack
+from RattleFloats.Proofs.ErrorFree use Good, sub_good
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares
+from RattleFloats.Proofs.Real use rat-mul, rat-sub, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, square, ◌&◌, ◌✕◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use root, val
+from RattleIntegers.Integer use negsuc
+from reals.Dedekind.Real use ℝ_field
+from reals.Rational.Rat use
+    abs, computes, inv, nat, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-square, abs-≤, abs_nonneg, mul_mono₂, neg-≤-abs, ≤-abs, ≤_of_squares
+from std.Bool use false
+from std.Path use ◌≡◌
+
+pub underflow_dot :
+    let a = fin false 1 (negsuc 536) in
+    let b = fin false 5 (negsuc 539) in
+    let k = radius (distance2 a b b zero zero zero) in
+    let f = radial_factor k unit in
+    let h = radial_axis k f (diff a zero) in
+    let j = radial_axis k f (diff b zero) in
+    (val k ≡ bit 537) × (3 // 2 < exact h j j h j j)
+unfolding tests val computes
+underflow_dot = (≤_antisymm _ _ tt tt, λ bad. bad)
+
+-- 2^-20 is below the stored 1e-6 Å lower cutoff. Carry the absolute
+-- square-root error into a relative bound only in this guarded branch.
+pub ray_scale : (q s r : ℚ)
+    → Envelope q s (bit 49) (bit 95)
+    → Interval s r → bit 20 ≤ r
+    → q ≤ (𝟙 + bit 19) * (r * r)
+ray_scale q s r accurate interval guard =
+    let step = mul_mono₂ ℚ_algebra (bit 20) r (bit 20) r
+        (unfold computes in tt) (unfold computes in tt) guard guard in
+    let t = root s + root_slack in
+    let pos : 𝟘 ≤ t = lin (root_nonneg s) (reify atom) unfold follows in tt in
+    let up : t ≤ (𝟙 + bit 21) * r = lin (interval.1 & guard) (reify atom) unfold follows in tt in
+    let bound = mul_mono₂ ℚ_algebra _ _ _ _ pos pos up up in
+    lin (bound & (root_squares s accurate.1).1 & accurate.3 & step)
+        (reify atom) unfold follows in tt
+
+-- Reflect the axis error back to the exact rational values of the three
+-- binary64 words. Then multiply through by r before accounting for subtraction.
+axis_error : (r d y : Float) → R.Axis r unit d y
+    → abs (val y - val unit * val d * inv (val r)) ≤ bit 38
+axis_error r d y h =
+    let q = val unit * val d * inv (val r) in
+    rat_reflects _ _ (rw (rat-abs ℝ_algebra (val y - q), rat-sub (val y) q,
+        rat-mul (val unit * val d) (inv (val r)), rat-mul (val unit) (val d)) h)
+
+unit_value : val unit ≡ 𝟙
+unfolding tests computes val
+unit_value = ≤_antisymm _ _ tt tt
+
+pub scaled_axis : (a u r y : Float)
+    → Good a → Good u → bit 20 ≤ val r → val r ≤ nat 8
+    → abs (val a - val u) ≤ nat 2 * val r
+    → R.Axis r unit (diff a u) y
+    → abs (val y * val r - (val a - val u)) ≤ bit 37 * val r
+scaled_axis a u r y A U low high span err =
+    let x = val a - val u in
+    let d = val (diff a u) in
+    let t = val r in
+    let R₀ : 𝟘 ≤ t = lin low (reify atom) unfold follows in tt in
+    let P : 𝟘 < t = lin low (reify atom) unfold follows in tt in
+    let eqn = (sub_good a u A U (lin (span & high) (reify atom) unfold follows in tt)).1 in
+    let sub = eqn & fl_error binary64 x & span & low in
+    let p = val y - val unit * d * inv t in
+    let proj = axis_error r (diff a u) y err in
+    let h = proj ✕ R₀ & ≤-abs ℚ_algebra p ✕ R₀ & neg-≤-abs ℚ_algebra p ✕ R₀ & multiple (val unit * d) (mul-inv_of_pos t P) & multiple d unit_value & sub in
+    abs-≤ ℚ_algebra _ _ (lin h (reify atom) unfold follows in tt)
+                          (lin h (reify atom) unfold follows in tt)
+
+pub axis_square : (x y r : ℚ)
+    → 𝟘 ≤ r → abs x ≤ nat 2 * r → abs (y * r - x) ≤ bit 37 * r
+    → (y * r) * (y * r) ≤ x * x + bit 34 * (r * r)
+axis_square x y r pos span delta =
+    let diff = y * r - x in
+    let sum = y * r + x in
+    let bounds = span & ≤-abs ℚ_algebra x & neg-≤-abs ℚ_algebra x & pos &
+        delta & ≤-abs ℚ_algebra diff & neg-≤-abs ℚ_algebra diff in
+    let size : abs sum ≤ nat 5 * r = abs-≤ ℚ_algebra _ _
+        (lin bounds (reify atom) unfold follows in tt) (lin bounds (reify atom) unfold follows in tt) in
+    let cap = mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra diff)
+        (abs_nonneg ℚ_algebra sum) delta size in
+    lin (cap & ≤-abs ℚ_algebra (diff * sum) & abs-mul ℚ_algebra diff sum & square r)
+        (reify atom) unfold follows in tt
+
+abbrev pub Direction : R.Result → Type 0
+Direction v =
+    Component v.1 × Component v.2 × Component v.3 ×
+    (exact v.1 v.2 v.3 v.1 v.2 v.3 ≤ 𝟙 + bit 18)
+
+span_bound : (x r : ℚ) → 𝟘 ≤ r
+    → x * x ≤ (𝟙 + bit 19) * (r * r) → abs x ≤ nat 2 * r
+span_bound x r low bound =
+    ≤_of_squares ℚ_algebra _ _ (lin low (reify atom) unfold follows in tt)
+        (lin (bound & abs-square ℚ_algebra x & square r) (reify atom) unfold follows in tt)
+
+cancel_radius : (q r : ℚ) → bit 20 ≤ r
+    → q * (r * r) ≤ (𝟙 + bit 18) * (r * r) → q ≤ 𝟙 + bit 18
+cancel_radius q r low h =
+    let e = mul-inv_of_pos r (lin low (reify atom) unfold follows in tt) in
+    let d = q - (𝟙 + bit 18) in
+    lin (h ✕ square (inv r) & multiple (d * (r * inv r + 𝟙)) e)
+        (reify atom) unfold follows in tt
+
+side : (x : Float) → Good x → val x * val x ≤ 𝟙 + bit 18 → Component x
+side x X h = (X, ≤_of_squares ℚ_algebra _ _ (unfold computes in tt)
+    (lin (abs-square ℚ_algebra (val x) & h) (reify atom) unfold follows in tt))
+
+pub ray_components : (a b c u v w : Float) (out : N.direction_ray_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64
+    → N.direction_ray a b c u v w out → bit 20 ≤ val out.1 →
+    Direction out.2 ×
+    (abs (val out.2.1 * val out.1 - (val a - val u)) ≤ bit 37 * val out.1) ×
+    (abs (val out.2.2 * val out.1 - (val b - val v)) ≤ bit 37 * val out.1) ×
+    (abs (val out.2.3 * val out.1 - (val c - val w)) ≤ bit 37 * val out.1)
+ray_components a b c u v w out A B C U V W inside post low =
+    let g = D.ray_from_source a b c u v w out A.0 B.0 C.0 U.0 V.0 W.0 inside post in
+    let s = distance2 a b c u v w in
+    let r = val out.1 in
+    let q = exact2 a b c u v w in
+    let env = distance_envelope a b c u v w A B C U V W in
+    let small : val s ≤ nat 1046529 = lin (inside & env.1.2) (reify atom) unfold follows in tt in
+    let root = rounded_root s env.0.0 env.1.1 small in
+    let interval : Interval (val s) r = rw (g.4, g.3) root.2 in
+    let cap = ray_scale q (val s) r env.1 interval low in
+    let sign : 𝟘 ≤ r = lin low (reify atom) unfold follows in tt in
+    let high : r ≤ nat 8 = lin (g.9.0.1 & ≤-abs ℚ_algebra r) (reify atom) unfold follows in tt in
+    let x = val a - val u in
+    let y = val b - val v in
+    let z = val c - val w in
+    let constraints = cap & square x & square y & square z in
+    let X = span_bound x r sign (lin constraints (reify atom) unfold follows in tt) in
+    let Y = span_bound y r sign (lin constraints (reify atom) unfold follows in tt) in
+    let Z = span_bound z r sign (lin constraints (reify atom) unfold follows in tt) in
+    let e = g.10.2 (lin low (reify atom) unfold follows in tt) in
+    let i = out.2.1 in
+    let j = out.2.2 in
+    let k = out.2.3 in
+    let ex = scaled_axis a u out.1 i A.0 U.0 low high X (rw (← g.0) e.2) in
+    let ey = scaled_axis b v out.1 j B.0 V.0 low high Y (rw (← g.1) e.3) in
+    let ez = scaled_axis c w out.1 k C.0 W.0 low high Z (rw (← g.2) e.4) in
+    let bounds = axis_square x (val i) r sign X ex & axis_square y (val j) r sign Y ey &
+                 axis_square z (val k) r sign Z ez in
+    let size = cancel_radius (exact i j k i j k) r low
+        (lin (bounds & cap & square r) (reify atom) unfold follows in tt) in
+    let together = size & square (val i) & square (val j) & square (val k) in
+    ((side i g.10.0.1 (lin together (reify atom) unfold follows in tt),
+     side j g.10.0.2 (lin together (reify atom) unfold follows in tt),
+     side k g.10.0.3 (lin together (reify atom) unfold follows in tt), size),
+     ex, ey, ez)
+
+pub ray_size : (a b c u v w : Float) (out : N.direction_ray_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64
+    → N.direction_ray a b c u v w out → bit 20 ≤ val out.1 → Direction out.2
+ray_size a b c u v w out A B C U V W inside post low =
+    (ray_components a b c u v w out A B C U V W inside post low).0
+
+pub dot_domain : (p q : R.Result) → Direction p → Direction q
+    → abs (exact p.1 p.2 p.3 q.1 q.2 q.3) ≤ 3 // 2
+dot_domain p q P Q =
+    let a = val p.1 in
+    let b = val p.2 in
+    let c = val p.3 in
+    let x = val q.1 in
+    let y = val q.2 in
+    let z = val q.3 in
+    let norm = P.3 & Q.3 in
+    let minus = square (a - x) & square (b - y) & square (c - z) in
+    let plus = square (a + x) & square (b + y) & square (c + z) in
+    abs-≤ ℚ_algebra _ _ (lin (norm & minus) (reify atom) unfold follows in tt)
+                          (lin (norm & plus) (reify atom) unfold follows in tt)
+
+-- The stored threshold is binary64(1e-6). Both guarded branches must
+-- use the same hydrogen coordinates, and feed the returned axes in order.
+abbrev pub minimum : Float
+minimum = fin false 4722366482869645 (negsuc 71)
+
+guard_bound : bit 20 ≤ val minimum
+unfolding tests val computes
+guard_bound = tt
+
+pub angle_from_rays : (a b c x y z u v w : Float)
+    (left right : N.direction_ray_result) (result : N.explicit_direction_result)
+    → Coordinate a → Coordinate b → Coordinate c
+    → Coordinate x → Coordinate y → Coordinate z
+    → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w < nat 64 → exact2 x y z u v w < nat 64
+    → N.direction_ray a b c u v w left → N.direction_ray x y z u v w right
+    → val minimum ≤ val left.1 → val minimum ≤ val right.1
+    → let p = left.2 in
+      let q = right.2 in
+      N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 result →
+        Stable (exact p.1 p.2 p.3 q.1 q.2 q.3) result.1 result.2
+angle_from_rays a b c x y z u v w left right result A B C X Y Z U V W
+                first second lpost rpost guard₁ guard₂ out =
+    let p = left.2 in
+    let q = right.2 in
+    let P = ray_size a b c u v w left A B C U V W first lpost
+        (lin (guard_bound & guard₁) (reify atom) unfold follows in tt) in
+    let Q = ray_size x y z u v w right X Y Z U V W second rpost
+        (lin (guard_bound & guard₂) (reify atom) unfold follows in tt) in
+    certified_direction p.1 p.2 p.3 q.1 q.2 q.3 result.0 result.1 result.2
+        P.0 P.1 P.2 Q.0 Q.1 Q.2 (dot_domain p q P Q) out.0 (out.1, out.2)

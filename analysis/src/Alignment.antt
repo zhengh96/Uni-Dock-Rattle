@@ -1,0 +1,126 @@
+-- Alignment penalty per unit amplitude as a function of radial distance.
+from reals.Analysis.Deriv use Deriv, DerivEverywhere, after, constant, identity, minus, moves_at_most, plus, same, scaled
+from reals.Analysis.Exp use exp, exp_deriv, exp_nonneg
+from reals.Analysis.Inverse use Deriv-inv, IsInv-inv_from, inv_from
+from reals.Field.CompleteField use Archimedean, Complete, In, OrderedField, inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, algebra, fold-rat, mul-inv, mul-zero, reify, ≤_refl
+from reals.Field.Size use abs, mul_mono, square_nonneg, ≤_cases, ≤±-abs, ≤±-add, ≤±-mul, ≤±-sub_comm,
+    ≤±-sub_self, ≤±_more, ≤±_nonneg, ≤±_stable
+from reals.Field.Strict use zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use lin, multiple, of_≡, over, ◌&◌, ◌✕◌
+from reals.Solver.Poly use alike, follows, var
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+mod _ {ℓ} {R : Type ℓ} ⦃field : OrderedField R⦄ ⦃arch : Archimedean R⦄ ⦃complete : Complete R⦄ where
+  abbrev three : R
+  three = rat (3 // 1)
+
+  abbrev t : R → R
+  t x = exp (three * (𝟙 - x))
+
+  at_least_one : (x : R) → 𝟙 ≤ 𝟙 + t x
+  at_least_one x = go (t x) (exp_nonneg _)
+    where
+      go : (y : R) → 𝟘 ≤ y → 𝟙 ≤ 𝟙 + y
+      go = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+
+  pub positive : (x : R) → 𝟘 < 𝟙 + t x
+  positive x = <_of_<_of_≤ _ _ _ (zero-lt-one R) (at_least_one x)
+
+  abbrev pub response : R → R
+  response x = inv (𝟙 + t x) (inr (positive x))
+
+  abbrev pub rate : R → R
+  rate x = three * t x * (response x * response x)
+
+  abbrev denom : R → R
+  denom x = 𝟙 + t x
+
+  abbrev change : R → R
+  change x = 𝟘 + t x * (three * (𝟘 + neg 𝟙))
+
+  denom_deriv : DerivEverywhere denom change
+  denom_deriv a b =
+      let arg : Deriv a b (λ x. three * (𝟙 - x)) (λ x. three * (𝟘 + neg 𝟙)) =
+          scaled three (plus (constant 𝟙) (minus identity)) in
+      plus (constant 𝟙) (after (exp_deriv (neg arg.bound) arg.bound) arg arg.value)
+
+  pub response_deriv : DerivEverywhere response rate
+  response_deriv a b =
+      let d = denom_deriv a b in
+      let i = inv_from 𝟙 (zero-lt-one R) in
+      let ok = IsInv-inv_from 𝟙 d.bound (zero-lt-one R) in
+      let j = Deriv-inv 𝟙 d.bound i (zero-lt-one R) ok in
+      let eq : (x : R) → In a b x → i (denom x) ≡ response x =
+          λ x h. sym (ok (denom x) (inr (positive x)) (at_least_one x, (d.value x h).1)) in
+      same response rate eq
+          (λ x h. ap (λ u. neg (u * u) * change x) (eq x h) ∙ simplify (response x) (t x))
+          (after j d (λ x h. (at_least_one x, (d.value x h).1)))
+    where
+      simplify : (u z : R) → neg (u * u) * (𝟘 + z * (three * (𝟘 + neg 𝟙))) ≡ three * z * (u * u)
+      simplify = over (algebra R) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  pub slope_bound : (x : R) → rate x ≤± rat (3 // 4)
+  slope_bound x = bound (t x) (response x) (exp_nonneg _) (mul-inv _ (inr (positive x)))
+      (square_nonneg _) (square_nonneg _)
+    where
+      bound : (z u : R) → 𝟘 ≤ z → (𝟙 + z) * u ≡ 𝟙 → 𝟘 ≤ u * u
+          → 𝟘 ≤ (𝟙 - (u + u)) * (𝟙 - (u + u))
+          → three * z * (u * u) ≤± rat (3 // 4)
+      bound = over (algebra R) 2 _ λ ρ.
+          simp (reify, fold-rat ρ) λ p q h k.
+            (lin (p ✕ h) unfold follows in tt,
+             lin (k & multiple (var 1) (of_≡ q)) unfold follows in tt)
+
+  pub radial_change : (x y : R) → x ≤ y → response y - response x ≤± rat (3 // 4) * (y - x)
+  radial_change x y h = moves_at_most (response_deriv x y) _ x y
+      (≤_refl _ , h) (h, ≤_refl _) h (λ d _. slope_bound d)
+
+  -- Each row contains a signed amplitude, the original radius and the
+  -- radius recovered from rounded coordinates. Repeated rows are distinct.
+  abbrev pub Rows : Type ℓ
+  Rows = List (R × R × R)
+
+  abbrev pub Close : R → Rows → Type 0
+  Close e [] = Unit
+  Close e (q ∷ qs) = (q.2 - q.1 ≤± e) × Close e qs
+
+  abbrev pub before : Rows → R
+  before [] = 𝟘
+  before (q ∷ qs) = q.0 * response q.1 + before qs
+
+  abbrev pub written : Rows → R
+  written [] = 𝟘
+  written (q ∷ qs) = q.0 * response q.2 + written qs
+
+  abbrev pub amplitude : Rows → R
+  amplitude [] = 𝟘
+  amplitude (q ∷ qs) = abs q.0 + amplitude qs
+
+  pub unordered : (x y e : R) → y - x ≤± e
+      → response y - response x ≤± rat (3 // 4) * e
+  unordered x y e h =
+      let pos = ≤±_nonneg _ _ (slope_bound x) in
+      ≤_cases x y (≤±_stable _ _)
+        (λ k. ≤±_more _ _ _ (radial_change x y k) (mul_mono _ _ _ pos h.1))
+        (λ k. ≤±-sub_comm _ _ _ (≤±_more _ _ _ (radial_change y x k)
+            (mul_mono _ _ _ pos (≤±-sub_comm _ _ _ h).1)))
+
+  join : (a u v x y : R) → a * u + x - (a * v + y) ≡ a * (u - v) + (x - y)
+  join = over (algebra R) 5 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  distribute : (s a b : R) → s * (a + b) ≡ a * s + s * b
+  distribute = over (algebra R) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  pub table_error : (e : R) (qs : Rows) → Close e qs
+      → written qs - before qs ≤± (rat (3 // 4) * e) * amplitude qs
+  table_error e [] h = rw (mul-zero (rat (3 // 4) * e)) (≤±-sub_self 𝟘 𝟘 (≤_refl _))
+  table_error e (q ∷ qs) h =
+      rw (join q.0 (response q.2) (response q.1) (written qs) (before qs),
+          distribute (rat (3 // 4) * e) (abs q.0) (amplitude qs)) (
+          ≤±-add _ _ _ _ (≤±-mul _ _ _ _ (≤±-abs q.0) (unordered q.1 q.2 e h.0))
+              (table_error e qs h.1))

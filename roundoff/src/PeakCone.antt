@@ -1,0 +1,204 @@
+-- The strict central cone for the real angle of the four stored points.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌ as ◌*ₙ◌, ◌-◌ as ◌-ₙ◌, ◌/◌ as ◌/ₙ◌
+from DockRoundoff.CutFrame use ordinate, vertical
+from DockRoundoff.DihedralDifferentialPlane use V
+from DockRoundoff.DihedralDifferentialPolar use Cut
+from DockRoundoff.OrientationLaw use Same, away, axis2, rise, run, sine, volume
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, square, ℝ_algebra, ◌&◌, ◌✕◌
+from reals.Analysis.Atan use atan2, atan2_polar, atan2_within, norm
+from reals.Analysis.Pi use In-π/2, cos-π/2, cos_nonneg, π, π/2
+from reals.Analysis.Sqrt use sqrt_nonneg
+from reals.Analysis.Trig use
+    cos, cos-add, cos-neg, cos_falls, cos_lower, cos_upper, pythagoras,
+    sin, sin-add, sin-neg, sin_lower, sin_upper
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use
+    abs, neg, rat, whole, ½, 𝟘, 𝟙, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use
+    <_of_<_of_≤, <_of_≤_of_<, mul-pos, not-lt_of_≤, rat-pos,
+    ≤_of_<, ≤_of_not-lt, ≤_stable
+from reals.Field.Size use ≤_cases, ≤±-abs
+from reals.Field.Strict use <_of_same_gap, lt_of_mul-lt-mul, pos_of_mul-pos, sub-pos
+from native.Rat.Dec use T, T-not, and_left, and_right
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use //_nonneg
+from reals.Solver.Order use abs-square, abs_nonneg, abs_of_nonneg, abs_of_nonpos
+from std.Bool use Bool, ◌&&◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub strict_ordinate : (x y h : ℝ) → 𝟘 < x → 𝟘 < h →
+    y * y < h * x * (h * x) → abs y < h * x
+strict_ordinate x y h right width small =
+    let z = h * x in
+    let nn = abs_nonneg ℝ_algebra y in
+    let nz = ≤_of_< _ _ (mul-pos h x width right) in
+    let gap = sub-pos _ _ small in
+    let fact : z * z - y * y ≡ (z + abs y) * (z - abs y) =
+        ap (λ u. z * z - u) (sym (abs-square ℝ_algebra y)) ∙ ring (reify atom) unfold alike in tt in
+    let pos = pos_of_mul-pos (z + abs y) (z - abs y)
+        (lin (nz & nn) (reify atom) unfold follows in tt) (subst (λ a. 𝟘 < a) fact gap) in
+    <_of_same_gap _ _ _ _ pos (lin nn (reify atom) unfold follows in tt)
+
+-- A small half angle suffices even near the end of the principal interval.
+small_arc : (a : ℝ) → 𝟘 ≤ a → a ≤ whole 2 → a * cos a ≤ sin a
+small_arc a lo hi =
+    let sq : a * a ≤ whole 4 = lin (lo ✕ hi & hi) (reify atom) unfold follows in tt in
+    let cube = lo ✕ square a in
+    lin (lo ✕ cos_upper a lo & sin_lower a lo & cube ✕ sq & cube)
+        (reify atom) unfold follows in tt
+
+arc : (φ : ℝ) → 𝟘 ≤ φ → φ ≤ π → φ * cos φ ≤ sin φ
+arc φ lo hi =
+    let a = ½ * φ in
+    let twice : φ ≡ a + a = ring (reify atom) unfold alike in tt in
+    let n : 𝟘 ≤ a = lin lo (reify atom) unfold follows in tt in
+    let bound : a ≤ π/2 = lin hi (reify atom) unfold follows in tt in
+    let c = cos_nonneg a (lin (n & In-π/2.0) (reify atom) unfold follows in tt, bound) in
+    let lower = small_arc a n (lin (bound & In-π/2.1) (reify atom) unfold follows in tt) in
+    lin (of_≡ (ap sin twice ∙ sin-add a a) & multiple φ (of_≡ (ap cos twice ∙ cos-add a a))
+        & lower ✕ c & lo ✕ square (sin a)) (reify atom) unfold follows in tt
+
+positive : (φ : ℝ) → neg π ≤ φ → 𝟘 ≤ cos φ → 𝟘 < sin φ → 𝟘 < φ
+positive φ bound c p =
+    let nn : 𝟘 ≤ φ = ≤_of_not-lt _ _ λ bad.
+        let n : 𝟘 ≤ neg φ = lin (≤_of_< _ _ bad) (reify atom) unfold follows in tt in
+        let more = arc (neg φ) n (lin bound (reify atom) unfold follows in tt) in
+        let lower : neg φ * cos φ ≤ neg (sin φ) = rw (← cos-neg φ, ← sin-neg φ) more in
+        not-lt_of_≤ (sin φ) 𝟘 (lin (n ✕ c & lower) (reify atom) unfold follows in tt) p in
+    <_of_<_of_≤ _ _ _ p (sin_upper φ nn)
+
+pub angle_sign : (t φ : ℝ) → Same t (sin φ) → 𝟘 ≤ cos φ → neg π ≤ φ → φ ≤ π →
+    (t < 𝟘 → φ < 𝟘) × (𝟘 < t → 𝟘 < φ)
+angle_sign t φ sign c lo hi =
+    (λ below.
+        let s = (sign.0.0 below) in
+        let sp : 𝟘 < sin (neg φ) = rw (sin-neg φ)
+            (<_of_same_gap _ _ _ _ s (lin hi (reify atom) unfold follows in tt)) in
+        let a = positive (neg φ) (lin hi (reify atom) unfold follows in tt) (rw (cos-neg φ) c) sp in
+        <_of_same_gap _ _ _ _ a (lin hi (reify atom) unfold follows in tt),
+     λ above. positive φ lo c (sign.1.0 above))
+
+rise_bound : (x y φ r : ℝ) → 𝟘 ≤ r → r * cos φ ≡ x → r * sin φ ≡ y →
+    neg π ≤ φ → φ ≤ π → abs φ * x ≤ abs y
+rise_bound x y φ r nr X Y lo hi =
+    ≤_cases 𝟘 φ (≤_stable _ _)
+      (λ h. rw (abs_of_nonneg ℝ_algebra φ h)
+        (lin (nr ✕ arc φ h hi & multiple φ (of_≡ X) & of_≡ Y & (≤±-abs y).1)
+            (reify atom) unfold follows in tt))
+      (λ h.
+        let other = arc (neg φ) (lin h (reify atom) unfold follows in tt)
+            (lin lo (reify atom) unfold follows in tt) in
+        let lower : neg φ * cos φ ≤ neg (sin φ) = rw (← cos-neg φ, ← sin-neg φ) other in
+        rw (abs_of_nonpos ℝ_algebra φ h)
+           (lin (nr ✕ lower & multiple φ (of_≡ X) & of_≡ Y & (≤±-abs y).0)
+               (reify atom) unfold follows in tt))
+
+pub angle_bound : (x y h : ℝ) (cut : Cut x y) → 𝟘 < x → 𝟘 < h →
+    y * y < h * x * (h * x) → abs (atan2 y x cut) < h
+angle_bound x y h cut right width small =
+    let polar = atan2_polar y x cut in
+    let range = atan2_within y x cut in
+    let lower = rise_bound x y _ (norm x y) (sqrt_nonneg _) polar.0 polar.1
+        (≤_of_< _ _ range.0) (≤_of_< _ _ range.1) in
+    lt_of_mul-lt-mul _ _ _ right
+        (<_of_≤_of_< _ _ _ lower (strict_ordinate x y h right width small))
+
+pub cone : (A B C D : V) (h : ℝ) (ok : 𝟘 < axis2 B C) (side : volume A B C D # 𝟘) →
+    𝟘 < run A B C D → 𝟘 < h →
+    vertical A B C D < h * run A B C D * (h * run A B C D) →
+    let x = run A B C D in let y = rise A B C D ok in
+    let φ = atan2 y x (away A B C D ok side) in
+    (abs φ < h) × (volume A B C D < 𝟘 → φ < 𝟘) × (𝟘 < volume A B C D → 𝟘 < φ)
+cone A B C D h ok side right width inside =
+    let t = volume A B C D in let x = run A B C D in let y = rise A B C D ok in
+    let cut = away A B C D ok side in let φ = atan2 y x cut in
+    let close = angle_bound x y h cut right width (rw (ordinate A B C D ok) inside) in
+    let range = atan2_within y x cut in
+    let factor = pos_of_mul-pos (norm x y) (cos φ) (sqrt_nonneg _)
+        (subst (λ z. 𝟘 < z) (sym (atan2_polar y x cut).0) right) in
+    let dirs = angle_sign t φ (sine A B C D ok cut) (≤_of_< _ _ factor)
+        (≤_of_< _ _ range.0) (≤_of_< _ _ range.1) in
+    (close, dirs.0, dirs.1)
+
+-- The host computes PI / 3. The nearest word to mathematical π/3
+-- would be larger. Check the lower relation using only integer witnesses.
+abbrev pub stored : ℝ
+stored = rat (4716158501352293 // 4503599627370496)
+
+abbrev pub third : ℝ
+third = rat (2 // 3) * π/2
+
+abbrev denominator : ℕ
+denominator = 340282366920938463463374607431768211456
+
+abbrev seed : ℕ
+seed = 340282366920938457637388479570878782101
+
+abbrev value : ℕ → ℚ
+value i = i // denominator
+
+abbrev next : ℕ → ℕ
+next i = ((2 *ₙ i *ₙ i) /ₙ denominator) -ₙ denominator
+
+abbrev double : ℚ → ℚ
+double c = (c *ᵣ c +ᵣ c *ᵣ c) -ᵣ Q.𝟙
+
+abbrev stage : ℕ → ℝ
+stage zero = rat (14148475504056879 // 9007199254740992)
+stage (suc n) = ½ * stage n
+
+-- Every bound is rounded downward. If the proposed lower bound would
+-- go negative, truncating natural subtraction cannot silently justify it.
+abbrev valid : ℕ → ℕ → Bool
+valid zero i = Q.ltb Q.𝟘 (value i)
+valid (suc n) i = Q.leb (value (next i)) (double (value i)) && valid n (next i)
+
+step : (u : ℝ) (a b : ℚ) → Q.𝟘 ≤ᵣ a → rat a ≤ cos (½ * u) →
+    b ≤ᵣ double a → rat b ≤ cos u
+step u a b nn estimate smaller =
+    let v = ½ * u in
+    let twice : u ≡ v + v = ring (reify atom) unfold alike in tt in
+    let pos = rat_mono _ _ nn in
+    let low : rat {R = ℝ} b ≤ rat a * rat a + rat a * rat a - 𝟙 =
+        rw (← rat-mul a a, ← rat-add (a *ᵣ a) (a *ᵣ a),
+            ← rat-sub (a *ᵣ a +ᵣ a *ᵣ a) Q.𝟙) (rat_mono _ _ smaller) in
+    lin (low & pos ✕ estimate & estimate ✕ estimate & of_≡ (pythagoras v)
+        & of_≡ (ap cos twice ∙ cos-add v v)) (reify atom) unfold follows in tt
+
+iterate : (n i : ℕ) → T (valid n i) → rat (value i) ≤ cos (stage n) → 𝟘 < cos (stage zero)
+unfolding ◌≤ᵣ◌
+iterate zero i ok bound = <_of_<_of_≤ _ _ _ (rat-pos ℝ (value i) (T-not _ ok)) bound
+iterate (suc n) i ok bound =
+    let a = Q.leb (value (next i)) (double (value i)) in
+    let b = valid n (next i) in
+    iterate n (next i) (and_right a b ok)
+        (step (stage n) (value i) (value (next i)) (//_nonneg i denominator) bound (and_left a b ok))
+
+cosine : 𝟘 < cos (stage zero)
+cosine =
+    let start : rat (value seed) ≤ cos (stage 28) =
+        lin (cos_lower (stage 28)) (reify atom) unfold follows in tt in
+    iterate 28 seed (unfold computes in tt) start
+
+pub stored_lower : stored ≤ third
+stored_lower =
+    let t = stage zero in
+    let order : t ≤ π/2 = ≤_of_not-lt _ _ λ bad.
+        let high = cos_falls π/2 t (lin In-π/2.0 (reify atom) unfold follows in tt)
+            (≤_of_< _ _ bad) (lin In-π/2.1 (reify atom) unfold follows in tt) in
+        not-lt_of_≤ _ _ (subst (λ z. cos t ≤ z) cos-π/2 high) cosine in
+    lin order (reify atom) unfold follows in tt
+
+pub central : (A B C D : V) (tol : ℝ) (ok : 𝟘 < axis2 B C) (side : volume A B C D # 𝟘) →
+    let x = run A B C D in let h = stored - tol in
+    𝟘 < x → 𝟘 < h → vertical A B C D < h * x * (h * x) →
+    let φ = atan2 (rise A B C D ok) x (away A B C D ok side) in
+    (abs φ < third - tol) × (volume A B C D < 𝟘 → φ < 𝟘) × (𝟘 < volume A B C D → 𝟘 < φ)
+central A B C D tol ok side right width inside =
+    let hit = cone A B C D (stored - tol) ok side right width inside in
+    (<_of_<_of_≤ _ _ _ hit.0 (lin stored_lower (reify atom) unfold follows in tt), hit.1, hit.2)

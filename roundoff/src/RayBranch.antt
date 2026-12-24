@@ -1,0 +1,65 @@
+-- Carry the existing switch guarantees from the exact dot product of
+-- stored components to the real cosine, keeping both transition bands.
+from DockRoundoff.Cap use Within
+from DockRoundoff.DirectionMargin use Stable, gain
+from DockRoundoff.ExplicitAngle use threshold
+from DockRoundoff.Exponential use lift_error, product
+use DockRoundoff.Switch as Switch
+from DockRoundoff.Switch use Flat
+from DockRoundoff.VectorDirection use dot_budget
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, ℝ_algebra, ◌<◌
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌
+
+abbrev pub RealStable : ℝ → Float → Float → Type 0
+RealStable t w p =
+    (t + rat (bit 32) ≤ rat threshold → Flat w p Q.𝟙) ×
+    (rat (bit 32) ≤ t → Flat w p Q.𝟘) ×
+    (rat threshold + rat (bit 32) < t → t + rat (bit 32) < 𝟘 →
+        Good w × (abs (real w - (𝟘 - t) * rat gain) ≤ rat (bit 32)) ×
+        Within p (Q.neg gain) Switch.budget)
+
+reflect_strict : (a b : ℚ) → rat {R = ℝ} a < rat b → Q.◌<◌ a b
+reflect_strict a b h = λ le. h (rat_mono b a le)
+
+-- Bounding the reciprocal by two would leave no room for the previous
+-- weight error. The actual stored width gives a reciprocal below 3/2.
+gain_size : abs (rat {R = ℝ} gain) ≤ rat (3 // 2)
+gain_size = rw (← rat-abs ℝ_algebra gain) (rat_mono _ _ (unfold computes in tt))
+
+weight_error : (t : ℝ) (d : ℚ) (w : Float)
+    → abs (rat d - t) ≤ rat (bit 33)
+    → Within w ((Q.𝟘 -ᵣ d) *ᵣ gain) (bit 41)
+    → abs (real w - (𝟘 - t) * rat gain) ≤ rat (bit 32)
+weight_error t d w near old =
+    let local : abs (real w - (𝟘 - rat d) * rat gain) ≤ rat (bit 41) =
+        rw (← rat-sub Q.𝟘 d, ← rat-mul (Q.𝟘 -ᵣ d) gain) (lift_error w _ _ old) in
+    let shift = product (rat d - t) (rat gain) _ _ near gain_size in
+    let facts = of_abs_le _ _ local & of_abs_le _ _ shift in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+pub transfer : (t : ℝ) (d : ℚ) (w p : Float)
+    → abs (rat d - t) ≤ rat (bit 33) → Stable d w p → RealStable t w p
+transfer t d w p near old =
+    let gap = of_abs_le _ _ near in
+    ((λ low. old.0 (rat_reflects (d +ᵣ dot_budget) threshold
+        (rw (rat-add d dot_budget) (lin (gap & low) (reify atom) unfold follows in tt)))),
+     (λ high. old.1 (rat_reflects dot_budget d (lin (gap & high) (reify atom) unfold follows in tt))),
+     (λ lower upper.
+        let left = reflect_strict (threshold +ᵣ dot_budget) d
+            (rw (rat-add threshold dot_budget) (lin (gap & lower) (reify atom) unfold follows in tt)) in
+        let right = reflect_strict (d +ᵣ dot_budget) Q.𝟘
+            (rw (rat-add d dot_budget) (lin (gap & upper) (reify atom) unfold follows in tt)) in
+        let (weight, slope) = old.2 left right in
+        (weight.0, weight_error t d w near weight, slope)))

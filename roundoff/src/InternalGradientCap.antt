@@ -1,0 +1,126 @@
+-- Curl consumes the two represented scaled values and positive zero.
+-- The represented and ideal energies can select different branches.
+from DockRoundoff.CappedPairRoundoff use returned
+use DockRoundoff.CappedPairTransfer as T
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.InternalGradientScale as Scale
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use energy, partial, same, zero
+from Prim.Native.Nat use ◌*◌ as ◌*ₙ◌
+from RattleFloats.Ieee use
+    Float, add, binary64, div, down, fin, inf, is_sign_negative, lt, mul, nan, round, unlike, up
+from RattleFloats.Proofs.Fractions use zero-//
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.RoundRat use round_rat-//
+from RattleFloats.Proofs.Shapes use Shape-round
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real, round_rat
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use pos
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Nat use one-mul, zero-mul
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool, cond, false, true, true≢false
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float
+
+abbrev pub Contract : Scale.Result → Result → Type 0
+Contract p out =
+    same out.0 (energy p.0) × same out.1 (partial p.0 p.1) × same out.2 (partial p.0 zero)
+
+-- An absolute error estimate alone cannot determine the sign of a zero.
+-- For finite products, +0 times the rounded square has sign +.
+positive_zero : (y : Float) → is_sign_negative y ≡ false
+    → IsFinite (mul binary64 zero y) → mul binary64 zero y ≡ zero
+positive_zero (fin false m e) sign good =
+    ap (λ n. round binary64 false n (1 *ₙ down e)) (zero-mul (m *ₙ up e))
+    ∙ ap (round binary64 false 0) (one-mul (down e))
+    ∙ sym (round_rat-// binary64 0 (down e) (down_pos e))
+    ∙ ap (round_rat binary64) (zero-// (down e))
+    ∙ (unfold round_rat computes in refl)
+positive_zero (fin true _ _) sign good = absurd (true≢false sign)
+positive_zero (inf _) sign never = absurd never
+positive_zero (nan _ _ _) sign never = absurd never
+
+square_sign : (s : Bool) → unlike s s ≡ false
+square_sign true = refl
+square_sign false = refl
+
+abbrev damp : Float → Float
+damp t = mul binary64 zero (mul binary64 t t)
+
+damped_zero : (t : Float) → IsFinite (damp t) → damp t ≡ zero
+damped_zero (fin s m e) good =
+    let n = m *ₙ up e in
+    let d = down e in
+    let sign = (Shape-round binary64 (unlike s s) (n *ₙ n) (d *ₙ d)).sign in
+    positive_zero (mul binary64 (fin s m e) (fin s m e)) (sign ∙ square_sign s) good
+damped_zero (inf _) never = absurd never
+damped_zero (nan _ _ _) never = absurd never
+
+angular : (on : Bool) (t : Float)
+    → IsFinite (cond on (damp t) zero) → cond on (damp t) zero ≡ zero
+angular true t good = damped_zero t good
+angular false t good = refl
+
+pub zero_partial : (u z : Float) → Bounded u (nat 2048) → same z (partial u zero) → z ≡ zero
+unfolding tests val computes
+zero_partial u z U post =
+    let ten = fin false 5 (pos 1) in
+    let t = div binary64 ten (add binary64 ten u) in
+    let ok = returned u zero (energy u) (partial u zero) U ((tt, tt), tt) refl refl in
+    same_finite z (partial u zero) ok.1.0 post ∙ angular (lt zero u) t ok.1.0
+
+abbrev pub radial_error : ℝ
+radial_error = rat (nat 3) * rat (bit 31)
+
+abbrev pub Estimate : Result → ℝ → ℝ → Type 0
+Estimate out target slope =
+    Good out.0 × Bounded out.1 (nat 4096) × (out.2 ≡ zero) ×
+    (abs (real out.0 - T.capped target) ≤ rat (bit 33)) ×
+    (abs (real out.1 - T.partial target slope) ≤ radial_error)
+
+-- Split at the represented slope times the ideal damping factor.
+-- Its two contributions are at most 1024 * energy_error / 5 and
+-- 2^-34, in addition to the 2^-31 local rounding error.
+pub capped_scaled : (p : Scale.Result) (out : Result) (target slope : ℝ)
+    → Bounded p.0 (nat 1024) → Bounded p.1 (nat 1024)
+    → abs (real p.0 - target) ≤ Scale.energy_error
+    → abs (real p.1 - slope) ≤ rat (bit 34)
+    → Contract p out → Estimate out target slope
+capped_scaled p out target slope U G close initial post =
+    let x = real p.0 in
+    let u : Bounded p.0 (nat 2048) =
+        (U.0, ≤_trans _ _ (nat 2048) U.1 (unfold computes in tt)) in
+    let g : Bounded p.1 (nat 8192) =
+        (G.0, ≤_trans _ _ (nat 8192) G.1 (unfold computes in tt)) in
+    let local = returned p.0 p.1 out.0 out.1 u g post.0 post.1 in
+    let bound = size _ _ G in
+    let unit = T.unit x in
+    let reduced = product _ _ _ _ bound (product _ _ _ _ unit unit) in
+    let facts = of_abs_le _ _ reduced & of_abs_le _ _ local.3 in
+    let room : abs (real out.1) ≤ rat (nat 4096) =
+        abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                   (lin facts (reify atom) unfold follows in tt) in
+    let range = rat_reflects (Q.abs (val out.1)) (nat 4096) (rw (rat-abs ℝ_algebra (val out.1)) room) in
+    let e = T.contraction x target Scale.energy_error close in
+    let energy_bounds = of_abs_le _ _ e & of_abs_le _ _ local.2 in
+    let delta = product _ _ _ _ bound (T.sensitivity x target Scale.energy_error close) in
+    let limit = T.unit target in
+    let incoming = product _ _ _ _ initial (product _ _ _ _ limit limit) in
+    let rates = of_abs_le _ _ delta & of_abs_le _ _ incoming & of_abs_le _ _ local.3 in
+    (local.0, (local.1, range), zero_partial p.0 out.2 u post.2,
+     abs_le _ _ (lin energy_bounds (reify atom) unfold follows in tt)
+                (lin energy_bounds (reify atom) unfold follows in tt),
+     abs_le _ _ (lin rates (reify atom) unfold follows in tt) (lin rates (reify atom) unfold follows in tt))

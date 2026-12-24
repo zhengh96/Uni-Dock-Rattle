@@ -1,0 +1,53 @@
+-- The prepared batch in grid_coverage is exactly a direct scan of the
+-- row actually produced by the nested loop model, including fallback.
+from Prim.Native.Nat use ℕ
+use Contact as C
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+from RattleFloats.Ieee use Float
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+scan_step : (m : R.Model) (i j : ℕ) (c : R.Choice) (js : F.Bucket)
+    → R.batch m R.scan (I.row i (O.keep c j js))
+      ≡ R.prepend c (R.prepare m (i, j)) (R.batch m R.scan (I.row i js))
+scan_step m i j R.visit js = refl
+scan_step m i j (R.prune x y z) js = refl
+
+pub scan_selected : (m : R.Model) (g : R.Grid) (i : ℕ) (js : F.Bucket)
+    → R.batch m R.scan (I.row i (O.selected (λ j. g (i, j)) js))
+      ≡ R.batch m g (I.row i js)
+scan_selected m g i [] = refl
+scan_selected m g i (j ∷ js) =
+    scan_step m i j (g (i, j)) (O.selected (λ u. g (i, u)) js)
+    ∙ ap (R.prepend (g (i, j)) (R.prepare m (i, j))) (scan_selected m g i js)
+
+pub lookup_batch : (m : R.Model) (n : C.Point) (d : W.Layout) (i : ℕ) (js : F.Bucket)
+    → (d.found i ≡ true → L.Inside n (B.cells (d.ligand i)))
+    → R.batch m R.scan (I.row i (O.lookup n d i js))
+      ≡ R.batch m (W.choose d) (I.row i js)
+lookup_batch m n d i js inside =
+    ap (λ us. R.batch m R.scan (I.row i us)) (O.lookup_order n d i js inside)
+    ∙ scan_selected m (W.choose d) i js
+
+-- Keep the journal indexed by the batch that the observed bucket supplies.
+abbrev pub Observed : List T.Prepared → List I.Key → Type 0
+Observed ps ids =
+    (s : Float) (log : T.Journal ps) → T.Run s ps log → R.keys (T.visited ps log) ≡ ids
+
+pub observed_row : (m : R.Model) (n : C.Point) (d : W.Layout) (i : ℕ) (js : F.Bucket)
+    → (d.found i ≡ true → L.Inside n (B.cells (d.ligand i)))
+    → W.Inputs m d (I.row i js)
+    → Observed (R.batch m R.scan (I.row i (O.lookup n d i js)))
+               (I.selected (R.narrow m) (I.row i js))
+observed_row m n d i js inside inputs =
+    subst (λ ps. Observed ps (I.selected (R.narrow m) (I.row i js)))
+        (sym (lookup_batch m n d i js inside))
+        (R.batch_correct m (W.choose d) (I.row i js) (W.safe_list m d (I.row i js) inputs))

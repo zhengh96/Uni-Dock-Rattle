@@ -1,0 +1,65 @@
+-- At any represented gap and radius, hold the exact merged-site
+-- charge, base and hydrophobic signals fixed. The angular weight
+-- changes two affine quantities before applying the positive cap.
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ChargeProductPair as Q
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Hbond as H
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌
+
+pub record Terms : Type 1 where
+  pub background : ℝ
+  pub rate : ℝ
+  pub strength : ℝ
+  pub slope : ℝ
+
+abbrev pub energy : Terms → ℝ → ℝ
+energy terms v = terms.background + terms.strength * v
+
+abbrev pub radial : Terms → ℝ → ℝ
+radial terms v = terms.rate + terms.slope * v
+
+abbrev pub pair : Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → Terms
+pair d a b w h t k hydro aromatic bond r f x y scale charged =
+    let charge = P.ideal x y scale charged in
+    record {
+        background = C.base_energy d a b w + C.hydro_value d h t hydro aromatic +
+                     charge * Q.energy_per_charge r f;
+        rate = C.base_rate d a b w + C.hydro_rate d h t hydro aromatic +
+               charge * Q.radial_per_charge r f;
+        strength = C.directional d k bond;
+        slope = cond (C.active bond d) (real k * rat (H.gradient (val d))) 𝟘
+    }
+
+affine : (on : Bool) (base charge k v : ℝ) →
+    base + cond on (k * v) 𝟘 + charge ≡ base + charge + cond on k 𝟘 * v
+affine true = over (algebra ℝ) 4 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+affine false = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub aligned : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) →
+    let model = pair d a b w h t k hydro aromatic bond r f x y scale charged in
+    let q = P.ideal x y scale charged in
+    (C.energy d a b w h t k direction hydro aromatic bond + q * Q.energy_per_charge r f
+        ≡ energy model (real direction)) ×
+    (C.radial d a b w h t k direction hydro aromatic bond + q * Q.radial_per_charge r f
+        ≡ radial model (real direction))
+aligned d a b w h t k direction hydro aromatic bond r f x y scale charged =
+    let on = C.active bond d in
+    let q = P.ideal x y scale charged in
+    (affine on (C.base_energy d a b w + C.hydro_value d h t hydro aromatic)
+        (q * Q.energy_per_charge r f) (real k * rat (H.value (val d))) (real direction),
+     affine on (C.base_rate d a b w + C.hydro_rate d h t hydro aromatic)
+        (q * Q.radial_per_charge r f) (real k * rat (H.gradient (val d))) (real direction))

@@ -1,0 +1,108 @@
+-- One selected slope divided by the heavy count, then one addition
+-- per original non-masked index. The prior field need not be zero.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.CentroidNative as N
+use DockRoundoff.CentroidScale as C
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as D
+from Physics use accumulate
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use val
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌*◌, ◌≤◌
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub run : List ℕ → Z.Field → Float → Z.Field
+run [] g x = g
+run (i ∷ ids) g x = run ids (Z.store g i (accumulate (g i) x)) x
+
+pub untouched : (ids : List ℕ) (g : Z.Field) (x : Float) (j : ℕ) →
+    (¬ I.Has j ids) → run ids g x j ≡ g j
+untouched [] g x j absent = refl
+untouched (i ∷ ids) g x j absent =
+    let y = accumulate (g i) x in
+    untouched ids (Z.store g i y) x j (λ h. absent (inr h)) ∙
+        Z.frame g i y j (λ eq. absent (inl eq))
+
+pub active : (ids : List ℕ) (g : Z.Field) (x : Float) (j : ℕ) →
+    I.Distinct ids → I.Has j ids → run ids g x j ≡ accumulate (g j) x
+active [] g x j unique found = absurd found
+active (i ∷ ids) g x j unique (inl eq) =
+    let y = accumulate (g i) x in
+    subst (λ k. run (i ∷ ids) g x k ≡ accumulate (g k) x) (sym eq)
+        (untouched ids (Z.store g i y) x i unique.0 ∙ Z.at_site g i y)
+active (i ∷ ids) g x j unique (inr h) =
+    let y = accumulate (g i) x in
+    let apart = λ (eq : j ≡ i). unique.0 (subst (λ k. I.Has k ids) eq h) in
+    active ids (Z.store g i y) x j unique.1 h ∙
+        ap (λ a. accumulate a x) (Z.frame g i y j apart)
+
+-- Only entries indexed by the mask are consulted in the return table.
+abbrev pub final : List ℕ → Z.Field → Z.Field → Z.Field
+final [] g returned = g
+final (i ∷ ids) g returned = final ids (Z.store g i (returned i)) returned
+
+abbrev pub Limit : Type 0
+Limit = ℕ → ℚ
+
+abbrev pub Calls : List ℕ → Z.Field → Float → Limit → Z.Field → Type 0
+Calls [] g x m returned = Unit
+Calls (i ∷ ids) g x m returned =
+    (Q.abs (val (g i)) ≤ m i) × E.Room (m i) x × E.Add (g i) x (returned i) ×
+    Calls ids (Z.store g i (returned i)) x m returned
+
+abbrev pub expected : List ℕ → F.Field → Float → F.Ref → Limit → F.Field
+expected [] v x p m = v
+expected (i ∷ ids) v x p m =
+    expected ids (F.put v i (F.combine (v i) p (m i) x)) x p m
+
+pub walk : (ids : List ℕ) (g : Z.Field) (v : F.Field) (x : Float) (p : F.Ref)
+    (m : Limit) (returned : Z.Field) →
+    F.Matches g v → F.Tracks x p → Calls ids g x m returned →
+    (final ids g returned ≡ run ids g x) ×
+    F.Matches (final ids g returned) (expected ids v x p m)
+walk [] g v x p m returned incoming share calls = (refl, incoming)
+walk (i ∷ ids) g v x p m returned incoming share calls =
+    let a = v i in
+    let old = incoming i in
+    let step = E.preserve (g i) x (returned i) (m i) a.0 a.1 p.0 p.1
+        ((old.0, calls.0), old.1) share calls.1 calls.2 in
+    let next = F.combine a p (m i) x in
+    let state = F.store g v i (returned i) next incoming (step.1.0.0, step.1.1) in
+    let tail = walk ids (Z.store g i (returned i)) (F.put v i next) x p m returned state share calls.3 in
+    (tail.0 ∙ ap (λ y. run ids (Z.store g i y) x) step.0, tail.1)
+
+abbrev pub reference : Float → Float → F.Ref
+reference count slope = (rat (C.ideal count * val slope), rat (C.radius slope))
+
+abbrev pub AtSites : List Bool → Z.Field → Float → Z.Field → Type 0
+AtSites mask g x dest = (j : ℕ) →
+    (I.Live 0 mask j → dest j ≡ accumulate (g j) x) × ((¬ I.Live 0 mask j) → dest j ≡ g j)
+
+pub distribute : (mask : List Bool) (axis : G.Coordinate) (g : Z.Field) (v : F.Field)
+    (count : Float) (wall : D.box_wall_result) (shares : O.Triple) (m : Limit) (returned : Z.Field) →
+    let ids = I.indices 0 mask in let x = O.at_axis shares axis in
+    let p = reference count (O.gradient wall axis) in
+    N.Shares count wall shares → F.Matches g v → Calls ids g x m returned →
+    AtSites mask g x (final ids g returned) ×
+    F.Matches (final ids g returned) (expected ids v x p m)
+distribute mask axis g v count wall shares m returned share incoming calls =
+    let ids = I.indices 0 mask in
+    let x = O.at_axis shares axis in
+    let p = reference count (O.gradient wall axis) in
+    let result = walk ids g v x p m returned incoming (share axis) calls in
+    ((λ j. (λ live. ap (λ (f : Z.Field). f j) result.0 ∙
+        active ids g x j (I.indices_distinct 0 mask) (I.index_complete 0 mask j live),
+        λ absent. ap (λ (f : Z.Field). f j) result.0 ∙
+        untouched ids g x j (λ h. absent (I.index_sound 0 mask j h)))),
+     result.1)

@@ -1,0 +1,68 @@
+-- An independent sequence of site quadruples, with one decision per
+-- occurrence. The real test has no argument for the computed frame.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.StrainRows as R
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from std.Bool use false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ⊎_elim, ◌⊎◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Key : Type 0
+Key = ℕ × ℕ × ℕ × ℕ
+
+abbrev pub Reference : D.Points → List Key → List R.Row → Type 0
+Reference x [] [] = Unit
+Reference x [] (r ∷ rs) = ⊥
+Reference x (k ∷ ks) [] = ⊥
+Reference x (k ∷ ks) (R.skipped ∷ rs) =
+    let q = T.geometry x k in
+    ((q.0 < T.t) ⊎ ((q.1 < T.t) ⊎ (q.2 < T.t))) × Reference x ks rs
+Reference x (k ∷ ks) (R.active t ∷ rs) =
+    let q = T.geometry x k in
+    (T.t ≤ q.0) × (T.t ≤ q.1) × (T.t ≤ q.2) ×
+    ((t.a.index, t.b.index, t.c.index, t.d.index) ≡ k) × Reference x ks rs
+
+-- Position each call against the next item, including skips. The live
+-- branch also binds all destinations of the downstream write receipts.
+abbrev pub Observed : D.Points → List Key → List D.Decision → Type 0
+Observed x [] [] = Unit
+Observed x [] (d ∷ ds) = ⊥
+Observed x (k ∷ ks) [] = ⊥
+Observed x (k ∷ ks) (D.drop f ∷ ds) =
+    (k ≡ f.ids) × T.Domain x f × D.Native x f × (f.result.6 ≡ true) × T.Low f × Observed x ks ds
+Observed x (k ∷ ks) (D.take f t ∷ ds) =
+    (k ≡ f.ids) × T.Domain x f × D.Native x f × (f.result.6 ≡ false) × T.High f ×
+    (t.a.index ≡ f.ids.0) × (t.b.index ≡ f.ids.1) × (t.c.index ≡ f.ids.2) ×
+    (t.d.index ≡ f.ids.3) × Observed x ks ds
+
+pub correspond : (x : D.Points) (keys : List Key) (ds : List D.Decision) →
+    Observed x keys ds → D.Calls x ds × Reference x keys (D.rows ds)
+correspond x [] [] seen = (tt, tt)
+correspond x [] (d ∷ ds) seen = absurd seen
+correspond x (k ∷ ks) [] seen = absurd seen
+correspond x (k ∷ ks) (D.drop f ∷ ds) seen =
+    let (a, b, c) = T.measured x f seen.1 seen.2 in
+    let tail = correspond x ks ds seen.5 in
+    ((seen.2, (a.0.0, b.0.0, c.0.0), seen.3, tail.0),
+     rw seen.0 (⊎_elim (λ on. on.2 seen.4)
+         (λ off. absurd (false≢true (sym off.0 ∙ seen.3)))
+         (T.transfer x f seen.1 seen.2), tail.1))
+correspond x (k ∷ ks) (D.take f t ∷ ds) seen =
+    let (a, b, c) = T.measured x f seen.1 seen.2 in
+    let tail = correspond x ks ds seen.9 in
+    ((seen.2, (a.0.0, b.0.0, c.0.0), seen.3, (seen.5, seen.6, seen.7, seen.8), tail.0),
+     rw seen.0 (⊎_elim (λ on. absurd (false≢true (sym seen.3 ∙ on.0)))
+        (λ off. ((off.2 seen.4).0, (off.2 seen.4).1, (off.2 seen.4).2,
+            rw (← seen.5, ← seen.6, ← seen.7, ← seen.8) refl, tail.1))
+        (T.transfer x f seen.1 seen.2)))
+
+pub dropped_impossible : (x : D.Points) (k : Key) (ks : List Key) →
+    ¬ Reference x (k ∷ ks) []
+dropped_impossible x k ks bad = bad
+
+pub extra_impossible : (x : D.Points) (r : R.Row) (rs : List R.Row) →
+    ¬ Reference x [] (r ∷ rs)
+extra_impossible x r rs bad = bad

@@ -1,0 +1,286 @@
+diff --git a/physics/src/objective.rs b/physics/src/objective.rs
+index 9e41d31af679370e1293b2bff598c6f1da651f6f..9eb5b18b3be1d38a1e85d5247d588cfdbaa91dc1 100644
+--- a/physics/src/objective.rs
++++ b/physics/src/objective.rs
+@@ -131,6 +131,10 @@ fn radial_gradient(r: f64, derivative: f64, delta: Point) -> Point {
+
+ impl Search<'_> {
+     pub fn cartesian(&self, x: &[Point], g: &mut [Point]) -> f64 {
++        self.traced_cartesian(x, g, false)
++    }
++
++    pub fn traced_cartesian(&self, x: &[Point], g: &mut [Point], inspect: bool) -> f64 {
+         let rec = self.rec;
+         let lig = self.lig;
+         // The upstream CPU uses aromatic and polar environment terms only for reranking.
+@@ -157,10 +161,17 @@ impl Search<'_> {
+                 } else {
+                     ContactAngle { weight: 1.0, ligand_gradient: [0.0; 3], attached: None }
+                 };
+-                let ((_, _, (e, _, angular)), (_, gx, gy, gz)) = crate::search_gradient(
++                let hit = crate::search_gradient(
+                     gap, w.gauss1, w.gauss2, w.repulsion, w.hydrophobic,
+                     w.arom_contact, w.hbond, d.weight, hydro, aromatic, bond, r, w.elec,
+                     a.charge, b.charge, w.elec_charged_scale, a.charged, delta[0], delta[1], delta[2]);
++                let ((_, _, (e, rate, angular)), (_, gx, gy, gz)) = hit;
++                if inspect {
++                    let z = hit.0.1.0.0.0;
++                    crate::search::trace(format_args!("pair outer {i} {j}"), &[
++                        [r, gap, d.weight], [z.0, z.1, z.2], [z.3, z.4, z.5], [z.6, z.7, e],
++                        [rate, angular, gx], [gy, gz, local[0]]]);
++                }
+                 energy = accumulate(energy, e);
+                 local = update_gradient(local, [gx, gy, gz], angular, d.ligand_gradient, true);
+                 if angular != 0.0 {
+@@ -192,9 +203,16 @@ impl Search<'_> {
+             let b = &lig.sites[j];
+             let (r, _, gap) = crate::contact_surface(d2, a.radius, b.radius);
+             let (hydro, aromatic, bond) = a.contact_flags(b);
+-            let (_, _, (e, _, _), (_, gx, gy, gz)) = crate::internal_gradient(
++            let hit = crate::internal_gradient(
+                 gap, w.gauss1, w.gauss2, w.repulsion, w.hydrophobic,
+                 w.hbond, hydro, aromatic, bond, w.intra, r, delta[0], delta[1], delta[2]);
++            let (_, _, (e, rate, _), (_, gx, gy, gz)) = hit;
++            if inspect {
++                let z = hit.0.0.0;
++                crate::search::trace(format_args!("pair inner {i} {j}"), &[
++                    [r, gap, w.intra], [z.0, z.1, z.2], [z.3, z.4, z.5], [z.6, z.7, e],
++                    [rate, 0.0, gx], [gy, gz, g[i][0]]]);
++            }
+             energy = accumulate(energy, e);
+             let v = [gx, gy, gz];
+             g[i] = add(g[i], v);
+@@ -206,10 +224,12 @@ impl Search<'_> {
+                 energy = accumulate(energy, ring.add_gradient(x, g, self.ring_weights, k));
+             }
+         }
++        if inspect { crate::search::trace(format_args!("pair before 0 0"), g); }
+         if w.torsion_strain != 0.0 {
+             let term = w.torsion_strain * strain(&lig.penalties, x, Some(g), w.torsion_strain);
+             energy = accumulate(energy, term);
+         }
++        if inspect { crate::search::trace(format_args!("pair after 0 0"), g); }
+         energy
+     }
+ }
+diff --git a/physics/src/pipeline.rs b/physics/src/pipeline.rs
+index 6a73fddfa266891096ad6d2a954c571d6eaac09d..c763a62b6a7e2d3ff29c8a12e9bb77280d2b0f92 100644
+--- a/physics/src/pipeline.rs
++++ b/physics/src/pipeline.rs
+@@ -112,6 +112,7 @@ fn options(line: &str, batch: &Batch) -> Checked<Options> {
+ }
+
+ struct Ranked {
++    chain: usize,
+     xyz: Vec<Point>,
+     pose_score: f64,
+     ring: f64,
+@@ -122,6 +123,7 @@ fn select(obj: &Search, item: &Prepared, opts: &Options, id: usize) -> Checked<V
+     let cfg = &opts.schedule;
+     let rot = &item.rotations;
+     let mut pool = Vec::new();
++    let mut lineage = Vec::new();
+     if !opts.external && !item.selected.is_empty() { return Err("unexpected external poses"); }
+     if opts.external {
+         if cfg.steps != 0 || cfg.refine != 0 || cfg.randomize { return Err("external poses require score"); }
+@@ -138,10 +140,13 @@ fn select(obj: &Search, item: &Prepared, opts: &Options, id: usize) -> Checked<V
+             .ok_or("worker failed, nonfinite energy or singular rotation in search")?;
+         let selected = obj.shortlist(states, cfg, rot, &opts.cluster[id], &mut local)
+             .ok_or("invalid optimization or empty cluster list")?;
++        lineage.extend(selected.iter().map(|state| state.chain));
+         for state in selected { pool.push(state.pose.xyz); }
+     }
+     let mut output = Vec::new();
+     let mut g = vec![[0.0; 3]; item.xyz.len()];
++    assert_eq!(pool.len(), lineage.len());
++    let mut chains = lineage.into_iter();
+     for mut xyz in pool {
+         if obj.angular && (cfg.steps > 0 || cfg.refine > 0) && !cfg.fixed && matches!(opts.bias, Bias::Off) {
+             crate::hydrogen::place(item, obj.rec, &mut xyz);
+@@ -152,12 +157,15 @@ fn select(obj: &Search, item: &Prepared, opts: &Options, id: usize) -> Checked<V
+         if let Bias::Alignment(_) = opts.bias { bias += ring; }
+         let pose_score = rescore(obj.rec, obj.lig, &xyz, opts.pose, obj.angular).score();
+         if !(bias + pose_score).is_finite() || !ring.is_finite() { return Err("invalid ranking score"); }
+-        output.push(Ranked { xyz, pose_score, ring, bias });
++        let chain = chains.next().unwrap();
++        crate::search::trace(format_args!("score {chain} {}", (pose_score + bias).to_bits()), &xyz);
++        output.push(Ranked { chain, xyz, pose_score, ring, bias });
+     }
+     if item.selected.is_empty() {
+         output.sort_by(|a,b| (a.pose_score + a.bias).total_cmp(&(b.pose_score + b.bias)));
+     }
+     output.truncate(cfg.write);
++    for row in &output { crate::search::trace(format_args!("write {}", row.chain), &[]); }
+     if output.is_empty() { return Err("empty result"); }
+     Ok(output)
+ }
+@@ -227,6 +235,12 @@ pub fn run(data: &str, out: &mut impl Write) -> Checked<()> {
+         None => None,
+     };
+     let opts = options(line, &batch)?;
++    let cfg = &opts.schedule;
++    assert!(batch.inputs.len() == 1 && opts.ligand_ids == [0] && opts.workers == 1
++        && cfg.randomize && cfg.steps > 0 && !cfg.fixed && !opts.external
++        && opts.inner.is_none() && matches!(opts.bias, Bias::Off) && fields.is_none(),
++        "unsupported trace request");
++    crate::search::begin_trace(batch.inputs[0].xyz.len(), cfg, &opts.cluster[0]);
+     for (i, f) in batch.inputs.iter().enumerate() {
+         let obj = Search {
+             rec: &batch.receptor, lig: &f.ligand, weights: opts.search, angular: batch.angular,
+@@ -262,5 +276,7 @@ pub fn run(data: &str, out: &mut impl Write) -> Checked<()> {
+                    relaxed.as_ref(), optimized, cartesian).map_err(|_| "output failed")?;
+         }
+     }
+-    out.flush().map_err(|_| "output flush failed")
++    out.flush().map_err(|_| "output flush failed")?;
++    crate::search::finish_trace();
++    Ok(())
+ }
+diff --git a/physics/src/search.rs b/physics/src/search.rs
+index 2e8b3eb3abdd62abecd77a0ccb8ef30460e4f880..ebf87913e1299bd20015f53d97fddff67fc8cdcc 100644
+--- a/physics/src/search.rs
++++ b/physics/src/search.rs
+@@ -7,6 +7,39 @@ use crate::pose::Pose;
+ use crate::score::{Ligand, Pocket};
+ use crate::topology::Torsion;
+ use std::f64::consts::{PI, TAU};
++use std::fmt::Write;
++
++pub(crate) fn begin_trace(atoms: usize, cfg: &Schedule, mask: &[usize]) {
++    let mut line = format!("fate1 {} {} {} {} {} {} {} {} {}", atoms, cfg.chains, cfg.steps,
++           cfg.refine, cfg.pool, cfg.write, cfg.rmsd.to_bits(), cfg.energy_range.to_bits(),
++           mask.len());
++    for i in mask { write!(line, " {i}").unwrap(); }
++    eprintln!("{}", line);
++}
++
++pub(crate) fn trace(prefix: std::fmt::Arguments<'_>, xyz: &[Point]) {
++    let mut line = format!("{}", prefix);
++    for value in xyz.iter().flatten() { write!(line, " {}", value.to_bits()).unwrap(); }
++    eprintln!("{}", line);
++}
++
++pub(crate) fn finish_trace() {
++    eprintln!("end");
++}
++
++pub(crate) fn evaluate_trace(values: &[f64], gradient: &[f64], e: f64, cost: f64,
++                             positions: &[Point], cartesian: &[Point]) {
++    let mut line = format!("evaluation {} {} {}", e.to_bits(), cost.to_bits(), values.len());
++    for vector in [values, gradient] {
++        for value in vector { write!(line, " {}", value.to_bits()).unwrap(); }
++    }
++    for points in [positions, cartesian] {
++        for point in points {
++            for value in point { write!(line, " {}", value.to_bits()).unwrap(); }
++        }
++    }
++    eprintln!("{}", line);
++}
+
+ pub struct Schedule {
+     pub seed: u64,
+@@ -108,6 +141,7 @@ pub struct State {
+ }
+
+ pub struct Local {
++    inspect: bool,
+     work: Workspace,
+     step: Vec<f64>,
+     g: Vec<Point>,
+@@ -118,7 +152,7 @@ impl Local {
+     pub fn new(initial: &Pose, fixed: bool) -> Self {
+         let n = initial.angles.len() + if fixed { 0 } else { 6 };
+         Self {
+-            work: Workspace::new(n), step: vec![0.0; n],
++            inspect: false, work: Workspace::new(n), step: vec![0.0; n],
+             g: vec![[0.0; 3]; initial.xyz.len()], trial: initial.clone(),
+         }
+     }
+@@ -126,10 +160,13 @@ impl Local {
+     pub fn optimize(&mut self, obj: &Search, rotations: &[Torsion], base: &mut Pose,
+                     fixed: bool, n: usize) -> Option<Minimum> {
+         self.step.fill(0.0);
++        let mut eval_index = 0;
+         let min = self.work.minimize(&mut self.step, n, 1e-5, |u, grad| {
+             self.trial.trial(base, rotations, fixed, u)?;
+-            let e = obj.cartesian(&self.trial.xyz, &mut self.g);
++            let e = obj.traced_cartesian(&self.trial.xyz, &mut self.g, self.inspect && eval_index >= 29 && eval_index < 31);
++            eval_index += 1;
+             let penalty = self.trial.project(rotations, fixed, u, &self.g, grad, 5.0)?;
++            if self.inspect { evaluate_trace(u, grad, e, penalty, &self.trial.xyz, &self.g); }
+             Some(e + penalty)
+         })?;
+         if min.steps > 0 {
+@@ -199,10 +236,12 @@ impl Search<'_> {
+
+     pub fn chain(&self, initial: &Pose, rot: &[Torsion], cfg: &Schedule, index: usize,
+                  ligand_id: usize, local: &mut Local) -> Option<State> {
++        local.inspect = false;
+         let key = (ligand_id as u64).wrapping_mul(cfg.chains as u64).wrapping_add(index as u64);
+         let mut rng = Stream(Stream(cfg.seed ^ key).next());
+         let mut current = initial.clone();
+         if cfg.randomize { self.randomize(&mut current, rot, cfg, index, &mut rng)?; }
++        trace(format_args!("initial {index}"), &current.xyz);
+         if cfg.steps == 0 {
+             let e = self.cartesian(&current.xyz, &mut local.g);
+             if !e.is_finite() { return None; }
+@@ -211,16 +250,23 @@ impl Search<'_> {
+         // A randomized chain scores its first mutation. A warm chain also
+         // competes with the locally minimized input, even on the first move.
+         if cfg.randomize { self.mutate(&mut current, rot, cfg.fixed, &mut rng)?; }
++        trace(format_args!("proposal {index} 0"), &current.xyz);
+         let mut e = local.optimize(self, rot, &mut current, cfg.fixed, cfg.local_steps)?.energy;
++        trace(format_args!("trial {index} 0 {} 0 1 1", e.to_bits()), &current.xyz);
+         let mut best = State { pose: current.clone(), energy: e, chain: index };
+         let mut trial = current.clone();
+         let start = if cfg.randomize { 1 } else { 0 };
+-        for _ in start..cfg.steps {
++        for step in start..cfg.steps {
+             trial.clone_from(&current);
+             self.mutate(&mut trial, rot, cfg.fixed, &mut rng)?;
++            trace(format_args!("proposal {index} {step}"), &trial.xyz);
++            local.inspect = index == 21 && step == 1;
+             let value = local.optimize(self, rot, &mut trial, cfg.fixed, cfg.local_steps)?.energy;
++            local.inspect = false;
+             let draw = value > e && rng.unit() < ((e - value)/1.2).exp();
+             let (accepted, improved) = crate::mc_step(e, best.energy, value, draw);
++            trace(format_args!("trial {index} {step} {} {} {} {}", value.to_bits(),
++                  draw as u8, accepted as u8, improved as u8), &trial.xyz);
+             if improved {
+                 best.pose.clone_from(&trial);
+                 best.energy = value;
+@@ -265,6 +311,7 @@ impl Search<'_> {
+     pub fn shortlist(&self, mut states: Vec<State>, cfg: &Schedule, rot: &[Torsion],
+                      cluster: &[usize], local: &mut Local) -> Option<Vec<State>> {
+         states.sort_by(|a,b| a.energy.total_cmp(&b.energy).then(a.chain.cmp(&b.chain)));
++        for s in &states { trace(format_args!("winner {} {}", s.chain, s.energy.to_bits()), &s.pose.xyz); }
+         let mut selected: Vec<State> = Vec::new();
+         let cutoff = crate::rmsd::Cutoff::new(cfg.rmsd, cluster);
+         for state in states {
+@@ -272,20 +319,25 @@ impl Search<'_> {
+                 cutoff.similar(&old.pose.xyz, &state.pose.xyz));
+             if !similar { selected.push(state); }
+         }
++        for s in &selected { trace(format_args!("cluster {}", s.chain), &[]); }
+         if cfg.refine > 0 {
+             for state in &mut selected {
+                 state.energy = local.optimize(self, rot, &mut state.pose, cfg.fixed, cfg.refine)?.energy;
+             }
+             selected.sort_by(|a,b| a.energy.total_cmp(&b.energy).then(a.chain.cmp(&b.chain)));
+         }
++        for s in &selected { trace(format_args!("refine {} {}", s.chain, s.energy.to_bits()), &s.pose.xyz); }
+         if let Some(p) = self.inner {
+             if selected.iter().any(|s| inside(&s.pose.xyz, self.lig, p)) {
+                 selected.retain(|s| inside(&s.pose.xyz, self.lig, p));
+             }
+         }
++        for s in &selected { trace(format_args!("pocket {}", s.chain), &[]); }
+         let bound = selected.first()?.energy + cfg.energy_range;
+         selected.truncate(cfg.pool.max(cfg.write));
++        for s in &selected { trace(format_args!("pool {}", s.chain), &[]); }
+         selected.retain(|s| s.energy <= bound);
++        for s in &selected { trace(format_args!("window {}", s.chain), &[]); }
+         Some(selected)
+     }
+ }

@@ -1,0 +1,71 @@
+-- Axis length in Å². The real target starts at the two stored endpoints.
+from DockRoundoff.CartesianWallArithmetic use subtract
+use DockRoundoff.DihedralGuard as D
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.PairResult use same_finite
+from Physics use diff, distance2, dot3, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc
+from reals.Rational.Rat use computes, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev threshold : Float
+threshold = fin false 2028240960365167 (negsuc 103)
+
+pub threshold_collision :
+    let p = fin false 3626777458843887 (negsuc 78) in
+    let q = fin false 7253554917687775 (negsuc 79) in
+    let z = fin false 4835703278458517 (negsuc 78) in
+    (val p * val p + val z * val z < val threshold) ×
+    (val threshold < val q * val q + val z * val z) ×
+    (val (dot3 zero p z zero p z) ≡ val threshold) ×
+    (val (dot3 zero q z zero q z) ≡ val threshold)
+unfolding computes val tests
+threshold_collision = (λ bad. bad, λ bad. bad, ≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt)
+
+abbrev pub AxisInputs : D.Points → D.Frame → Type 0
+AxisInputs x f =
+    let b = x f.ids.1 in let c = x f.ids.2 in
+    Coordinate c.0 × Coordinate c.1 × Coordinate c.2 ×
+    Coordinate b.0 × Coordinate b.1 × Coordinate b.2
+
+abbrev pub target : D.Points → D.Frame → ℚ
+target x f =
+    let b = x f.ids.1 in let c = x f.ids.2 in
+    exact2 c.0 c.1 c.2 b.0 b.1 b.2
+
+pub axis_envelope : (x : D.Points) (f : D.Frame) → AxisInputs x f → D.Native x f →
+    Good f.result.5.0 × Envelope (target x f) (val f.result.5.0) (bit 49) (bit 95)
+axis_envelope x f input post =
+    let b = x f.ids.1 in let c = x f.ids.2 in let v = f.result.1 in
+    let X = same_finite v.0 (diff c.0 b.0) (subtract c.0 b.0 input.0 input.3).0.0 post.3 in
+    let Y = same_finite v.1 (diff c.1 b.1) (subtract c.1 b.1 input.1 input.4).0.0 post.4 in
+    let Z = same_finite v.2 (diff c.2 b.2) (subtract c.2 b.2 input.2 input.5).0.0 post.5 in
+    let E = distance_envelope c.0 c.1 c.2 b.0 b.1 b.2 input.0 input.1 input.2 input.3 input.4 input.5 in
+    let y = dot3 v.0 v.1 v.2 v.0 v.1 v.2 in
+    let word = same_finite f.result.5.0 y (rw (X, Y, Z) E.0.0.0) post.15 in
+    rw (word, X, Y, Z) (E.0.0, E.1)
+
+abbrev pub Decisions : ℚ → ℚ → ℚ → ℚ → Type 0
+Decisions q s e d =
+    let t = val threshold in
+    ((s < t - e * t - d) → q < t) ×
+    ((t + e * t + d ≤ s) → t ≤ q)
+
+pub separate : (q s d : ℚ) → Envelope q s (bit 49) d → Decisions q s (bit 49) d
+separate q s d env =
+    (λ low. lin (env.3 & low) (reify atom) unfold follows in tt,
+     λ high. lin (env.2 & high) (reify atom) unfold follows in tt)
+
+pub axis_transfer : (x : D.Points) (f : D.Frame) → AxisInputs x f → D.Native x f →
+    Decisions (target x f) (val f.result.5.0) (bit 49) (bit 95)
+axis_transfer x f input post =
+    separate _ _ _ (axis_envelope x f input post).1

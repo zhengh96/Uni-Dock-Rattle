@@ -1,0 +1,30 @@
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary64, canonicalize, fin
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use false, true
+from std.Path use ◌≡◌
+
+-- NaN payloads are not determined by IEEE arithmetic. Finiteness of the physical
+-- input and the admissible range of the sum are separate obligations.
+abbrev pub same : Float → Float → Type 0
+same a b = canonicalize a ≡ canonicalize b
+
+abbrev far_gap : Float → Float
+far_gap d = sub binary64 d (fin false 3 (pos 0))
+
+abbrev pub first_exponent : Float → Float
+first_exponent d = mul binary64 (mul binary64 (fin true 1 (pos 2)) d) d
+
+abbrev pub second_exponent : Float → Float
+second_exponent d = mul binary64 (mul binary64 (fin true 1 (negsuc 1)) (far_gap d)) (far_gap d)
+
+abbrev pub weighted : Float → Float → Float
+weighted w y = mul binary64 w y
+
+abbrev pub gauss_sum : Float → Float → Float → Float → Float
+gauss_sum a b x y = add binary64 (weighted a x) (weighted b y)
+
+abbrev pub gauss_rate : Float → Float → Float → Float → Float → Float
+gauss_rate d a b x y =
+    sub binary64 (mul binary64 (mul binary64 (fin true 1 (pos 3)) d) (weighted a x))
+      (mul binary64 (mul binary64 (fin false 1 (negsuc 0)) (far_gap d)) (weighted b y))

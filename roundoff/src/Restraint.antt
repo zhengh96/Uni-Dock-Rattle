@@ -1,0 +1,80 @@
+-- End-to-end energy transfer from a stored radius and signed amplitude.
+from DockAnalysis.Alignment use positive, response
+from DockRoundoff.Alignment use energy_error, exponent_error
+from DockRoundoff.Exponential use Near, lift_error, product, size
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PositiveExp use perturbed
+from Physics use alignment_argument, alignment_energy
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, square, to_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from reals.Analysis.Exp use exp, exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, nat, ◌//◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from std.Logic use inr
+from std.Path use ap, ◌≡◌
+
+unit : (x u : ℝ) → 𝟘 ≤ x → (𝟙 + x) * u ≡ 𝟙 → abs u ≤ 𝟙
+unit x u h k =
+    let pos : 𝟘 ≤ u = lin (multiple u (of_≡ k) & square u & h ✕ square u)
+        (reify atom) unfold follows in tt in
+    abs_le _ _ (lin pos (reify atom) unfold follows in tt)
+        (lin (of_≡ k & h ✕ pos) (reify atom) unfold follows in tt)
+
+difference : (a x y u v : ℝ) → (𝟙 + x) * u ≡ 𝟙 → (𝟙 + y) * v ≡ 𝟙 →
+    a * u - a * v ≡ a * (y - x) * u * v
+difference a x y u v p q =
+    to_≡ (lin (multiple (a * v) (of_≡ p) & multiple (a * u) (of_≡ q))
+        (reify atom) unfold follows in tt)
+
+transfer : (a x y u v z : ℝ) → 𝟘 ≤ x → 𝟘 ≤ y → (𝟙 + x) * u ≡ 𝟙 → (𝟙 + y) * v ≡ 𝟙
+    → abs a ≤ rat (nat 4096) → abs (x - y) ≤ rat (bit 34) → abs (z - a * u) ≤ rat (bit 34)
+    → abs (z - a * v) ≤ rat (bit 21)
+transfer a x y u v z X Y U V A close quotient =
+    let d = of_abs_le _ _ close in
+    let rev = abs_le (y - x) (rat (bit 34)) (lin d (reify atom) unfold follows in tt)
+        (lin d (reify atom) unfold follows in tt) in
+    let first = product _ _ _ _ A rev in
+    let second = product _ _ _ _ first (unit x u X U) in
+    let e : abs (a * u - a * v) ≤ rat (nat 4096) * rat (bit 34) * 𝟙 * 𝟙 =
+        rw (difference a x y u v U V) (product _ _ _ _ second (unit y v Y V)) in
+    let facts = of_abs_le _ _ quotient & of_abs_le _ _ e in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+abbrev den : ℚ → ℚ
+den x = Q.◌+◌ Q.𝟙 x
+
+inverse : (x : ℚ) → Q.◌≤◌ Q.𝟘 x → (𝟙 + rat {R = ℝ} x) * rat (Q.inv (den x)) ≡ 𝟙
+inverse x h =
+    let pos : Q.◌<◌ Q.𝟘 (den x) = S.lin h (reify S.atom) unfold S.follows in tt in
+    rw (← rat-add Q.𝟙 x, ← rat-mul (den x) (Q.inv (den x))) (ap (rat {R = ℝ}) (mul-inv_of_pos _ pos))
+
+abbrev argument : ℚ → ℚ
+argument r = Q.◌*◌ (3 // 1) (Q.◌-◌ Q.𝟙 r)
+
+pub row_error : (r a t : Float) → Bounded r (nat 1024) → Q.◌≤◌ Q.𝟘 (val r)
+    → Bounded a (nat 4096) → Bounded t (nat 32) → Q.◌≤◌ Q.𝟘 (val t)
+    → Near (exp (rat (val (alignment_argument r)))) t
+    → abs (rat {R = ℝ} (val (alignment_energy a t)) - rat (val a) * response (rat (val r))) ≤ rat (bit 21)
+row_error r a t R nonneg A T pos near =
+    let y = argument (val r) in
+    let small : Q.◌≤◌ y (nat 3) = S.lin nonneg (reify S.atom) unfold S.follows in tt in
+    let arg = lift_error _ y _ (exponent_error r R) in
+    let close = perturbed _ (rat y) t (rat_mono _ _ small) arg T.0.0 near in
+    let inv = Q.inv (den (val t)) in
+    let division = lift_error _ (Q.◌*◌ (val a) inv) _ (energy_error a t A T pos) in
+    let x = rat {R = ℝ} (val r) in
+    transfer _ (rat (val t)) (exp (rat y)) _ (response x) _ (rat_mono _ _ pos) (exp_nonneg _)
+        (inverse _ pos)
+        (rw (rat-mul (3 // 1) (Q.◌-◌ Q.𝟙 (val r)), rat-sub Q.𝟙 (val r))
+           (mul-inv _ (inr (positive x))))
+        (size a _ A) close (rw (← rat-mul (val a) inv) division)

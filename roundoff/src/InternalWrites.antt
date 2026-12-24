@@ -1,0 +1,86 @@
+-- One Cartesian component of the ordered intraligand writes. Bounds
+-- depend on the incoming field and projected word, never a returned store.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianWrites as Z
+from DockRoundoff.PairResult use same_finite
+from Physics use accumulate, choose, diff, same
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, sub_good
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-sub
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from native.Bool use eqb
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub lower : F.Ref → F.Ref → ℚ → Float → F.Ref
+lower p term m x =
+    (p.0 - term.0, p.1 + term.1 + rat (E.loss m x))
+
+-- Use IEEE subtraction even when the component is a signed zero.
+pub subtract : (s x z : Float) (m : ℚ) (p term : F.Ref) →
+    F.Tracks s p → F.Tracks x term → Q.abs (val s) ≤ᵣ m → E.Room m x →
+    same z (diff s x) → (z ≡ diff s x) × F.Tracks z (lower p term m x)
+subtract s x z m p term prior local limit room post =
+    let q = val s -ᵣ val x in
+    let sides = limit & ≤-abs ℚ_algebra (val s) & neg-≤-abs ℚ_algebra (val s) &
+        ≤-abs ℚ_algebra (val x) & neg-≤-abs ℚ_algebra (val x) in
+    let range = abs-≤ ℚ_algebra q (E.span m x)
+        (S.lin sides (reify S.atom) unfold S.follows in tt)
+        (S.lin sides (reify S.atom) unfold S.follows in tt) in
+    let (good, exact) = sub_good s x prior.0 local.0
+        (S.lin (range & room) (reify S.atom) unfold S.follows in tt) in
+    let word = same_finite z (diff s x) good.0 post in
+    let near = fl_error binary64 q & range in
+    let err = abs-≤ ℚ_algebra (val z -ᵣ q) (E.loss m x)
+        (rw (word, exact) (S.lin near (reify S.atom) unfold S.follows in tt))
+        (rw (word, exact) (S.lin near (reify S.atom) unfold S.follows in tt)) in
+    let rounded : abs (real z - (real s - real x)) ≤ rat (E.loss m x) =
+        rw (← rat-sub (val s) (val x)) (E.lift z q _ err) in
+    let facts = of_abs_le _ _ prior.1 & of_abs_le _ _ local.1 & of_abs_le _ _ rounded in
+    (word, (subst Good (sym word) good,
+     abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                (lin facts (reify atom) unfold follows in tt)))
+
+abbrev pub Fits : Z.Field → ℕ → ℕ → Float → ℚ → ℚ → Type 0
+Fits g i j x m n =
+    let next = Z.store g i (accumulate (g i) x) in
+    (Q.abs (val (g i)) ≤ᵣ m) × E.Room m x ×
+    (Q.abs (val (next j)) ≤ᵣ n) × E.Room n x
+
+abbrev pub expected : F.Field → ℕ → ℕ → Float → F.Ref → ℚ → ℚ → F.Field
+expected v i j x term m n =
+    let next = F.put v i (F.combine (v i) term m x) in
+    F.put next j (lower (next j) term n x)
+
+-- The right read must see the first rounded write on an alias.
+pub transfer : (g : Z.Field) (v : F.Field) (i j : ℕ) (x left right : Float)
+    (term : F.Ref) (m n : ℚ) → F.Matches g v → F.Tracks x term →
+    Fits g i j x m n → E.Add (g i) x left →
+    same right (diff (choose (eqb j i) left (g j)) x) →
+    let actual = Z.store (Z.store g i left) j right in
+    (actual ≡ Z.internal g i j x) × F.Matches actual (expected v i j x term m n)
+transfer g v i j x left right term m n incoming local fits first second =
+    let old = incoming i in
+    let add = E.preserve (g i) x left m (v i).0 (v i).1 term.0 term.1
+        ((old.0, fits.0), old.1) local fits.1 first in
+    let next = Z.store g i left in
+    let target = F.put v i (F.combine (v i) term m x) in
+    let saved = F.store g v i left (F.combine (v i) term m x)
+        incoming (add.1.0.0, add.1.1) in
+    let cap : Q.abs (val (next j)) ≤ᵣ n = rw add.0 fits.2 in
+    let sub = subtract (next j) x right n (target j) term (saved j) local cap fits.3 second in
+    (ap (Z.store next j) sub.0 ∙
+        ap (λ a. Z.store (Z.store g i a) j (diff (Z.store g i a j) x)) add.0,
+     F.store next target j right (lower (target j) term n x) saved sub.1)

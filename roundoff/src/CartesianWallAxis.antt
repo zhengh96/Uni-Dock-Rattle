@@ -1,0 +1,91 @@
+-- Strict binary64 comparisons choose the same branch as the stored
+-- coordinates over the reals. Ties return positive zero on the axis.
+use DockRoundoff.CartesianWallArithmetic as A
+use DockRoundoff.CartesianWallMath as M
+from DockRoundoff.Distance use Coordinate
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use accumulate, diff, same, wall_derivative, wall_step, zero
+from RattleFloats.Ieee use Float, lt, neg
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Real use abs_le, rat-add, rat-sub, rat_mono, ≤_refl
+from RattleFloats.Rounds use real
+use RattleFloats.Solve.Rat as Qs
+from RattleFloats.Solve.Real use atom, follows, lin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use
+    abs as mag, computes, nat, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use stable, total, ℚ_algebra
+from reals.Solver.Order use ≤_refl as self_le
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Domain : Float → Float → Float → Type 0
+Domain x lo hi = Coordinate x × Coordinate lo × Coordinate hi × (val lo ≤ᵣ val hi)
+
+abbrev pub Axis : Float → Float → Float → Float → Float → Float → Type 1
+Axis x lo hi prior z g =
+    Bounded z (mag (val prior) +ᵣ nat 32769)
+    × (abs (real z - (real prior + M.distance (real x) (real lo) (real hi))) ≤ rat A.allowance)
+    × Bounded g (nat 10) × M.Supports (real x) (real lo) (real hi) (real g)
+    × (val lo ≤ᵣ val x → val x ≤ᵣ val hi → g ≡ zero)
+
+not_less : (a b : Float) → Coordinate a → Coordinate b → lt a b ≡ false → val b ≤ᵣ val a
+not_less a b X Y off =
+    stable _ _ (λ bad. false≢true (sym off ∙ true_of_T _ ((lt_iff a b X.0.0 Y.0.0).1 bad)))
+
+branch : (x lo hi prior : Float) (l h : Bool)
+    → Domain x lo hi → Bounded prior (nat 65538) → lt x lo ≡ l → lt hi x ≡ h
+    → Axis x lo hi prior
+        (cond l (accumulate prior (diff lo x)) (cond h (accumulate prior (diff x hi)) prior))
+        (cond l (neg A.slope) (cond h A.slope zero))
+branch x lo hi prior true h D P low high =
+    let strict = val_strict x lo D.0.0.0 D.1.0.0 low in
+    let ideal = M.below (real x) (real lo) (real hi) (rat_mono _ _ D.3)
+        (rat_mono _ _ (total _ _ strict)) in
+    let step = A.outside prior lo x P D.1 D.0 in
+    let err = lift_error (accumulate prior (diff lo x))
+        (val prior +ᵣ (val lo -ᵣ val x)) A.allowance step.1 in
+    (step.0, rw (ideal.0, ← rat-sub (val lo) (val x),
+        ← rat-add (val prior) (val lo -ᵣ val x)) err,
+     unfold val tests computes in ((tt, tt), tt), unfold val in ideal.1,
+     λ left right. absurd (strict left))
+branch x lo hi prior false true D P low high =
+    let strict = val_strict hi x D.2.0.0 D.0.0.0 high in
+    let ideal = M.above (real x) (real lo) (real hi) (rat_mono _ _ D.3)
+        (rat_mono _ _ (total _ _ strict)) in
+    let step = A.outside prior x hi P D.0 D.2 in
+    let err = lift_error (accumulate prior (diff x hi))
+        (val prior +ᵣ (val x -ᵣ val hi)) A.allowance step.1 in
+    (step.0, rw (ideal.0, ← rat-sub (val x) (val hi),
+        ← rat-add (val prior) (val x -ᵣ val hi)) err,
+     unfold val tests computes in ((tt, tt), tt), unfold val in ideal.1,
+     λ left right. absurd (strict right))
+branch x lo hi prior false false D P low high =
+    let ideal = M.inside (real x) (real lo) (real hi)
+        (rat_mono _ _ (not_less x lo D.0 D.1 low))
+        (rat_mono _ _ (not_less hi x D.2 D.0 high)) in
+    let size = self_le ℚ_algebra (mag (val prior)) in
+    let err : abs (real prior - (real prior + 𝟘)) ≤ rat A.allowance =
+        abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                   (lin (≤_refl 𝟘) (reify atom) unfold follows in tt) in
+    ((P.0, Qs.lin size (reify Qs.atom) unfold Qs.follows in tt), rw ideal.0 err,
+     unfold val tests computes in ((tt, tt), tt), unfold val in ideal.1, λ left right. refl)
+
+pub axis : (x lo hi prior : Float) → Domain x lo hi → Bounded prior (nat 65538)
+    → Axis x lo hi prior (wall_step x lo hi prior) (wall_derivative x lo hi A.slope)
+axis x lo hi prior D P = branch x lo hi prior _ _ D P refl refl
+
+pub axis_return : (x lo hi prior z g : Float) → Domain x lo hi → Bounded prior (nat 65538)
+    → same z (wall_step x lo hi prior) → same g (wall_derivative x lo hi A.slope)
+    → Axis x lo hi prior z g
+axis_return x lo hi prior z g D P h d =
+    let proof = axis x lo hi prior D P in
+    let a = same_finite z (wall_step x lo hi prior) proof.0.0.0 h in
+    let b = same_finite g (wall_derivative x lo hi A.slope) proof.2.0.0 d in
+    rw (a, b) proof

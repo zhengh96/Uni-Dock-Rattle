@@ -1,0 +1,139 @@
+-- For each write, project the change of the stored field. The three
+-- products alone cannot characterize this change after rounded addition.
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular, Velocity
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralDifferentialNative as M
+use DockRoundoff.DihedralDifferentialInterval as I
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V, dot, minus
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.StrainFields as S
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ≤_refl
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌≤±◌, ◌<◌
+from reals.Field.Size use ≤±-abs, ≤±-mul
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵣ◌
+from std.Path use ◌≡◌
+
+pub record Site : Type 0 where
+  pub old : M.Word
+  pub bound : ℚ × ℚ × ℚ
+  pub out : N.strain_write_result
+
+abbrev pub Call : Float → Float → M.Word → Site → Type 0
+Call w s j r =
+    let g = r.old in let m = r.bound in let o = r.out in
+    N.strain_write w s j.0 j.1 j.2 g.0 g.1 g.2 o ×
+    Good j.0 × Good j.1 × Good j.2 ×
+    Bounded g.0 m.0 × Bounded g.1 m.1 × Bounded g.2 m.2 ×
+    S.Space o.0 j.0 o.1 m.0 × S.Space o.0 j.1 o.2 m.1 × S.Space o.0 j.2 o.3 m.2
+
+abbrev pub change : Site → V → ℝ
+change r v = dot (minus (M.point (r.out.4, r.out.5, r.out.6)) (M.point r.old)) v
+
+abbrev exact : Float → F.Ref
+exact x = (real x, 𝟘)
+
+same : (x : Float) → Good x → F.Tracks x (exact x)
+same x h = (h, abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                          (lin (≤_refl 𝟘) (reify atom) unfold follows in tt))
+
+abbrev cost : F.Ref → Float → Float → Float → ℚ → ℝ
+cost factor z j dx m = (S.target z j factor (exact j)).1 + rat (E.loss m dx)
+
+abbrev pub charge : F.Ref → M.Word → Site → V → ℝ
+charge factor j r v =
+    let o = r.out in let m = r.bound in
+    cost factor o.0 j.0 o.1 m.0 * abs v.0 +
+    cost factor o.0 j.1 o.2 m.1 * abs v.1 +
+    cost factor o.0 j.2 o.3 m.2 * abs v.2
+
+component : (p : F.Ref) (z j old dx out : Float) (m : ℚ) (v : ℝ) →
+    S.Written z j old dx out m p (exact j) (exact old) →
+    ((real out - real old) - p.0 * real j) * v ≤± cost p z j dx m * abs v
+component p z j old dx out m v h =
+    let near = of_abs_le _ _ h.1.1.1 in
+    let fact = ≤±-mul _ _ _ _ near (≤±-abs v) in
+    lin fact (reify atom) unfold follows in tt
+
+pub row : (w s : Float) (t : F.Ref) (j : M.Word) (r : Site) (v : V) →
+    Good w → F.Tracks s t → S.Room w s → Call w s j r →
+    let factor = S.target w s (exact w) t in
+    change r v - factor.0 * dot (M.point j) v ≤± charge factor j r v
+row w s t j r v weight rate room call =
+    let g = r.old in let m = r.bound in let o = r.out in
+    let factor = S.target w s (exact w) t in
+    let post = S.write w s j.0 j.1 j.2 g.0 g.1 g.2 o
+        (exact w) t (exact j.0) (exact j.1) (exact j.2) (exact g.0) (exact g.1) (exact g.2)
+        m.0 m.1 m.2 (same w weight) rate (same j.0 call.1) (same j.1 call.2) (same j.2 call.3)
+        (call.4, (same g.0 call.4.0).1) (call.5, (same g.1 call.5.0).1) (call.6, (same g.2 call.6.0).1)
+        room call.7 call.8 call.9 call.0 in
+    let facts = component factor o.0 j.0 g.0 o.1 o.4 m.0 v.0 post.2 &
+        component factor o.0 j.1 g.1 o.2 o.5 m.1 v.1 post.3 &
+        component factor o.0 j.2 g.2 o.3 o.6 m.2 v.2 post.4 in
+    lin facts (reify atom) unfold follows in tt
+
+-- The slope target dU/dφ and its error are supplied by the potential.
+-- All four calls share the same rate, weight, frame and atom ordering.
+abbrev pub paid : F.Ref → N.dihedral_jacobian_result → Site → Site → Site → Site →
+    V → V → V → V → ℝ
+paid factor J i j k l u v y z =
+    charge factor J.5 i u + charge factor J.8 j v + charge factor J.9 k y +
+    charge factor J.6 l z + abs factor.0 * M.budget u v y z
+
+pub transfer : (w s : Float) (slope : F.Ref) (J : N.dihedral_jacobian_result)
+    (i j k l : Site) (u v y z : V) (dφ : ℝ) →
+    Good w → F.Tracks s slope → S.Room w s →
+    Call w s J.5 i → Call w s J.8 j → Call w s J.9 k → Call w s J.6 l →
+    abs (M.contraction J u v y z - dφ) ≤ M.budget u v y z →
+    abs (change i u + change j v + change k y + change l z - real w * slope.0 * dφ)
+        ≤ paid (S.target w s (exact w) slope) J i j k l u v y z
+transfer w s slope J i j k l u v y z dφ weight rate room a b c d geometry =
+    let facts = row w s slope J.5 i u weight rate room a &
+        row w s slope J.8 j v weight rate room b &
+        row w s slope J.9 k y weight rate room c &
+        row w s slope J.6 l z weight rate room d &
+        ≤±-mul _ _ _ _ (≤±-abs (real w * slope.0)) (of_abs_le _ _ geometry) in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+pub along : (t ρ : ℝ) (positive : 𝟘 < ρ) (a b c d : Curve {D = I.Window t ρ})
+     (ok : Regular (ray c b))
+    (cut : Admissible (ray b a) (ray c b) (ray d c) ok)
+    (x : D.Points) (f : D.Frame) (firstDot lastDot : Float) (J : N.dihedral_jacobian_result)
+    (p h k r : V) (w s : Float) (slope : F.Ref) (u v y g : Site) →
+    let z = I.center t ρ positive in
+    a t z ≡ M.point (x f.ids.0) → b t z ≡ M.point (x f.ids.1) →
+    c t z ≡ M.point (x f.ids.2) → d t z ≡ M.point (x f.ids.3) →
+    Velocity a t z p → Velocity b t z h → Velocity c t z k → Velocity d t z r →
+    T.Domain x f → D.Native x f →
+    A.ordered f.result.0 f.result.1 firstDot → A.ordered f.result.2 f.result.1 lastDot →
+    A.Jacobian f firstDot lastDot J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ Q.nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    Good w → F.Tracks s slope → S.Room w s →
+    Call w s J.5 u → Call w s J.8 v → Call w s J.9 y → Call w s J.6 g →
+    let dφ = M.ideal x f p h k r in
+    let path = angle (ray b a) (ray c b) (ray d c) ok cut in
+    DerivAt path t z dφ × ((e : ℝ) → DerivAt path t z e → dφ ≡ e) ×
+    (abs (change u p + change v h + change y k + change g r - real w * slope.0 * dφ)
+        ≤ paid (S.target w s (exact w) slope) J u v y g p h k r)
+along t ρ positive a b c d ok cut x f firstDot lastDot J p h k r w s slope u v y g
+    A0 B0 C0 D0 da db dc dd dom frame i j jac lo hi left right weight rate room ca cb cc cd =
+    let near = I.ordinary t ρ positive a b c d ok cut x f firstDot lastDot J p h k r
+        A0 B0 C0 D0 da db dc dd dom frame i j jac lo hi left right in
+    (near.0, near.1, transfer w s slope J u v y g p h k r (M.ideal x f p h k r)
+        weight rate room ca cb cc cd near.2)

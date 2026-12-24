@@ -1,0 +1,84 @@
+use DockRoundoff.CartesianWrites as W
+use DockRoundoff.CartesianWriteback as B
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+from Prim.Native.Nat use ℕ
+from Physics use zero
+from RattleFloats.Ieee use fin
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use computes
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- Keep the three source fields independent of the projections used by
+-- Calls and the fold. The factor at .1.0 is not an axis component.
+pub external_slots : (h : B.Hit) →
+    (B.angular h ≡ h.search.0.2.2) ×
+    (B.radial C.first h ≡ h.search.1.1) ×
+    (B.radial C.second h ≡ h.search.1.2) ×
+    (B.radial C.third h ≡ h.search.1.3)
+external_slots h = (refl, refl, refl, refl)
+
+pub internal_slots : (g : W.Field) (i j : ℕ) (out : N.internal_gradient_result) →
+    (B.pair C.first g i j out ≡ W.internal g i j out.3.1) ×
+    (B.pair C.second g i j out ≡ W.internal g i j out.3.2) ×
+    (B.pair C.third g i j out ≡ W.internal g i j out.3.3)
+internal_slots g i j out = (refl, refl, refl)
+
+-- A valid attachment supplies the old word and returns the new total
+-- in slot .2. A later row with no contacts adds its wall to that total.
+pub earlier_donor :
+    let one = fin false 1 (pos 0) in
+    let two = fin false 1 (pos 1) in
+    let three = fin false 3 (pos 0) in
+    let g : W.Field = λ _. one in
+    let d : B.Point = λ _. one in
+    let out : B.Results = λ _. (one, one, two) in
+    let side = B.called 1 d out in
+    let saved = B.scatter C.second g side in
+    B.SideCheck C.second g one side ×
+    (saved 1 ≡ two) × (saved 0 ≡ one) ×
+    (B.commit C.second one saved 1 [] 1 ≡ three)
+unfolding tests val computes
+earlier_donor =
+    ((refl, ((((tt, tt), tt), (λ bad. absurd (false≢true bad)), ((tt, tt), tt), ((tt, tt), tt)),
+      (refl, refl, refl))), refl, refl, refl)
+
+-- The host skips an attached update for angular -0. The final row
+-- writeback still performs old + local, even when local is +0.
+pub zero_branches :
+    let m = fin true 0 (pos 0) in
+    let g : W.Field = λ _. m in
+    let d : B.Point = λ _. zero in
+    let side = B.skipped 0 d in
+    B.SideCheck C.first g m side × (B.attach C.first m side [] ≡ []) ×
+    (B.scatter C.first g side 0 ≡ m) × (B.commit C.first zero g 0 [] 0 ≡ zero)
+zero_branches = (refl, refl, refl, refl)
+
+-- Two attachments target the same site. A half-ulp tie is lost if it
+-- comes first. An interleaved write to another site remains independent.
+pub repeated_order :
+    let one = fin false 1 (pos 0) in
+    let neg = fin true 1 (pos 0) in
+    let tiny = fin false 1 (negsuc 52) in
+    let g : W.Field = λ _. one in
+    let small : W.Write = (1, W.cone one tiny) in
+    let cancel : W.Write = (1, W.cone one neg) in
+    let other : W.Write = (0, W.plus one) in
+    (W.execute g [ small, other, cancel ] 1 ≡ zero) ×
+    (W.execute g [ cancel, other, small ] 1 ≡ tiny) ×
+    (W.execute g [ small, other, cancel ] 0 ≡ fin false 1 (pos 1)) ×
+    (W.execute g [ small, other, cancel ] 2 ≡ one)
+repeated_order = (refl, refl, refl, refl)
+
+-- If distinct endpoints are not established, the internal plus/minus
+-- pair cannot be replaced by an identity. The first tie rounds to 1.
+pub alias_loss :
+    let one = fin false 1 (pos 0) in
+    let tiny = fin false 1 (negsuc 52) in
+    let g : W.Field = λ _. one in
+    W.internal g 0 0 tiny 0 ≡ fin false 9007199254740991 (negsuc 52)
+alias_loss = refl

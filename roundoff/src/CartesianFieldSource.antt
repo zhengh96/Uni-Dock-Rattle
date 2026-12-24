@@ -1,0 +1,110 @@
+-- Determine the two real partials at each represented contact. Neither
+-- reference is a function of a computed energy, rate or gradient.
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStep as X
+use DockRoundoff.CartesianStepRow as Y
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteback as V
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientPipeline as P
+use DockRoundoff.GradientUpdate as U
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayAttachment as J
+use DockRoundoff.SearchRadialGradient as S
+from Physics use zero
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌-◌, ◌≤◌
+from reals.Rational.Rat use computes, nat, ℚ
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+
+abbrev pub target : G.Coordinate → R.Model → I.Key → N.displacement2_result →
+    N.contact_surface_result → ℝ × ℝ
+target axis m k d u =
+    let flags = m.flags k in let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let slope = S.ideal u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged in
+    let angle = G.angular u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged in
+    (B.projected u.0 slope (G.pick axis d.0 d.1 d.2), angle)
+
+pub point : (axis : G.Coordinate) (e : J.Event) (old : V.Point) (s z : Float) →
+    X.Context e s z → X.Receipt e old →
+    let h = K.make e.extra (e.key, e.result) in
+    U.Domain true (old axis) (V.radial axis h) (V.angular h) (h.derivative axis) →
+    let p = target axis e.model e.key e.delta e.surface in
+    (abs (real (V.radial axis h) - p.0) ≤ U.radial_error) ×
+    (abs (real (V.angular h) - p.1) ≤ rat (bit 30))
+point axis e old s z ctx receipt domain =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let d = e.delta in let u = e.surface in let h = K.make e.extra (k, e.result) in
+    let near = (T.strict_decision (R.prepare m k) d ctx.0 ctx.1).0 ctx.2 in
+    let parts = X.both e old s z receipt ctx in
+    let no_aromatic : Bounded zero (nat 1) = unfold tests val computes in ((tt, tt), tt) in
+    let checked = P.update_from_source l.x l.y l.z r.x r.y r.z l.radius r.radius d u
+        m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 m.elec l.charge r.charge m.scale l.charged e.result
+        axis true (old axis) (h.derivative axis) (h.updated axis)
+        ctx.0.0.0 ctx.0.1.0 ctx.0.2.0 ctx.0.3.0 ctx.0.4.0 ctx.0.5.0 near ctx.3.0 ctx.3.1
+        ctx.3.2 ctx.3.3 ctx.3.4 ctx.3.5 no_aromatic ctx.3.6 ctx.5 ctx.6 ctx.7
+        domain.0 domain.3 ctx.1 ctx.4 parts.0 (parts.1 axis) in
+    let slope = S.ideal u.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond (m.direction k)
+        flags.0 flags.1 flags.2 u.0 m.elec l.charge r.charge m.scale l.charged in
+    ((G.coordinate axis u.0 d.0 d.1 d.2 e.result.1 slope checked.1).1, checked.0.0.7.2)
+
+abbrev pub hits : (m : R.Model) → K.Extra → (ks : List I.Key) →
+    T.Journal (R.batch m R.scan ks) → List V.Hit
+hits m extra ks log = K.hits extra (K.items (R.batch m R.scan ks) log)
+
+abbrev pub references : G.Coordinate → (m : R.Model) → (extra : K.Extra) →
+    (ks : List I.Key) → (log : T.Journal (R.batch m R.scan ks)) → F.Inputs (hits m extra ks log)
+references axis m extra [] log = tt
+references axis m extra (k ∷ ks) ((d, inl idle, z), tail) = references axis m extra ks tail
+references axis m extra ((i, j) ∷ ks) ((d, inr (u, out), z), tail) =
+    (target axis m (i, j) d u, references axis m extra ks tail)
+
+abbrev pub Directions : G.Coordinate → List V.Hit → Type 0
+Directions axis [] = Unit
+Directions axis (h ∷ hs) = F.Direction axis h.side × Directions axis hs
+
+pub derive : (axis : G.Coordinate) (m : R.Model) (extra : K.Extra) (s : Float)
+    (old : V.Point) (g : Y.Fields) (ks : List I.Key) (log : T.Journal (R.batch m R.scan ks)) →
+    Y.Trace m extra s old g ks log → Directions axis (hits m extra ks log) →
+    F.Accurate axis (hits m extra ks log) (references axis m extra ks log)
+derive axis m extra s old g [] log trace directions = tt
+derive axis m extra s old g (k ∷ ks) ((d, inl idle, z), tail) trace directions =
+    derive axis m extra z old g ks tail trace.4 directions
+derive axis m extra s old g ((i, j) ∷ ks) ((d, inr (u, out), z), tail) trace directions =
+    let e = Y.event m extra (i, j) g d u out G.first in
+    let h = K.make extra ((i, j), out) in
+    let pair = point axis e old s z trace.0 trace.1 (trace.2 axis).0 in
+    let rest = derive axis m extra z (λ a. (h.updated a).2)
+        (λ a. V.scatter a (g a) h.side) ks tail trace.3 directions.1 in
+    (pair.0, pair.1, directions.0, rest)
+
+pub row : (axis : G.Coordinate) (m : R.Model) (extra : K.Extra) (s : Float)
+    (old : V.Point) (g : Y.Fields) (ks : List I.Key) (log : T.Journal (R.batch m R.scan ks))
+    (p : F.Ref) (v : F.Field) (i : ℕ) (bound : ℚ) →
+    Y.Trace m extra s old g ks log → F.Tracks (old axis) p → F.Matches (g axis) v →
+    let hs = hits m extra ks log in
+    let actual = V.walk axis (old axis) (g axis) hs in
+    Directions axis hs → F.Space bound i actual →
+    F.Matches (V.commit axis (old axis) (g axis) i hs)
+        (F.finish bound i actual.0 (F.expected axis p v hs (references axis m extra ks log)))
+row axis m extra s old g ks log p v i bound trace local incoming directions room =
+    let ok = derive axis m extra s old g ks log trace directions in
+    F.row axis m extra s old g ks log p v i bound trace local incoming
+        (references axis m extra ks log) ok room

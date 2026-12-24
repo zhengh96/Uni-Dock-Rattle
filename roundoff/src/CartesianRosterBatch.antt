@@ -1,0 +1,160 @@
+-- The receptor list and grid construction are shared across the ligand rows.
+-- Each incoming energy belongs to the caller, after that ligand's wall.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianGridConcrete as A
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridRead as Q
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSource as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianPocketMask as P
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+from Physics use zero
+from RattleFloats.Ieee use Float
+from native.Bool use ltb
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Setup : Type 0 where
+  pub model : R.Model
+  pub pocket : Q.Pocket
+  pub atoms : List U.Input
+  pub answers : ℕ → P.Answers
+  pub calls : S.Calls
+
+abbrev pub Scanned : Setup → Type 0
+Scanned c = U.Aligned c.model 0 c.atoms × P.Calls c.model c.pocket 0 (U.kinds c.atoms) c.answers
+
+abbrev pub heavy : Setup → List ℕ
+heavy c = M.heavy (P.returned 0 (U.kinds c.atoms) c.answers)
+
+abbrev pub reference : Setup → List ℕ
+reference c = U.roster c.pocket c.atoms
+
+abbrev pub source : Setup → D.Source
+source c = S.actual c.pocket (U.count c.atoms) c.calls
+
+abbrev pub layout : Setup → W.Layout
+layout c = D.layout (source c) (heavy c)
+
+abbrev pub grid : Setup → R.Grid
+grid c = W.choose (layout c)
+
+abbrev pub Checked : Setup → ℕ → Type 0
+Checked c i = S.Checked c.model c.pocket (U.count c.atoms) c.calls (heavy c) i
+
+abbrev pub Reached : Setup → List ℕ → Type 0
+Reached c ids = (i : ℕ) → I.Has i ids → Checked c i
+
+abbrev pub prepared : Setup → ℕ → List T.Prepared
+prepared c i = R.batch c.model R.scan (I.row i (H.result (source c) (heavy c) i).0)
+
+-- The grid is built with the returned roster. The keys on the right
+-- come from the independent receptor mask on the original sequence.
+pub prepared_row : (c : Setup) (i : ℕ) → Scanned c → Checked c i →
+    (prepared c i ≡ R.batch c.model (grid c) (I.row i (reference c))) ×
+    R.SafeList c.model (grid c) (I.row i (reference c))
+prepared_row c i scanned checked =
+    let m = c.model in
+    let n = U.count c.atoms in
+    let js = heavy c in
+    let s = source c in
+    let x = S.returns true (c.calls.ligand i) in
+    let ys = λ (j : ℕ). S.returns (ltb j n) (c.calls.receptor j) in
+    let proof = S.row_calls m c.pocket n c.calls js i checked in
+    let evidence = A.from_calls m s js i x ys proof in
+    let equal = (V.routed m s js i evidence).0 in
+    let safe = W.safe_list m (layout c) (I.row i js) (V.inputs m s js i evidence) in
+    let roster = U.exact_roster m c.pocket c.atoms c.answers scanned.0 scanned.1 in
+    subst (λ us. (prepared c i ≡ R.batch m (grid c) (I.row i us)) ×
+                 R.SafeList m (grid c) (I.row i us)) roster (equal, safe)
+
+-- A packet retains the complete dependent journal, including misses.
+-- Changing its index along batch equality cannot replace the readings.
+abbrev pub Packet : Type 0
+Packet = (ps : List T.Prepared) × T.Journal ps
+
+pub same_packet : (ps qs : List T.Prepared) (eq : ps ≡ qs) (log : T.Journal ps)
+    → ◌≡◌ {A = Packet} (ps, log) (qs, subst T.Journal eq log)
+same_packet ps qs eq log = λ t. (eq t, coe 0 t (k. T.Journal (eq k)) log)
+
+abbrev pub Frame : Type 0
+Frame = ℕ × Float × Packet
+
+abbrev pub Journals : Setup → List ℕ → Type 0
+Journals c [] = Unit
+Journals c (i ∷ tail) = (Float × T.Journal (prepared c i)) × Journals c tail
+
+abbrev pub Runs : (c : Setup) (ids : List ℕ) → Journals c ids → Type 0
+Runs c [] logs = Unit
+Runs c (i ∷ tail) logs = T.Run logs.0.0 (prepared c i) logs.0.1 × Runs c tail logs.1
+
+abbrev pub actual_frames : (c : Setup) (ids : List ℕ) → Journals c ids → List Frame
+actual_frames c [] logs = []
+actual_frames c (i ∷ tail) logs =
+    (i, logs.0.0, (prepared c i, logs.0.1)) ∷ actual_frames c tail logs.1
+
+abbrev pub Logs : Setup → List ℕ → Type 0
+Logs c ids = R.Logs c.model (grid c) ids (reference c)
+
+abbrev pub frames : (c : Setup) (ids : List ℕ) → Logs c ids → List Frame
+frames c [] logs = []
+frames c (i ∷ tail) logs =
+    let qs = R.batch c.model (grid c) (I.row i (reference c)) in
+    (i, logs.0.0, (qs, logs.0.1)) ∷ frames c tail logs.1
+
+-- Transport only the journal's batch index. Even an empty batch keeps
+-- its ligand index, incoming accumulator and place in the frame list.
+pub import_rows : (c : Setup) (ids : List ℕ) (logs : Journals c ids) →
+    Scanned c → Reached c ids → Runs c ids logs →
+    (out : Logs c ids) × R.Valid c.model (grid c) ids (reference c) out ×
+      (actual_frames c ids logs ≡ frames c ids out)
+import_rows c [] logs scanned reached runs = (tt, tt, refl)
+import_rows c (i ∷ tail) logs scanned reached runs =
+    let here = prepared_row c i scanned (reached i (inl refl)) in
+    let later = import_rows c tail logs.1 scanned (λ j h. reached j (inr h)) runs.1 in
+    let s = logs.0.0 in
+    let qs = R.batch c.model (grid c) (I.row i (reference c)) in
+    let journal = subst T.Journal here.0 logs.0.1 in
+    let path = same_packet (prepared c i) qs here.0 logs.0.1 in
+    let run = subst (λ (p : Packet). T.Run s p.0 p.1) path runs.0 in
+    let head = ap (λ (p : Packet). (i, s, p) ∷ actual_frames c tail logs.1) path in
+    let rest = ap (λ fs. (i, s, (qs, journal)) ∷ fs) later.2 in
+    (((s, journal), later.0), ((here.1, run), later.1), head ∙ rest)
+
+abbrev pub entries : List Frame → List I.Key
+entries [] = []
+entries (f ∷ fs) = R.keys (T.visited f.2.0 f.2.1) ++ entries fs
+
+-- A check on active keys alone cannot detect a missing empty row.
+pub dropped_empty :
+    let first : Frame = (1, zero, ([], tt)) in
+    let last : Frame = (3, zero, ([], tt)) in
+    (entries [ first, last ] ≡ entries [ first ]) × (¬ ([ first, last ] ≡ [ first ]))
+dropped_empty = (refl, λ eq. omega (ap (λ (fs : List Frame). T.length fs) eq))
+
+pub recorded : (c : Setup) (ids : List ℕ) (logs : Logs c ids) →
+    entries (frames c ids logs) ≡ R.recorded c.model (grid c) ids (reference c) logs
+recorded c [] logs = refl
+recorded c (i ∷ tail) logs =
+    let qs = R.batch c.model (grid c) (I.row i (reference c)) in
+    ap (λ ks. R.keys (T.visited qs logs.0.1) ++ ks) (recorded c tail logs.1)
+
+pub exact_batch : (c : Setup) (enabled : List Bool) (logs : Journals c (I.indices 0 enabled)) →
+    Scanned c → Reached c (I.indices 0 enabled) → Runs c (I.indices 0 enabled) logs →
+    let observed = entries (actual_frames c (I.indices 0 enabled) logs) in
+    (observed ≡ R.reference c.model enabled (U.flags c.pocket c.atoms)) ×
+    R.Exactly c.model enabled (U.flags c.pocket c.atoms) observed
+exact_batch c enabled logs scanned reached runs =
+    let ids = I.indices 0 enabled in
+    let result = import_rows c ids logs scanned reached runs in
+    let same = ap entries result.2 ∙ recorded c ids result.0 in
+    let cover = R.coverage c.model (grid c) enabled (U.flags c.pocket c.atoms) result.0 result.1 in
+    (same ∙ cover.0, subst (R.Exactly c.model enabled (U.flags c.pocket c.atoms)) (sym same) cover.1)

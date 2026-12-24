@@ -1,0 +1,54 @@
+from DockRoundoff.ObservedPotential use Aligned, Packet, Scored, complete, rebuild
+from DockRoundoff.ObservedRow use Field, Hit, State, Trace, absent, attached, checked,
+    commit, distance, legal, present, run, step
+from RattleFloats.Ieee use binary64, of_bits
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev g0 : Field
+g0 = ((of_bits binary64 0), (of_bits binary64 0), (of_bits binary64 0)) ∷
+    ((of_bits binary64 0), (of_bits binary64 0), (of_bits binary64 0)) ∷
+    []
+abbrev start : State
+start = ((of_bits binary64 0), ((of_bits binary64 0), (of_bits binary64 0), (of_bits binary64 0)), g0)
+abbrev g1 : Field
+g1 = ((of_bits binary64 0), (of_bits binary64 0), (of_bits binary64 0)) ∷
+    ((of_bits binary64 13826764716798261298), (of_bits binary64 0), (of_bits binary64 0)) ∷
+    []
+abbrev s0 : State
+s0 = ((of_bits binary64 4608576981333964132), ((of_bits binary64 13834624845779985222), (of_bits binary64 13826764716798261298), (of_bits binary64 0)), g1)
+abbrev h0 : Hit
+h0 = record { call = record { p = ((of_bits binary64 4611686018427387904), (of_bits binary64 0), (of_bits binary64 0)); q = ((of_bits binary64 0), (of_bits binary64 0), (of_bits binary64 0));
+    range = (of_bits binary64 4611686018427387904); energy = (of_bits binary64 4608576981333964132);
+    radial = (of_bits binary64 13834624845779985222); angular = (of_bits binary64 13826764716798261298);
+    tangent = ((of_bits binary64 0), (of_bits binary64 4607182418800017408), (of_bits binary64 0)); side = attached 1 ((of_bits binary64 4607182418800017408), (of_bits binary64 0), (of_bits binary64 0)) }; observed = s0 }
+pub edge0 : distance h0.call ≡ h0.call.range ×
+    legal h0.call.side start.2 ≡ true × step start h0.call ≡ s0
+edge0 = (refl, refl, refl)
+abbrev calls : List Hit
+calls = h0 ∷ []
+abbrev finish : Field
+finish = ((of_bits binary64 13834624845779985222), (of_bits binary64 13826764716798261298), (of_bits binary64 0)) ∷
+    ((of_bits binary64 13826764716798261298), (of_bits binary64 0), (of_bits binary64 0)) ∷
+    []
+pub observed : Trace start calls s0
+observed = (edge0.0, edge0.1, edge0.2, refl)
+pub recorded : Trace start calls s0 × present 0 s0.2 ≡ true ×
+    run start calls ≡ s0 × commit 0 (run start calls) ≡ finish
+recorded = checked start calls s0 0 finish observed refl refl
+
+abbrev p0 : Packet
+p0 = record { left = ((of_bits binary64 4610785298501913805), false, false, true, false); right = ((of_bits binary64 4610334938539176755), false, false, false, true);
+    direction = (of_bits binary64 4602678819172646912); weights = ((of_bits binary64 13811228608933820944), (of_bits binary64 13793358325612414815), (of_bits binary64 4605743473683076261), (of_bits binary64 13806667363231220105), (of_bits binary64 13828455778228438565), (of_bits binary64 0), (of_bits binary64 4621819117588971520));
+    gap = (of_bits binary64 13832806255468478464); gaussian = ((of_bits binary64 13844628204490326016), (of_bits binary64 13840757923560554496), (of_bits binary64 4548685042161177690), (of_bits binary64 4573947687188072983), (of_bits binary64 13752766260139814332), (of_bits binary64 13760345149635427874), (of_bits binary64 13762290198986693009), (of_bits binary64 13772208103298922656));
+    raw = ((of_bits binary64 4609465848019363648), (of_bits binary64 13836230933370107658), (of_bits binary64 13828455778228438565)) }
+pub score0 : Scored p0 h0
+score0 = (refl, refl, refl, refl, refl)
+abbrev packets : List Packet
+packets = p0 ∷ []
+pub mapped : Aligned packets calls
+mapped = (score0, tt)
+pub computed : run start (rebuild packets calls) ≡ s0 ×
+    commit 0 (run start (rebuild packets calls)) ≡ finish
+computed = complete packets start calls s0 0 finish mapped observed refl refl

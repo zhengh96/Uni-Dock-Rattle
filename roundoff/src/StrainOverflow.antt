@@ -1,0 +1,170 @@
+-- The midpoint at the last binary64 binade is included. Reason about
+-- the unlimited-exponent rounded value before applying the exponent cap.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use ◌^◌
+from Physics use product, same
+from DockRoundoff.PairResult use same_finite
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Ieee use Float, binary64, fin, fits, inf, le
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.Exact use val_units, zero_or_step
+from RattleFloats.Proofs.FloatOps use InRange, mul_val
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Powers use Held_scaled
+from RattleFloats.Proofs.Results use fl_doubled, mul_rounds
+from RattleFloats.Proofs.RoundRat use shape_nonneg
+from RattleFloats.Proofs.Rounding use fl_of_nonneg
+from RattleFloats.Proofs.Shapes use Shape, Shape-same, weight
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Support.Scale use overflow
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, fl, grid_of, largest, least_normal, step, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg, ≤-abs
+from std.Bool use Bool, and-eq-true_iff, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌↔◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub threshold : Float
+threshold = fin false 1 (pos 1023)
+
+pub over_grid : (z : ℚ) → 𝟘 ≤ z →
+    (round_rat binary64 z ≡ inf false) ↔
+    N.◌≤◌ (overflow binary64) (grid_of binary64 z)
+unfolding weight fits
+over_grid z nonneg =
+    let f = binary64 in
+    let shape = shape_nonneg f z nonneg in
+    let g = grid_of f z in
+    let cap = overflow f in
+    (λ over.
+        let full : N.min g cap ≡ cap =
+            sym shape.weighs ∙ ap (weight f) over in
+        omega only full,
+     λ high.
+        let huge : Shape f (inf false) false g = record {
+            held = tt;
+            number = tt;
+            sign = refl;
+            weighs = omega only high;
+        } in
+        Shape-same shape huge refl)
+
+pub over : (z : ℚ) → 𝟘 ≤ z →
+    (round_rat binary64 z ≡ inf false) ↔ (nat (2 ^ 1024) ≤ fl binary64 z)
+over z nonneg =
+    let g = grid_of binary64 z in
+    let test = over_grid z nonneg in
+    let order = //_le_iff (2 ^ 1024) 1 g (2 ^ 1074) omega (pow_pos 1074) in
+    let eq = fl_of_nonneg binary64 z nonneg in
+    (λ out. rw eq (order.1 (omega only (test.0 out))),
+     λ high.
+        let capped = order.0 (rw (← eq) high) in
+        test.1 (omega only capped))
+
+-- Halving the share is exact even when the original value is MAX.
+pub halve : (s : Float) → Good s → val threshold ≤ val s →
+    IsFinite (product s half) × (val (product s half) ≡ val s * val half)
+halve s good high =
+    let a = val s * val half in
+    let scale : val half ≡ 1 // 2 = unfold val in refl in
+    let power : val threshold ≡ nat (2 ^ 1023) = unfold val in refl in
+    let hi = (Good_in_range s good).1 in
+    let room : InRange binary64 a =
+        (lin (high & power & multiple (val s) scale) (reify atom) unfold follows in tt, lin (hi & multiple (val s) scale) (reify atom) unfold follows in tt) in
+    let exact = Held_scaled s 1 0 a good
+        (lin (high & power & multiple (val s) scale) (reify atom) unfold follows in tt)
+        (lin (high & power & multiple (val s) scale & ≤-abs ℚ_algebra a) (reify atom) unfold follows in tt) in
+    let r = mul_val binary64 s half good.0 tt room in
+    (r.0, r.1 ∙ exact)
+
+pub positive_step : (h : Float) → Good h → 𝟘 < val h → step binary64 0 ≤ val h
+positive_step h good positive =
+    elim (zero_or_step binary64 0 _ (val_units binary64 h good.1 good.0)) [
+      | inl zero ↦ absurd (positive (rw zero (unfold computes in tt)))
+      | inr lower ↦ rw (← abs_of_nonneg ℚ_algebra (val h) (total _ _ positive)) lower
+    ]
+
+pub large_product : (share height : Float) → Good share → Good height →
+    val threshold ≤ val share → 𝟘 < val height → val height ≤ nat 2 →
+    IsFinite (product (product share half) height) ×
+    (T (le threshold (product (product share half) height)) ↔ (product share height ≡ inf false))
+large_product share height S H high positive_h small =
+    let scale : val half ≡ 1 // 2 = unfold val in refl in
+    let power : val threshold ≡ nat (2 ^ 1023) = unfold val in refl in
+    let f = binary64 in
+    let halfword = product share half in
+    let a = val halfword in
+    let x = val height in
+    let q = a * x in
+    let z = val share * x in
+    let (finite, exact) = halve share S high in
+    let two : val share ≡ nat 2 * a = lin (exact & multiple (val share) scale) (reify atom) unfold follows in tt in
+    let first : nat (2 ^ 1022) ≤ a = lin (high & power & two) (reify atom) unfold follows in tt in
+    let positive : 𝟘 ≤ a = lin first (reify atom) unfold follows in tt in
+    let low = positive_step height H positive_h in
+    let large : least_normal f ≤ q =
+        lin (positive ✕ low & first) (reify atom) unfold follows in tt in
+    let room : InRange f q =
+        (lin large (reify atom) unfold follows in tt,
+         lin (positive ✕ small & two & (Good_in_range share S).1) (reify atom) unfold follows in tt) in
+    let (finite2, rounded) = mul_val f halfword height finite H.0 room in
+    let at = le_iff threshold (product halfword height) tt finite2 in
+    let twice : z ≡ nat 2 * q =
+        lin (multiple x two) (reify atom) unfold follows in tt in
+    let path = ap (fl f) twice ∙ fl_doubled f 1 q
+        (lin (large & ≤-abs ℚ_algebra q) (reify atom) unfold follows in tt) in
+    let nz : 𝟘 < z = lin (twice & large) (reify atom) unfold follows in tt in
+    let made = mul_rounds f share height S.0 H.0 (λ zero. nz (rw zero (unfold computes in tt))) in
+    let cap = over z (total _ _ nz) in
+    (finite2, (λ yes. made ∙ cap.1 (lin (at.0 yes & rounded & path & power) (reify atom) unfold follows in tt),
+     λ out. at.1 (lin (cap.0 (sym made ∙ out) & path & rounded & power) (reify atom) unfold follows in tt)))
+
+-- No discarded small shares. For every supported positive height, an
+-- overflowing product implies a large share. 7/4 covers both half periods.
+pub necessary : (s h : Float) → Good s → Good h → 𝟘 ≤ val s →
+    𝟘 < val h → val h ≤ 7 // 4 → product s h ≡ inf false → val threshold ≤ val s
+necessary s h S H positive above small out =
+    let power : val threshold ≡ nat (2 ^ 1023) = unfold val in refl in
+    let bigger : val threshold < val s = λ low.
+        let room : InRange binary64 (val s * val h) =
+            (lin (positive ✕ total _ _ above) (reify atom) unfold follows in tt,
+             lin (positive ✕ small & power & low) (reify atom) unfold follows in tt) in
+        let finite = (mul_val binary64 s h S.0 H.0 room).0 in
+        subst IsFinite out finite in
+    total _ _ bigger
+
+abbrev pub select : Float → Float → Bool
+select s word = le threshold s && le threshold word
+
+pub guard : (share height word : Float) → Good share → Good height →
+    𝟘 ≤ val share → 𝟘 < val height → val height ≤ 7 // 4 →
+    same word (product (product share half) height) →
+    (select share word ≡ true) ↔ (product share height ≡ inf false)
+guard share height word S H nonneg above small post =
+    let split = and-eq-true_iff (le threshold share) (le threshold word) in
+    let compare = le_iff threshold share tt S.0 in
+    let scale : val threshold ≤ val share →
+            (word ≡ product (product share half) height) ×
+            (T (le threshold (product (product share half) height)) ↔ (product share height ≡ inf false)) =
+        λ high.
+            let (finite, iff) = large_product share height S H high above
+                (lin small (reify atom) unfold follows in tt) in
+            (same_finite word _ finite post, iff) in
+    (λ yes.
+        let parts = split.0 yes in
+        let (word_eq, iff) = scale (compare.0 (T_of_true _ parts.0)) in
+        iff.0 (T_of_true _ (sym (ap (le threshold) word_eq) ∙ parts.1)),
+     λ out.
+        let high = necessary share height S H nonneg above small out in
+        let (word_eq, iff) = scale high in
+        split.1 (true_of_T _ (compare.1 high), ap (le threshold) word_eq ∙ true_of_T _ (iff.1 out)))

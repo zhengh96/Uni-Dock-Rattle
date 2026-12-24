@@ -1,0 +1,208 @@
+-- The ordered maximum for a nonrotatable donor with explicit hydrogens.
+-- The three gradient vectors refer to donor, hydrogen and acceptor.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.GradientNative as N
+from Physics use below, unit, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use computes, ℚ, 𝟘, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use stable, total, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Direction : Type 0 where
+  pub weight : Float
+  pub donor : W.Point
+  pub hydrogen : W.Point
+  pub acceptor : W.Point
+
+abbrev pub Candidate : Type 0
+Candidate = Direction × ℕ
+
+abbrev pub Result : Type 0
+Result = Direction × Option ℕ
+
+abbrev pub offer : Candidate → Result
+offer p = (p.0, some p.1)
+
+abbrev pub constant : Float → Direction
+constant w = record { weight = w; donor = λ _. zero; hydrogen = λ _. zero; acceptor = λ _. zero }
+
+abbrev pub seed : Result
+seed = (constant zero, none)
+
+-- The native Bool gives an exact ordering of the represented weights.
+-- No canonicality or lower bound on a positive difference is needed.
+false_of_not : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+false_of_not true fails = absurd (fails refl)
+false_of_not false fails = refl
+
+pub prefer : (best candidate : Float) (b : Bool) →
+    IsFinite best → IsFinite candidate → N.prefer_direction best candidate b →
+    ((b ≡ true) ↔ (val best < val candidate)) × ((b ≡ false) ↔ (val candidate ≤ val best))
+prefer best candidate b B C receipt =
+    let up = λ (yes₀ : b ≡ true). val_strict best candidate B C (sym receipt ∙ yes₀) in
+    let take = λ (h : val best < val candidate). receipt ∙ true_of_T _ ((lt_iff best candidate B C).1 h) in
+    ((up, take),
+     (λ kept. stable _ _ (λ better. false≢true (sym kept ∙ take better)),
+      λ le. false_of_not b (λ chosen. up chosen le)))
+
+-- The shape of the responses is fixed by the input list. The incumbent
+-- used by a later native call depends on the preceding returned Bool.
+abbrev pub Replies : List Candidate → Type 0
+Replies [] = Unit
+Replies (p ∷ ps) = Bool × Replies ps
+
+abbrev pub Finite : List Candidate → Type 0
+Finite [] = Unit
+Finite (p ∷ ps) = IsFinite p.0.weight × Finite ps
+
+abbrev pub next : Result → Candidate → Bool → Result
+next best p b = cond b (offer p) best
+
+abbrev pub Calls : Result → (ps : List Candidate) → Replies ps → Type 0
+Calls best [] replies = Unit
+Calls best (p ∷ ps) replies =
+    N.prefer_direction best.0.weight p.0.weight replies.0 ×
+    Calls (next best p replies.0) ps replies.1
+
+-- Every list has a consistent receipt stream. Actual caller observations
+-- must satisfy Calls independently of this model construction.
+pub realizable : (best : Result) (ps : List Candidate) →
+    (replies : Replies ps) × Calls best ps replies
+realizable best [] = (tt, tt)
+realizable best (p ∷ ps) =
+    let b = below best.0.weight p.0.weight in
+    let tail = realizable (next best p b) ps in
+    ((b, tail.0), (refl, tail.1))
+
+abbrev pub winner : Result → (ps : List Candidate) → Replies ps → Result
+winner best [] replies = best
+winner best (p ∷ ps) replies = winner (next best p replies.0) ps replies.1
+
+abbrev pub score : Result → ℚ
+score b = val b.0.weight
+
+abbrev pub Upper : Result → List Candidate → Type 0
+Upper z [] = Unit
+Upper z (p ∷ ps) = (val p.0.weight ≤ score z) × Upper z ps
+
+-- An independent description of the winning position. Each earlier
+-- weight is strictly smaller. Equality at that position covers the
+-- entire gradient tuple and the index, even for repeated site IDs.
+abbrev pub First : Result → List Candidate → Type 0
+First z [] = ⊥
+First z (p ∷ ps) = (z ≡ (p.0, some p.1)) ⊎ ((val p.0.weight < score z) × First z ps)
+
+abbrev pub Maximum : Result → List Candidate → Result → Type 0
+Maximum best ps z =
+    IsFinite z.0.weight × (score best ≤ score z) × Upper z ps ×
+    ((z ≡ best) ⊎ ((score best < score z) × First z ps))
+
+-- Lifting the tail statement past a losing first candidate is valid
+-- also for ties. A later winner must beat the old incumbent strictly.
+keep_first : (best z : Result) (p : Candidate) (ps : List Candidate)
+    → val p.0.weight ≤ score best
+    → ((z ≡ best) ⊎ ((score best < score z) × First z ps))
+    → (z ≡ best) ⊎ ((score best < score z) × First z (p ∷ ps))
+keep_first best z p ps le (inl same) = inl same
+keep_first best z p ps le (inr later) =
+    inr (later.0, inr ((λ ge. later.0 (≤_trans _ (val p.0.weight) _ ge le)), later.1))
+
+pub fold : (best : Result) (ps : List Candidate) (replies : Replies ps)
+    → IsFinite best.0.weight → Finite ps → Calls best ps replies
+    → Maximum best ps (winner best ps replies)
+fold best [] replies B F calls = (B, ≤_refl ℚ_algebra (score best), tt, inl refl)
+fold best (p ∷ ps) (true, rest) B F calls =
+    let larger = (prefer best.0.weight p.0.weight true B F.0 calls.0).0.0 refl in
+    let le = total (val p.0.weight) (score best) larger in
+    let tail = fold (offer p) ps rest F.0 F.1 calls.1 in
+    let z = winner (offer p) ps rest in
+    let strictly : score best < score z = λ ge. larger (≤_trans _ (score z) _ tail.1 ge) in
+    (tail.0, ≤_trans _ (val p.0.weight) _ le tail.1, (tail.1, tail.2),
+     inr (strictly, tail.3))
+fold best (p ∷ ps) (false, rest) B F calls =
+    let le = (prefer best.0.weight p.0.weight false B F.0 calls.0).1.0 refl in
+    let tail = fold best ps rest B F.1 calls.1 in
+    (tail.0, tail.1, (≤_trans _ (score best) _ le tail.1, tail.2),
+     keep_first best (winner best ps rest) p ps le tail.3)
+
+first_le : (best z : Result) (ps : List Candidate) →
+    Upper best ps → First z ps → score z ≤ score best
+first_le best z [] upper impossible = absurd impossible
+first_le best z (p ∷ ps) upper (inl here) = rw here upper.0
+first_le best z (p ∷ ps) upper (inr later) = first_le best z ps upper.1 later.1
+
+already_best : (best z : Result) (ps : List Candidate) → Upper best ps →
+    ((z ≡ best) ⊎ ((score best < score z) × First z ps)) → z ≡ best
+already_best best z ps upper (inl kept) = kept
+already_best best z ps upper (inr later) = absurd (later.0 (first_le best z ps upper later.1))
+
+pub retained : (best z : Result) (ps : List Candidate) →
+    Maximum best ps z → ((z ≡ best) ↔ Upper best ps)
+retained best z ps h =
+    (λ eq. subst (λ b. Upper b ps) eq h.2, λ u. already_best best z ps u h.3)
+
+-- This is the loop after the empty-hydrogen and rotatable cases have
+-- been handled by the caller. The empty list here is an induction base.
+pub explicit : (ps : List Candidate) (replies : Replies ps) → Finite ps → Calls seed ps replies →
+    let z = winner seed ps replies in
+    Maximum seed ps z × ((z ≡ seed) ↔ Upper seed ps)
+explicit ps replies F calls =
+    let h = fold seed ps replies tt F calls in
+    (h, retained seed (winner seed ps replies) ps h)
+
+abbrev pub AllZero : List Candidate → Type 0
+AllZero [] = Unit
+AllZero (p ∷ ps) = (val p.0.weight ≡ 𝟘) × AllZero ps
+
+at_zero : (ps : List Candidate) → AllZero ps → Upper seed ps
+unfolding val computes
+at_zero [] h = tt
+at_zero (p ∷ ps) h = (rw h.0 tt, at_zero ps h.1)
+
+pub all_zero : (ps : List Candidate) (replies : Replies ps) →
+    Finite ps → Calls seed ps replies → AllZero ps → winner seed ps replies ≡ seed
+all_zero ps replies F calls h = (explicit ps replies F calls).1.1 (at_zero ps h)
+
+-- Distinct synthetic gradient rows make a mixed payload observable.
+-- The later equal maximum has a smaller atom index.
+abbrev early : Direction
+early = record {
+    weight = fin false 1 (negsuc 0);
+    donor = λ _. unit; hydrogen = λ _. fin true 1 (pos 0); acceptor = λ _. zero;
+}
+
+abbrev late : Direction
+late = record {
+    weight = fin false 1 (negsuc 0);
+    donor = λ _. zero; hydrogen = λ _. unit; acceptor = λ _. fin true 1 (pos 0);
+}
+
+pub first_tie :
+    let lower : Candidate = (constant (fin false 1 (negsuc 1)), 7) in
+    let ps : List Candidate = [ lower, (early, 19), (late, 3), lower ] in
+    let replies : Replies ps = (true, (true, (false, (false, tt)))) in
+    Calls seed ps replies × (winner seed ps replies ≡ (early, some 19))
+first_tie = ((refl, (refl, (refl, (refl, tt)))), refl)
+
+pub signed_zeros :
+    let ps : List Candidate = [ (constant (fin true 0 (pos 0)), 5), (constant zero, 2) ] in
+    let replies : Replies ps = (false, (false, tt)) in
+    Calls seed ps replies × (winner seed ps replies ≡ (constant zero, none))
+signed_zeros = ((refl, (refl, tt)), refl)
+
+pub smallest_positive :
+    let p = constant (fin false 1 (negsuc 1073)) in
+    let ps : List Candidate = [ (p, 17), (p, 2) ] in
+    let replies : Replies ps = (true, (false, tt)) in
+    Calls seed ps replies × (winner seed ps replies ≡ (p, some 17))
+smallest_positive = ((refl, (refl, tt)), refl)

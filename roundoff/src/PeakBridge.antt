@@ -1,0 +1,307 @@
+-- Decide the response of the two ordered threefold calls from the inputs.
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌^◌
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CisRate as C
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.StrainPotential as P
+from DockRoundoff.StrainRamp use width
+from Physics use diff, peak_live, product, same, strain_half, strain_rate, strain_slope, unit, zero
+from RattleFloats.Ieee use Float, binary64, canonicalize, down, eq, fin, inf, le, lt, nan, neg as flip, up
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use sub_good
+from RattleFloats.Proofs.FloatOps use InRange, eq_iff, le_iff, lt_iff, sub_val
+from RattleFloats.Proofs.Fractions use zero-//
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl_nonneg
+from RattleFloats.Proofs.Signed use signed-zero
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests as representable
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, val
+from RattleIntegers.Integer use negsuc, pos
+use RattleSep.Proofs.Ieee.Class as I
+from RattleSep.Proofs.Ieee.Nan use div_finite_nonzero, finite_mul_finite
+from RattleSep.Proofs.Ieee.Numbers use eqb-suc-zero
+from native.Nat use zero-mul
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘 as Z, ◌<◌ as ◌≺◌
+from reals.Rational.Rat use computes, nat, ℚ, 𝟘, ◌*◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use Bool, So, and-eq-true_iff, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Domain : Float → Float → Float → Float → Type 0
+Domain d h t s =
+    Good d × Good h × Good t × Good s ×
+    (𝟘 ≤ val d) × (𝟘 ≤ val t) × (val t ≤ val h) × (val h ≤ 7 // 4) × (𝟘 ≤ val s)
+
+-- No returned float, native predicate or slope appears in this criterion.
+abbrev pub Region : ℚ → ℚ → ℚ → Type 0
+Region x w a =
+    (𝟘 < x) × (x < w) × (𝟘 < a) × (a ≤ nat (2 ^ 1020) * w) ×
+    (fl binary64 (w - x) ≡ w)
+
+abbrev pub Selected : Float → Float → Float → Float → Type 0
+Selected d h t s = Region (val d) (fl binary64 (val h - val t)) (val s)
+
+abbrev Stored : Float → Float → Float → Float → Type 0
+Stored d h t r = HasVal r (fl binary64 (fl binary64 (val h - val t) - val d))
+
+abbrev Span : Float → Float → Float → Type 0
+Span h t w =
+    Good w × (val w ≡ fl binary64 (val h - val t)) × (val w ≤ 7 // 4)
+
+-- Nonnegative inputs exclude overflow of width minus distance, even
+-- when distance is the largest finite binary64 word.
+stored : (d : Float) (negative : Bool) (h t s : Float) (r : N.strain_ramp_result) →
+    Domain d h t s → N.strain_ramp d negative h t s false r →
+    Span h t r.0 × Stored d h t r.1
+stored d negative h t s r dom post =
+    let (D, H, T, S, nd, low, high, cap, ns) = dom in
+    let W = width h t r.0 H T low high cap post.0 in
+    let nn : 𝟘 ≤ val h - val t = lin high (reify atom) unfold follows in tt in
+    let delta = sub_good h t H T (rw (abs_of_nonneg ℚ_algebra _ nn)
+        (lin (low & cap) (reify atom) unfold follows in tt)) in
+    let eqw = same_finite r.0 (diff h t) delta.0.0 post.0 in
+    let vw = ap val eqw ∙ delta.1 in
+    let nw : 𝟘 ≤ val r.0 = rw vw (fl_nonneg binary64 _ nn) in
+    let bounds = W.1 & cap & nw & nd & (Good_in_range d D).1 in
+    let size : InRange binary64 (val r.0 - val d) =
+        (lin bounds (reify atom) unfold follows in tt, lin bounds (reify atom) unfold follows in tt) in
+    let z = sub_val binary64 r.0 d W.0 D.0 size in
+    let eqz = same_finite r.1 _ z.0 post.1 in
+    ((rw eqw delta.0, vw, lin bounds (reify atom) unfold follows in tt),
+     (rw eqz z.0, ap val eqz ∙ z.1 ∙ ap (λ u. fl binary64 (u - val d)) vw))
+
+abbrev top : Float
+top = fin false 7 (negsuc 1)
+
+abbrev Tests : Float → Float → Float → Float → Type 0
+Tests d w y s =
+    So (eq y w) × So (lt zero d) × So (lt d w) × So (le w top) ×
+    So (lt zero s) × So (le s (product C.ceiling w))
+
+tests : (d w y s : Float) → So (peak_live d w y s) ↔ Tests d w y s
+tests d w y s =
+    let a = eq y w in let b = lt zero d in let c = lt d w in
+    let k = le w top in let e = lt zero s in let f = le s (product C.ceiling w) in
+    let two = and-eq-true_iff a b in
+    let three = and-eq-true_iff (a && b) c in
+    let four = and-eq-true_iff (a && b && c) k in
+    let five = and-eq-true_iff (a && b && c && k) e in
+    let six = and-eq-true_iff (a && b && c && k && e) f in
+    (λ live.
+        let (q, F) = six.0 live in let (p, E) = five.0 q in
+        let (o, K) = four.0 p in let (m, C₀) = three.0 o in
+        let (A, B) = two.0 m in (A, B, C₀, K, E, F),
+     λ bits.
+        let (A, B, C₀, K, E, F) = bits in
+        six.1 (five.1 (four.1 (three.1 (two.1 (A, B), C₀), K), E), F))
+
+pub select : (d : Float) (negative : Bool) (h t s : Float) (r : N.strain_ramp_result) →
+    Domain d h t s → N.strain_ramp d negative h t s false r →
+    (So (peak_live d r.0 r.1 s) ↔ Selected d h t s)
+select d negative h t s r dom post =
+    let (D, H, T, S, nd, low, high, cap, ns) = dom in
+    let ((W, value, small), Y) = stored d negative h t s r dom post in
+    let split = tests d r.0 r.1 s in
+    let hit : So (eq r.1 r.0) ↔ (fl binary64 (val r.0 - val d) ≡ val r.0) =
+        let comparison = eq_iff r.1 r.0 Y.0 W.0 in
+        let at : val r.1 ≡ fl binary64 (val r.0 - val d) = rw value Y.1 in
+        (λ p. sym at ∙ comparison.0 (T_of_true _ p),
+         λ p. true_of_T _ (comparison.1 (at ∙ p))) in
+    let lower = lt_iff zero d tt D.0 in
+    let upper = lt_iff d r.0 D.0 W.0 in
+    let amount = lt_iff zero s tt S.0 in
+    let bounded = true_of_T _ ((le_iff r.0 top W.0 tt).1 (unfold val in small)) in
+    let room = λ (a : 𝟘 < val d) (b : val d < val r.0).
+        (C.within r.0 s W S.0 (lin (a & b) (reify atom) unfold follows in tt) small).1 in
+    let here : So (peak_live d r.0 r.1 s) ↔ Region (val d) (val r.0) (val s) =
+        (λ live.
+            let (z, l, u, k, e, f) = split.0 live in
+            let a : 𝟘 < val d = unfold val in lower.0 (T_of_true _ l) in
+            let b = upper.0 (T_of_true _ u) in
+            (a, b, unfold val in amount.0 (T_of_true _ e), (room a b).0 f, hit.0 z),
+         λ active.
+            let (a, b, e, f, z) = active in
+            split.1 (hit.1 z, true_of_T _ (lower.1 (unfold val in a)), true_of_T _ (upper.1 b),
+               bounded, true_of_T _ (amount.1 (unfold val in e)), (room a b).1 f)) in
+    rw (← value) here
+
+-- Even a prior rate that overflowed is preserved exactly. Exclude NaN
+-- from the original row before stripping IEEE canonicalization.
+cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+cases true = inl refl
+cases false = inr refl
+
+unpack : (x : Float) → I.NotNan (canonicalize x) → canonicalize x ≡ x
+unpack (fin _ _ _) _ = refl
+unpack (inf _) _ = refl
+unpack (nan _ _ _) never = absurd never
+
+fixed : (x : Float) → I.NotNan x → canonicalize x ≡ x
+fixed (fin _ _ _) _ = refl
+fixed (inf _) _ = refl
+fixed (nan _ _ _) never = absurd never
+
+keep : (x y : Float) → I.NotNan y → same x y → x ≡ y
+keep x y ok receipt =
+    let p = receipt ∙ fixed y ok in
+    sym (unpack x (subst I.NotNan (sym p) ok)) ∙ p
+
+finite : (x : Float) → IsFinite x → I.IsFinite x
+unfolding I.is_finite
+finite (fin _ _ _) _ = tt
+finite _ never = absurd never
+
+nonzero : (w : Float) → IsFinite w → 𝟘 < val w → I.NotZero w
+unfolding I.is_zero val
+nonzero (fin b none k) _ above =
+    absurd (above (rw (zero-mul (up k), zero-// (down k), signed-zero b) (unfold computes in tt)))
+nonzero (fin b (suc m) k) _ above = rw (eqb-suc-zero m) tt
+nonzero _ never _ = absurd never
+
+sign_word : (s : Float) → IsFinite s → I.IsFinite (flip s)
+unfolding I.is_finite
+sign_word (fin _ _ _) _ = tt
+sign_word _ never = absurd never
+
+unit_word : (stop negative : Bool) →
+    I.IsFinite (cond stop zero (cond negative (flip unit) unit))
+unfolding I.is_finite
+unit_word true _ = tt
+unit_word false true = tt
+unit_word false false = tt
+
+prior : (y w s d h : Float) (negative : Bool) → IsFinite y → IsFinite w → IsFinite s →
+    I.NotNan (strain_rate y w s false (strain_slope d negative h))
+prior y w s d h negative Y W S =
+    elim (cases (le y zero)) [
+      | inl low ↦ rw low tt
+      | inr above ↦ elim (cases (le w y)) [
+          | inl high ↦ rw (above, high) tt
+          | inr below ↦
+              let a : 𝟘 < val y = λ p. false≢true
+                  (sym above ∙ true_of_T _ ((le_iff y zero Y tt).1 (unfold val in p))) in
+              let b : val y < val w = λ p. false≢true
+                  (sym below ∙ true_of_T _ ((le_iff w y W Y).1 p)) in
+              let nz = nonzero w W (lin (a & b) (reify atom) unfold follows in tt) in
+              let slope = strain_slope d negative h in
+              let ok = unit_word (eq d zero || le h d) negative in
+              let num = finite_mul_finite binary64 (flip s) slope (sign_word s S) ok in
+              rw (above, below)
+                  (div_finite_nonzero binary64 (product (flip s) slope) w num (finite w W) nz)
+        ]
+    ]
+
+pub fallback : (d : Float) (negative : Bool) (h t s : Float)
+    (r : N.strain_ramp_result) (out : Float) →
+    Domain d h t s → N.strain_ramp d negative h t s false r →
+    N.recover_peak d (not negative) r.0 r.1 s r.3 out →
+    ¬ Selected d h t s → out ≡ r.3
+fallback d negative h t s r out dom post recover skip =
+    let ((W, value, small), Y) = stored d negative h t s r dom post in
+    let good = prior r.1 r.0 s d h negative Y.0 W.0 dom.3.0 in
+    let word = keep r.3 _ good post.3 in
+    let branch = select d negative h t s r dom post in
+    elim (cases (peak_live d r.0 r.1 s)) [
+      | inl on ↦ absurd (skip (branch.0 on))
+      | inr off ↦ keep out r.3 (rw word good) (rw off at recover)
+    ]
+
+strict : (x y : Float) → IsFinite x → IsFinite y → val x < val y →
+    le y x ≡ false
+strict x y X Y less = elim (cases (le y x)) [
+  | inl yes₀ ↦ absurd (less ((le_iff y x Y X).0 (T_of_true _ yes₀)))
+  | inr denied ↦ denied
+]
+
+-- Supply the model's independent rate target for any period multiple.
+-- Interpreting that rate along a physical path still requires the
+-- interval and branch conditions of StrainPotential.local.
+abbrev pub Recovered : (d : Float) → Bool → (h t s : Float) →
+    N.strain_ramp_result → Float → Domain d h t s → Type 1
+Recovered d negative h t s r out dom =
+    (r.2 ≡ s) × (r.3 ≡ zero) × (val d ≤ C.loss (val r.0)) ×
+    C.Result (not negative) r.0 s out × (𝟘 < signed (not negative) (val out)) ×
+    ((n : ℕ) (back : Bool) (angle : ℝ) (positive : Z ≺ C.span t) →
+        let model = C.model t s n back (not negative) dom.5 dom.8 positive in
+        F.Tracks out (P.rate model angle, C.penalty r.0 t s positive))
+
+pub choose : (d : Float) (negative : Bool) (h t s : Float)
+    (r : N.strain_ramp_result) (out : N.recover_peak_result)
+    (dom : Domain d h t s) →
+    N.strain_ramp d negative h t s false r →
+    N.recover_peak d (not negative) r.0 r.1 s r.3 out →
+    (Selected d h t s × Recovered d negative h t s r out dom) ⊎
+    ((¬ Selected d h t s) × (out ≡ r.3))
+choose d negative h t s r out dom post recover =
+    let branch = select d negative h t s r dom post in
+    elim (cases (peak_live d r.0 r.1 s)) [
+      | inl live ↦
+          let (D, H, T, S, nd, low, high, cap, ns) = dom in
+          let active = branch.0 live in
+          let (hit, _, _, _, _, safe) = (tests d r.0 r.1 s).0 live in
+          let ((W, value, _), _) = stored d negative h t s r dom post in
+          let below : val d < val r.0 = rw value active.1 in
+          let lower = strict zero d tt D.0 (unfold val in active.0) in
+          let upper = strict d r.0 D.0 W.0 below in
+          let clause : C.Contract d (not negative) r.0 s out =
+              rw (lower, upper) (rw live at recover) in
+          let facts = C.guarded d negative h t s r out D H T S low high cap
+              active.2 active.0 below post hit safe clause in
+          let wpos : 𝟘 < val r.0 = lin (active.0 & below) (reify atom) unfold follows in tt in
+          inl (active, (facts.0, facts.1, facts.2, facts.3, facts.4,
+              λ n back angle positive.
+                  C.transfer r.0 t s out n back (not negative) angle low ns positive wpos facts.3))
+      | inr off ↦
+          let skip : ¬ Selected d h t s = λ active. false≢true (sym off ∙ branch.1 active) in
+          inr (skip, fallback d negative h t s r out dom post recover skip)
+    ]
+
+abbrev half : Float
+half = fin false 4716158501352293 (negsuc 51)
+
+abbrev witness : Float → Bool → Float → Float → N.strain_ramp_result → Float → Type 0
+witness d negative t s r out =
+    Domain d half t s × N.strain_ramp d negative half t s false r ×
+    N.recover_peak d (not negative) r.0 r.1 s r.3 out
+
+pub restored : (negative : Bool) →
+    let d = fin false 1 (negsuc 59) in
+    let r : N.strain_ramp_result = (half, half, unit, zero, strain_half unit half) in
+    let positive = not negative in
+    let out = fin positive 8601241708833989 (negsuc 52) in
+    witness d negative zero unit r out × Selected d half zero unit
+unfolding val computes
+restored negative =
+    let d = fin false 1 (negsuc 59) in
+    let r : N.strain_ramp_result = (half, half, unit, zero, strain_half unit half) in
+    let sample = C.tiny_case negative in
+    let input : Domain d half zero unit =
+        (sample.0.0, sample.0.1, sample.0.2, sample.0.3, tt, tt, tt, tt, tt) in
+    ((input, sample.1, sample.3), (select d negative half zero unit r input sample.1).0 refl)
+
+-- With tolerance one word below the stored half-period, height w/2
+-- and share 2^1023, the old rate overflows. No new division is selected.
+pub inherited :
+    let d = fin false 1 (negsuc 52) in
+    let t = fin false 1179039625338073 (negsuc 49) in
+    let s = fin false 1 (pos 1023) in
+    let r : N.strain_ramp_result =
+        (fin false 1 (negsuc 51), d, fin false 1 (pos 1022), inf true, fin false 1 (pos 969)) in
+    witness d false t s r (inf true) × (¬ Selected d half t s)
+unfolding val computes representable
+inherited =
+    let d = fin false 1 (negsuc 52) in
+    let t = fin false 1179039625338073 (negsuc 49) in
+    let s = fin false 1 (pos 1023) in
+    let r : N.strain_ramp_result =
+        (fin false 1 (negsuc 51), d, fin false 1 (pos 1022), inf true, fin false 1 (pos 969)) in
+    let input : Domain d half t s = ((tt, tt), (tt, tt), (tt, tt), (tt, tt), tt, tt, tt, tt, tt) in
+    let post : N.strain_ramp d false half t s false r = (refl, refl, refl, refl, refl) in
+    ((input, post, refl), λ live. false≢true ((select d false half t s r input post).1 live))

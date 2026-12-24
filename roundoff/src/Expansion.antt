@@ -1,0 +1,111 @@
+-- Sparse base-2^26 multiplication. On each axis the second coordinate
+-- is digitized with the opposite sign, so the cross terms are added.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌^◌
+from DockRoundoff.Bins use embed, pass_negative, put, put_value, signed_mul, weight
+from DockRoundoff.Carry use Neg, base, pass, value
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌
+from native.Nat use pow-add
+from reals.Rational.Rat use nat, ℚ, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌<◌
+from reals.Rational.RatLaws use nat-mul
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub Digits : Type 0
+Digits = List (ℕ × ℤ)
+
+abbrev pub decode : Digits → ℚ
+decode [] = 𝟘
+decode ((i, x) ∷ xs) = weight i * embed x + decode xs
+
+product_value : (f x y : ℤ) (i j : ℕ)
+    → weight (i +ₙ j) * embed (f *ℤ (x *ℤ y))
+      ≡ embed f * (weight i * embed x) * (weight j * embed y)
+product_value f x y i j =
+    rw (signed_mul f (x *ℤ y), signed_mul x y, pow-add base i j, nat-mul (base ^ i) (base ^ j))
+        (ring (reify atom) unfold alike in tt)
+
+abbrev pub line : ℤ → ℕ → ℤ → Digits → List ℤ → List ℤ
+line f i x [] bs = bs
+line f i x ((j, y) ∷ ys) bs = line f i x ys (put (i +ₙ j) (f *ℤ (x *ℤ y)) bs)
+
+pub line_value : (f : ℤ) (i : ℕ) (x : ℤ) (ys : Digits) (bs : List ℤ)
+    → embed (value (line f i x ys bs)) ≡ embed f * (weight i * embed x) * decode ys + embed (value bs)
+line_value f i x [] bs = ring (reify atom) unfold alike in tt
+line_value f i x ((j, y) ∷ ys) bs =
+    let d = f *ℤ (x *ℤ y) in
+    rw (line_value f i x ys (put (i +ₙ j) d bs), put_value (i +ₙ j) d bs,
+        product_value f x y i j) (ring (reify atom) unfold alike in tt)
+
+abbrev pub outer : ℤ → Digits → Digits → List ℤ → List ℤ
+outer f [] ys bs = bs
+outer f ((i, x) ∷ xs) ys bs = outer f xs ys (line f i x ys bs)
+
+pub outer_value : (f : ℤ) (xs ys : Digits) (bs : List ℤ)
+    → embed (value (outer f xs ys bs)) ≡ embed f * decode xs * decode ys + embed (value bs)
+outer_value f [] ys bs = ring (reify atom) unfold alike in tt
+outer_value f ((i, x) ∷ xs) ys bs =
+    let next = line f i x ys bs in
+    rw (outer_value f xs ys next, line_value f i x ys bs) (ring (reify atom) unfold alike in tt)
+
+abbrev pub Axis : Type 0
+Axis = Digits × Digits
+
+abbrev pub apply_axis : Axis → List ℤ → List ℤ
+apply_axis (xs, ys) bs =
+    outer (pos 2) xs ys (outer (pos 1) ys ys (outer (pos 1) xs xs bs))
+
+abbrev pub sq : ℚ → ℚ
+sq x = x * x
+
+abbrev pub delta : Axis → ℚ
+delta a = decode a.0 + decode a.1
+
+pub axis_value : (a : Axis) (bs : List ℤ)
+    → embed (value (apply_axis a bs)) ≡ sq (delta a) + embed (value bs)
+axis_value (xs, ys) bs =
+    let xx = outer (pos 1) xs xs bs in
+    let yy = outer (pos 1) ys ys xx in
+    rw (outer_value (pos 2) xs ys yy, outer_value (pos 1) ys ys xx, outer_value (pos 1) xs xs bs)
+        (ring (reify atom) unfold alike in tt)
+
+abbrev pub scale : ℚ
+scale = nat (2 ^ 1074)
+
+abbrev pub start : List ℤ
+start = put 82 (negsuc 4194303) []
+
+pub initial_value : embed (value start) ≡ 𝟘 - nat 64 * sq scale
+initial_value = rw (put_value 82 (negsuc 4194303) []) (ring (reify atom) unfold alike in tt)
+
+abbrev pub xyz : Axis → Axis → Axis → List ℤ
+xyz x y z = apply_axis z (apply_axis y (apply_axis x start))
+
+pub xyz_value : (x y z : Axis)
+    → embed (value (xyz x y z)) ≡ sq (delta x) + sq (delta y) + sq (delta z) - nat 64 * sq scale
+xyz_value x y z =
+    rw (axis_value z (apply_axis y (apply_axis x start)), axis_value y (apply_axis x start),
+        axis_value x start, initial_value) (ring (reify atom) unfold alike in tt)
+
+abbrev pub Encodes : Axis → ℚ → Type 0
+Encodes x a = delta x ≡ scale * a
+
+pub scaled_distance : (x y z : Axis) (a b c : ℚ) → Encodes x a → Encodes y b → Encodes z c
+    → embed (value (xyz x y z)) ≡ sq scale * (sq a + sq b + sq c - nat 64)
+scaled_distance x y z a b c X Y Z =
+    rw (xyz_value x y z, X, Y, Z) (ring (reify atom) unfold alike in tt)
+
+abbrev pub Accepted : Axis → Axis → Axis → Type 0
+Accepted x y z = Neg (pass (pos 0) (xyz x y z))
+
+pub strict_contact : (x y z : Axis) (a b c : ℚ) → Encodes x a → Encodes y b → Encodes z c
+    → let hit = Accepted x y z in let near = sq a + sq b + sq c < nat 64 in
+      (hit → near) × (near → hit)
+strict_contact x y z a b c X Y Z =
+    let end = pass_negative (xyz x y z) in
+    let eq = scaled_distance x y z a b c X Y Z in
+    let smaller : embed (value (xyz x y z)) < 𝟘 → sq a + sq b + sq c < nat 64 =
+        rw eq (λ h. lin h (reify atom) unfold follows in tt) in
+    let negative : sq a + sq b + sq c < nat 64 → embed (value (xyz x y z)) < 𝟘 =
+        rw eq (λ h. lin h (reify atom) unfold follows in tt) in
+    (λ h. smaller (end.0 h), λ h. end.1 (negative h))

@@ -1,0 +1,126 @@
+-- The implementation starts from 161 zero bins. Every update fits
+-- within those bins and the padding cannot affect the final sign.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+from DockRoundoff.Bins use embed, pass_negative, put, put_value, signed_add, signed_mul
+from DockRoundoff.Carry use Neg, StepOK, base, pass, safe_pass, value
+from DockRoundoff.Expansion use Accepted, Axis, Digits, apply_axis, axis_value,
+    line, outer, xyz, xyz_value
+from DockRoundoff.Limits use Cap, OffsetOK, PairOK, address, axis_bound, cap_safe, grow
+from RattleFloats.Solve.Rat use alike, atom, ring
+from RattleIntegers.Integer use floor_div, magnitude, negsuc, pos, ℤ, ◌+ℤ◌, ◌*ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleIntegers.Proofs.Modulo use floor_div-modulo, modulo-lt
+use reals.Rational.Rat as Q
+from std.List use List, [], ◌∷◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub width : List ℤ → ℕ
+width [] = 0
+width (x ∷ xs) = suc (width xs)
+
+pub put_width : (k : ℕ) (d : ℤ) (bs : List ℤ) → k < width bs → width (put k d bs) ≡ width bs
+put_width k d [] small = absurd omega
+put_width zero d (x ∷ xs) small = refl
+put_width (suc k) d (x ∷ xs) small = omega (put_width k d xs omega)
+
+pub line_width : (f : ℤ) (i : ℕ) (x : ℤ) (ys : Digits) (bs : List ℤ)
+    → i ≤ 80 → OffsetOK ys → width bs ≡ 161 → width (line f i x ys bs) ≡ 161
+line_width f i x [] bs I Y full = full
+line_width f i x ((j, y) ∷ ys) bs I Y full =
+    let d = f *ℤ (x *ℤ y) in
+    let ok = put_width (i + j) d bs (rw full (address i j I Y.0)) in
+    line_width f i x ys (put (i + j) d bs) I Y.1 (ok ∙ full)
+
+pub outer_width : (f : ℤ) (xs ys : Digits) (bs : List ℤ) → OffsetOK xs → OffsetOK ys
+    → width bs ≡ 161 → width (outer f xs ys bs) ≡ 161
+outer_width f [] ys bs X Y full = full
+outer_width f ((i, x) ∷ xs) ys bs X Y full =
+    outer_width f xs ys (line f i x ys bs) X.1 Y (line_width f i x ys bs X.0 Y full)
+
+pub axis_width : (a : Axis) (bs : List ℤ) → PairOK a → width bs ≡ 161 → width (apply_axis a bs) ≡ 161
+axis_width (xs, ys) bs (X, Y) full =
+    let xx = outer (pos 1) xs xs bs in
+    let yy = outer (pos 1) ys ys xx in
+    let p = outer_width (pos 1) xs xs bs X.1 X.1 full in
+    let q = outer_width (pos 1) ys ys xx Y.1 Y.1 p in
+    outer_width (pos 2) xs ys yy X.1 Y.1 q
+
+abbrev pub blank : ℕ → List ℤ
+blank zero = []
+blank (suc n) = pos 0 ∷ blank n
+
+pub blank_width : (n : ℕ) → width (blank n) ≡ n
+blank_width zero = refl
+blank_width (suc n) = omega (blank_width n)
+
+pub blank_value : (n : ℕ) → embed (value (blank n)) ≡ Q.𝟘
+blank_value zero = ring (reify atom) unfold alike in tt
+blank_value (suc n) =
+    let t = value (blank n) in
+    rw (signed_add (pos 0) (pos base *ℤ t), signed_mul (pos base) t, blank_value n)
+        (ring (reify atom) unfold alike in tt)
+
+pub blank_cap : (n : ℕ) → Cap 0 (blank n)
+blank_cap zero = tt
+blank_cap (suc n) = (omega, blank_cap n)
+
+abbrev fixed_start : List ℤ
+fixed_start = put 82 (negsuc 4194303) (blank 161)
+
+abbrev pub fixed : Axis → Axis → Axis → List ℤ
+fixed x y z = apply_axis z (apply_axis y (apply_axis x fixed_start))
+
+pub fixed_length : (x y z : Axis) → PairOK x → PairOK y → PairOK z
+    → width (fixed x y z) ≡ 161
+fixed_length x y z X Y Z =
+    let w = blank_width 161 in
+    let init = put_width 82 (negsuc 4194303) (blank 161) (omega w) ∙ w in
+    let p = axis_width x fixed_start X init in
+    let q = axis_width y (apply_axis x fixed_start) Y p in
+    axis_width z (apply_axis y (apply_axis x fixed_start)) Z q
+
+pub fixed_value : (x y z : Axis) → embed (value (fixed x y z)) ≡ embed (value (xyz x y z))
+fixed_value x y z =
+    rw (axis_value z (apply_axis y (apply_axis x fixed_start)), axis_value y (apply_axis x fixed_start),
+        axis_value x fixed_start, put_value 82 (negsuc 4194303) (blank 161), blank_value 161,
+        xyz_value x y z) (ring (reify atom) unfold alike in tt)
+
+pub fixed_sign : (x y z : Axis) → let bins = fixed x y z in
+    (Neg (pass (pos 0) bins) → Accepted x y z) × (Accepted x y z → Neg (pass (pos 0) bins))
+fixed_sign x y z =
+    let a = pass_negative (fixed x y z) in
+    let b = pass_negative (xyz x y z) in
+    let eq = fixed_value x y z in
+    (λ h. b.1 (subst (λ t. Q.◌<◌ t Q.𝟘) eq (a.0 h)),
+     λ h. a.1 (subst (λ t. Q.◌<◌ t Q.𝟘) (sym eq) (b.0 h)))
+
+pub fixed_carry : (x y z : Axis) → PairOK x → PairOK y → PairOK z
+    → StepOK (pos 0) (fixed x y z)
+fixed_carry x y z X Y Z =
+    let c = 36 * base * base in
+    let init = grow 82 (negsuc 4194303) (blank 161) 0 4194304 omega (blank_cap 161) in
+    let first = axis_bound x fixed_start 4194304 X init in
+    let second = axis_bound y (apply_axis x fixed_start) (4194304 + c) Y first in
+    let bound = axis_bound z (apply_axis y (apply_axis x fixed_start)) (4194304 + c + c) Z second in
+    safe_pass (pos 0) (fixed x y z) omega (cap_safe _ bound)
+
+-- The public sign function also accepts i64 arrays unrelated to coordinates.
+-- Its initial carry is zero. Magnitude bounds include the most negative i64.
+pub wide_step : (c x : ℤ) → magnitude c ≤ 274877906944 → magnitude x ≤ 9223372036854775808
+    → (magnitude (c +ℤ x) < 18446744073709551616) × (magnitude (floor_div (c +ℤ x) base) ≤ 274877906944)
+wide_step c x C X =
+    let eq = floor_div-modulo base omega (c +ℤ x) in
+    let small = modulo-lt base omega (c +ℤ x) in
+    (omega integers, omega (integers, eq, small))
+
+abbrev pub WideOK : ℤ → List ℤ → Type 0
+WideOK c [] = magnitude c ≤ 274877906944
+WideOK c (x ∷ xs) = (magnitude (c +ℤ x) < 18446744073709551616)
+    × WideOK (floor_div (c +ℤ x) base) xs
+
+pub wide_pass : (c : ℤ) (xs : List ℤ)
+    → magnitude c ≤ 274877906944 → Cap 9223372036854775808 xs → WideOK c xs
+wide_pass c [] h _ = h
+wide_pass c (x ∷ xs) h s =
+    let ok = wide_step c x h s.0 in
+    (ok.0, wide_pass (floor_div (c +ℤ x) base) xs ok.1 s.1)

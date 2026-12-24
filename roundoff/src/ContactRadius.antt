@@ -1,0 +1,236 @@
+-- Radius at the strict 8 Å contact boundary. U is the binary64
+-- spacing immediately above 64 in squared-distance units.
+from Prim.Native.Nat use ℕ
+from DockRoundoff.Distance use Coordinate, distance_envelope, exact2
+use DockRoundoff.Electrostatic as E
+from Physics use accumulate, distance2, radius, zero
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Proofs.ErrorFree use Good, Held-val, add_good, in_range, sqrt-fits
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, zero_or_step
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Held use Multiple-sub, Multiple_above
+from RattleFloats.Proofs.Rounding use fl_error_in_binade, fl_mono, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use fl, root, root_to_round, step, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm, ≤_dec
+from reals.Solver.Order use abs_of_nonneg, ≤-abs, ≤_of_squares
+from std.Bool use false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, sym, ◌≡◌
+
+abbrev pub upper : ℚ
+upper = nat 64 + bit 46
+
+abbrev pub tie : ℚ
+tie = nat 64 + nat 3 * bit 47
+
+-- The first two coordinates are identical on both examples. The
+-- exact sum is inside with zero third coordinate. Squaring and adding
+-- after subtraction gives 64+U, which still returns 8. Increasing
+-- only the third coordinate takes the exact sum outside and gives
+-- 64+2U, which returns the next binary64 value above 8.
+pub contact_edge :
+    let a = fin false 6369051672525773 (negsuc 49) in
+    let t = fin false 7 (negsuc 53) in
+    let z = fin false 6369051672525773 (negsuc 75) in
+    let inside = distance2 a a zero t t zero in
+    let outside = distance2 a a z t t zero in
+    (exact2 a a zero t t zero < nat 64) × (nat 64 < exact2 a a z t t zero) ×
+    (inside ≡ fin false 4503599627370497 (negsuc 45)) ×
+    (radius inside ≡ fin false 1 (pos 3)) ×
+    (outside ≡ fin false 2251799813685249 (negsuc 44)) ×
+    (radius outside ≡ fin false 4503599627370497 (negsuc 48))
+unfolding val computes
+contact_edge = ((λ bad. bad), (λ bad. bad), refl, refl, refl, refl)
+
+-- The upper endpoint on the exact sum before the last addition
+-- must be strict. At the tie the even neighbour is 64+2U.
+pub last_tie :
+    let a = fin false 4503599627370497 (negsuc 45) in
+    let b = fin false 1 (negsuc 46) in
+    (accumulate a b ≡ fin false 2251799813685249 (negsuc 44)) ×
+    (radius (accumulate a b) ≡ fin false 4503599627370497 (negsuc 48))
+last_tie = (refl, refl)
+
+-- The total bound by itself loses a carry. These three represented
+-- squares satisfy it, but both additions round upward. This witness
+-- is not a strict interior contact.
+abbrev pub budget : ℚ
+budget = nat 64 + nat 5 * bit 48
+
+pub carry_example :
+    let a = fin false 1 (pos 6) in
+    let b = fin false 9 (negsuc 49) in
+    (val a + val b + val b < budget) ×
+    (accumulate a b ≡ fin false 4503599627370497 (negsuc 45)) ×
+    (radius (accumulate (accumulate a b) b) ≡ fin false 4503599627370497 (negsuc 48))
+unfolding val computes
+carry_example = ((λ bad. bad), refl, refl)
+
+-- The midpoint above 8 squares to 64+U+2^-100. Leave room for
+-- root_to_round's rational enclosure before applying monotonicity.
+abbrev midpoint : ℚ
+midpoint = nat 8 + bit 50
+
+midpoint_even : fl binary64 midpoint ≡ nat 8
+unfolding tests val computes
+midpoint_even =
+    sym (add_good (fin false 1 (pos 3)) (fin false 1 (negsuc 49)) (tt, tt) (tt, tt) tt).1
+
+pub contact_radius : (s : Float) → Good s → 𝟘 ≤ val s → val s ≤ upper → E.Radius (radius s)
+contact_radius s S nonnegative high =
+    let x = val s in
+    let b = root_to_round x in
+    let bound = midpoint - bit 105 in
+    let guard : upper ≤ bound * bound = unfold computes in tt in
+    let sq = (root_squares x nonnegative).0 in
+    let close = ≤_of_squares ℚ_algebra (root x) bound (unfold computes in tt)
+        (lin (sq & high & guard) (reify atom) unfold follows in tt) in
+    let enclosure = root_to_round_near x in
+    let small : b ≤ midpoint = lin (close & enclosure.1) (reify atom) unfold follows in tt in
+    let low : 𝟘 ≤ b = lin (root_nonneg x & enclosure.0) (reify atom) unfold follows in tt in
+    let room = in_range b (lin (small & abs_of_nonneg ℚ_algebra b low) (reify atom) unfold follows in tt) in
+    let (finite, exact) = sqrt_val binary64 s S.0 nonnegative room in
+    let result = fl_nonneg binary64 b low in
+    let hi = fl_mono binary64 b midpoint small in
+    let limit : abs (fl binary64 b) ≤ nat 8 =
+        rw (abs_of_nonneg ℚ_algebra _ result, ← midpoint_even) hi in
+    (((finite, sqrt-fits binary64 s), rw exact limit), rw exact result)
+
+-- In [64,128) each represented binary64 value is an integer multiple
+-- of step 1028, i.e. U. There is no further value short of 64+2U.
+abbrev second : ℚ
+second = nat 64 + bit 45
+
+next_step : (j : ℕ) (u x : ℚ) → Multiple binary64 j u → Multiple binary64 j x
+    → u < x → u + step binary64 j ≤ x
+next_step j u x first later above =
+    let whole = Multiple-sub binary64 j x u later first in
+    let sign : 𝟘 ≤ x - u = lin above (reify atom) unfold follows in tt in
+    let size = abs_of_nonneg ℚ_algebra _ sign in
+    elim (zero_or_step binary64 j _ whole) [
+      | inl eq ↦ absurd (above (lin eq (reify atom) unfold follows in tt))
+      | inr large ↦ lin (size & large) (reify atom) unfold follows in tt
+    ]
+
+adjacent : (s : Float) → Good s → val s < second → val s ≤ upper
+adjacent s S small = elim (≤_dec (val s) upper) [
+  | inl ok ↦ ok
+  | inr above ↦
+      let x = val s in
+      let later = Multiple_above binary64 1028 x (Held-val s S)
+          (lin (above & ≤-abs ℚ_algebra x) (reify atom) unfold follows in tt) in
+      let first : Multiple binary64 1028 upper =
+          (4503599627370497, 0, unfold computes in ≤_antisymm _ _ tt tt) in
+      let gap = next_step 1028 upper x first later above in
+      absurd (small (lin gap (reify atom) unfold follows in tt))
+]
+
+-- The strict cutoff here is on the exact sum of the two *represented*
+-- operands entering the last addition. Neither operand is assumed exact
+-- relative to the unrounded displacements.
+pub last_add : (a b : Float) → Good a → Good b → 𝟘 ≤ val a + val b → val a + val b < tie
+    → let s = accumulate a b in
+      Good s × (𝟘 ≤ val s) × (val s ≤ upper) × E.Radius (radius s)
+last_add a b A B nonnegative small =
+    let x = val a + val b in
+    let size = abs_of_nonneg ℚ_algebra x nonnegative in
+    let room = small & size in
+    let (good, exact) = add_good a b A B (lin room (reify atom) unfold follows in tt) in
+    let near = fl_error_in_binade binary64 1028 x (lin room (reify atom) unfold follows in tt) in
+    let s = accumulate a b in
+    let sign : 𝟘 ≤ val s = rw exact (fl_nonneg binary64 x nonnegative) in
+    let below : val s < second = lin (small & near.0 & exact) (reify atom) unfold follows in tt in
+    let hi = adjacent s good below in
+    (good, sign, hi, contact_radius s good sign hi)
+
+abbrev half : ℚ
+half = nat 64 + bit 47
+
+abbrev three_quarters : ℚ
+three_quarters = nat 64 + nat 3 * bit 48
+
+half_even : fl binary64 half ≡ nat 64
+unfolding tests val computes
+half_even =
+    sym (add_good (fin false 1 (pos 6)) (fin false 1 (negsuc 46)) (tt, tt) (tt, tt) tt).1
+
+-- Below 64 the binade has spacing U/2. From 64 to 64+U/2,
+-- monotonicity and the even tie prevent rounding above 64.
+first_low : (x : ℚ) → 𝟘 ≤ x → x ≤ half → fl binary64 x ≤ x + bit 48
+first_low x sign small = elim (≤_dec (nat 64) x) [
+  | inl high ↦ lin (fl_mono binary64 x half small & half_even & high)
+                    (reify atom) unfold follows in tt
+  | inr low ↦
+      let near = fl_error_in_binade binary64 1027 x
+          (lin (low & abs_of_nonneg ℚ_algebra x sign) (reify atom) unfold follows in tt) in
+      lin near.0 (reify atom) unfold follows in tt
+]
+
+-- With both first squares ≥ 16, each is a multiple of U/4 and
+-- their exact sum cannot fall in this open quarter-ulp window.
+small_axis : (a b : Float) → Good a → Good b
+    → half < val a + val b → val a + val b < three_quarters
+    → (val a < nat 16) ⊎ (val b < nat 16)
+small_axis a b A B high low = elim (≤_dec (nat 16) (val a)) [
+  | inr small ↦ inl small
+  | inl L ↦ elim (≤_dec (nat 16) (val b)) [
+      | inr small ↦ inr small
+      | inl R ↦
+          let left = Multiple_above binary64 1026 (val a) (Held-val a A)
+              (lin (L & ≤-abs ℚ_algebra (val a)) (reify atom) unfold follows in tt) in
+          let right = Multiple_above binary64 1026 (val b) (Held-val b B)
+              (lin (R & ≤-abs ℚ_algebra (val b)) (reify atom) unfold follows in tt) in
+          let start : Multiple binary64 1026 half =
+              (18014398509481986, 0, unfold computes in ≤_antisymm _ _ tt tt) in
+          let later = Multiple-add binary64 1026 (val a) (val b) left right in
+          let gap = next_step 1026 half (val a + val b) start later high in
+          absurd (low (lin gap (reify atom) unfold follows in tt))
+    ]
+]
+
+-- Remaining geometric obligation for the exceptional first sum.
+-- a, b, c denote the three separately rounded squared displacements.
+abbrev pub Tail : Float → Float → Float → Type 0
+Tail a b c = ((val a < nat 16) ⊎ (val b < nat 16))
+    → half < val a + val b → val a + val b < three_quarters → val c < bit 47
+
+pub radius_from_squares : (a b c : Float) → Good a → Good b → Good c
+    → 𝟘 ≤ val a + val b → 𝟘 ≤ val c
+    → val a + val b + val c < budget → Tail a b c
+    → E.Radius (radius (accumulate (accumulate a b) c))
+radius_from_squares a b c A B C sign Z total tail =
+    let x = val a + val b in
+    let y = accumulate a b in
+    let small : x < tie = lin (total & Z) (reify atom) unfold follows in tt in
+    let room = small & abs_of_nonneg ℚ_algebra x sign in
+    let (Y, e) = add_good a b A B (lin room (reify atom) unfold follows in tt) in
+    let low : 𝟘 ≤ val y = rw e (fl_nonneg binary64 x sign) in
+    let limit : val y + val c < tie = elim (≤_dec x half) [
+      | inl below ↦ lin (e & first_low x sign below & total) (reify atom) unfold follows in tt
+      | inr above ↦
+          let last : val c < bit 47 = elim (≤_dec three_quarters x) [
+            | inl high ↦ lin (high & total) (reify atom) unfold follows in tt
+            | inr narrow ↦ tail (small_axis a b A B above narrow) above narrow
+          ] in
+          let bound = (last_add a b A B sign small).2 in
+          lin (bound & last) (reify atom) unfold follows in tt
+    ] in
+    (last_add y c Y C (lin (low & Z) (reify atom) unfold follows in tt) limit).3
+
+-- The existing full distance envelope discharges the radius condition
+-- directly up to 64-6U. The remaining strip needs a sharper analysis
+-- of the individual axes before applying last_add.
+pub interior : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w ≤ nat 64 - nat 6 * bit 46
+    → E.Radius (radius (distance2 a b c u v w))
+interior a b c u v w A B C U V W close =
+    let (rounded, bounds) = distance_envelope a b c u v w A B C U V W in
+    let s = distance2 a b c u v w in
+    let small : val s < second = lin (close & bounds.2) (reify atom) unfold follows in tt in
+    contact_radius s rounded.0 bounds.1 (adjacent s rounded.0 small)

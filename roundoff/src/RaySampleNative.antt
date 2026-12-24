@@ -1,0 +1,104 @@
+-- Reconstruct one offered candidate, including short and flat branches,
+-- from one return of the same native operation on D, H and A.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.DirectionFold as F
+from DockRoundoff.DirectionRay use ray_from_source
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.RayChoice as C
+from DockRoundoff.RayDomain use minimum
+use DockRoundoff.RaySample as S
+from Physics use angle_flat, choose, ray_short, same, zero
+from RattleFloats.Ieee use Float, eq, lt
+from RattleFloats.Proofs.Bounds use true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use ◌≤◌
+from reals.Rational.RatLaws use stable
+from std.Bool use Bool, false, false≢true, true, ◌||◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev Call : S.Site → S.Site → S.Site → N.explicit_sample_result → Type 0
+Call d h a r = N.explicit_sample d.0 d.1 d.2 h.0 h.1 h.2 a.0 a.1 a.2 r
+
+masked : (b : Bool) → b ≡ true → (x y : Float) → same x (choose b zero y) → x ≡ zero
+masked b p x y s =
+    same_finite x zero (unfold tests in tt) (subst (λ t. same x (choose t zero y)) p s)
+
+unmasked : (b : Bool) → b ≡ false → (x y : Float) → same x (choose b zero y) → same x y
+unmasked b p x y s = subst (λ t. same x (choose t zero y)) p s
+
+row : (r : Float × Float × Float) → r.0 ≡ zero → r.1 ≡ zero → r.2 ≡ zero →
+    (i : G.Coordinate) → G.pick i r.0 r.1 r.2 ≡ zero
+row r x y z G.first = x
+row r x y z G.second = y
+row r x y z G.third = z
+
+flat : (d h a : S.Site) (r : N.explicit_sample_result) → Call d h a r →
+    angle_flat r.2.2 ≡ true → C.direction r.2 r.3 ≡ F.constant r.2.1
+flat d h a r post off =
+    let z = masked (angle_flat r.2.2) off in
+    let g = r.3 in
+    let D = row g.2 (z _ _ post.23) (z _ _ post.24) (z _ _ post.25) in
+    let H = row g.3 (z _ _ post.26) (z _ _ post.27) (z _ _ post.28) in
+    let A = row g.4 (z _ _ post.29) (z _ _ post.30) (z _ _ post.31) in
+    λ t. record { weight = r.2.1; donor = λ i. D i t;
+        hydrogen = λ i. H i t; acceptor = λ i. A i t }
+
+pub tangent : (d h a : S.Site) (r : N.explicit_sample_result) → Call d h a r →
+    angle_flat r.2.2 ≡ false →
+    let u = r.0.2 in let v = r.1.2 in
+    N.explicit_tangent r.0.1 r.1.1 r.2.0 u.1 u.2 u.3 v.1 v.2 v.3 r.3
+tangent d h a r post on =
+    let f = unmasked (angle_flat r.2.2) on in
+    (f _ _ post.21, f _ _ post.22, f _ _ post.23, f _ _ post.24, f _ _ post.25,
+     f _ _ post.26, f _ _ post.27, f _ _ post.28, f _ _ post.29, f _ _ post.30, f _ _ post.31)
+
+short : (d h a : S.Site) (r : N.explicit_sample_result) → Call d h a r →
+    ray_short r.0.1 r.1.1 ≡ true → C.direction r.2 r.3 ≡ F.constant zero
+short d h a r post hit =
+    let z = masked (ray_short r.0.1 r.1.1) hit in
+    let stop = ap angle_flat (z _ _ post.20) in
+    flat d h a r post stop ∙ ap F.constant (z _ _ post.19)
+
+finite : (p h : S.Site) (r : N.direction_ray_result) → S.Valid p → S.Valid h → S.Near p h →
+    N.direction_ray p.0 p.1 p.2 h.0 h.1 h.2 r → IsFinite r.1
+finite p h r P H near post =
+    (ray_from_source p.0 p.1 p.2 h.0 h.1 h.2 r P.0.0 P.1.0 P.2.0
+        H.0.0 H.1.0 H.2.0 near post).9.0.0.0
+
+lower : (x : Float) → IsFinite x → lt x minimum ≡ false → val minimum ≤ val x
+lower x good ge = stable _ _ (λ bad.
+    false≢true (sym ge ∙ true_of_T _ ((lt_iff x minimum good tt).1 bad)))
+
+guards : (l r : Bool) →
+    ((l ≡ true) ⊎ (r ≡ true)) × ((l || r) ≡ true) ⊎
+    (l ≡ false) × (r ≡ false) × ((l || r) ≡ false)
+guards true r = inl (inl refl, refl)
+guards false true = inl (inr refl, refl)
+guards false false = inr (refl, refl, refl)
+
+pub capture : (d h a : S.Site) (i : ℕ) (r : N.explicit_sample_result) →
+    S.Valid d → S.Valid h → S.Valid a → S.Near d h → S.Near a h →
+    N.explicit_sample d.0 d.1 d.2 h.0 h.1 h.2 a.0 a.1 a.2 r →
+    C.Captured d h a (C.direction r.2 r.3, i)
+capture d h a i r D H A dh ah post =
+    let l = r.0 in let v = r.1 in
+    let L : N.direction_ray d.0 d.1 d.2 h.0 h.1 h.2 l =
+        (post.0, post.1, post.2, post.3, post.4, post.5, post.6, post.7, post.8) in
+    let R : N.direction_ray a.0 a.1 a.2 h.0 h.1 h.2 v =
+        (post.9, post.10, post.11, post.12, post.13, post.14, post.15, post.16, post.17) in
+    let yes = finite d h l D H dh L in
+    let other = finite a h v A H ah R in
+    (l, v, L, R, ⊎_elim
+        (λ hit. inl (hit.0, short d h a r post hit.1))
+        (λ ok.
+            let f = unmasked (ray_short l.1 v.1) ok.2 in
+            inr (r.2, (lower l.1 yes ok.0, lower v.1 other ok.1,
+                (f _ _ post.18, f _ _ post.19, f _ _ post.20),
+                refl, flat d h a r post,
+                (λ live. (r.3, tangent d h a r post live, refl)), ok.0, ok.1)))
+        (guards (lt l.1 minimum) (lt v.1 minimum)))

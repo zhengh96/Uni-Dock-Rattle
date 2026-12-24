@@ -1,0 +1,152 @@
+-- Compose search_gradient's 40 postconditions with one ordered
+-- gradient_update call. The displacement, radius, surface gap, old
+-- accumulator, direction weight and its derivative are supplied inputs.
+from DockRoundoff.CappedPairTransfer use partial
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ChargeProductPair as Q
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientUpdate as U
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RadialProjection as R
+use DockRoundoff.SearchRadialGradient as S
+from Physics use zero
+from RattleFloats.Ieee use Float, eq, fin
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, ≤_refl
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.Rat use nat
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, subst, ◌≡◌
+
+pub data Coordinate : Type 0 where
+  first second third : Coordinate
+
+abbrev pub pick : Coordinate → Float → Float → Float → Float
+pick first u v w = u
+pick second u v w = v
+pick third u v w = w
+
+abbrev pub component : Coordinate → R.Result → Float
+component i axes = pick i axes.1 axes.2 axes.3
+
+abbrev pub input : Coordinate → Bool → R.Result → Float
+input i ligand axes = cond ligand (component i axes) zero
+
+pub coordinate : (i : Coordinate) (r dx dy dz : Float) (axes : R.Result) (slope : ℝ)
+    → B.Axes r slope dx dy dz axes → B.Axis r slope (pick i dx dy dz) (component i axes)
+coordinate first r dx dy dz axes slope h = h.0
+coordinate second r dx dy dz axes slope h = h.1
+coordinate third r dx dy dz axes slope h = h.2
+
+zero_component : (i : Coordinate) (axes : R.Result) → R.AtZero axes → component i axes ≡ zero
+zero_component first axes h = h.1
+zero_component second axes h = h.2
+zero_component third axes h = h.3
+
+-- An attached atom receives no radial input. When the represented
+-- partial is ±0 the host skips its update. The unchanged accumulator
+-- has the contract of this no-op, without claiming an executed call.
+pub skipped_attachment : (old angular derivative : Float) → eq angular zero ≡ true
+    → U.Contract false old zero angular derivative (old, zero, old)
+skipped_attachment old angular derivative inactive = rw inactive (refl, refl, refl)
+
+-- Zero radius does not imply a zero direction contribution. Outside
+-- this branch only the ligand receives the projection.
+pub slots :
+    let one = fin false 1 (pos 0) in
+    let half = fin false 1 (negsuc 0) in
+    let two = fin false 1 (pos 1) in
+    let three = fin false 3 (pos 0) in
+    let axes : R.Result = (half, two, one, three) in
+    R.Contract (fin true 0 (pos 0)) one one two three (zero, zero, zero, zero) ×
+    U.Contract true zero zero half two (zero, one, one) ×
+    U.Contract true zero (input first true axes) half two (two, one, three) ×
+    U.Contract false zero (input first false axes) half two (zero, one, one)
+slots = ((refl, refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+
+abbrev pub angular : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → ℝ
+angular d a b w h t k direction hydro aromatic bond r f x y scale charged =
+    let site_charge = P.ideal x y scale charged in
+    let total = C.energy d a b w h t k direction hydro aromatic bond + site_charge * Q.energy_per_charge r f in
+    partial total (C.directional d k bond)
+
+-- At r = 0 the projected value is exactly zero by convention, so no
+-- projection error enters. The direction error still scales with |d|.
+abbrev pub allowance : Bool → Float → Float → Float → ℝ
+allowance on r a derivative =
+    cond (eq r zero) (U.budget on (eq a zero) + rat (bit 30) * abs (real derivative))
+         (U.propagated on a derivative)
+
+same_zero : (on : Bool) (x : Float) → x ≡ zero → real (cond on x zero) ≡ 𝟘
+unfolding val
+same_zero true x h = rw h refl
+same_zero false x h = refl
+
+propagate : (on : Bool) (r u v a old derivative : Float) (out : U.Result) (slope angle : ℝ) (at_zero : Bool)
+    → eq r zero ≡ at_zero → (at_zero ≡ true → v ≡ zero)
+    → B.Axis r slope u v → abs (real a - angle) ≤ rat (bit 30)
+    → U.Guarantees on old (cond on v zero) a derivative out
+    → abs (real out.2 - U.target on old (B.projected r slope u) angle derivative)
+         ≤ allowance on r a derivative
+propagate on r u v a old derivative out slope angle true hit zeroed axis prior ok =
+    let local = subst
+        (λ s. abs (real out.2 - U.target on old s (real a) derivative) ≤ U.budget on (eq a zero))
+        (same_zero on v (zeroed refl)) ok.1.3 in
+    let delta = product _ _ _ _ prior (≤_refl (abs (real derivative))) in
+    let h = of_abs_le _ _ local & of_abs_le _ _ delta in
+    rw hit (abs_le _ _ (lin h (reify atom) unfold follows in tt)
+                       (lin h (reify atom) unfold follows in tt))
+propagate on r u v a old derivative out slope angle false miss zeroed axis prior ok =
+    let cost : allowance on r a derivative ≡ U.propagated on a derivative = rw miss refl in
+    rw cost (U.transfer on old (cond on v zero) a derivative out (B.projected r slope u) angle ok
+        (λ active. rw active axis.1) prior)
+
+abbrev pub Update : Coordinate → Bool → Float → Float → Float → Float → Float → Float →
+    S.Result → R.Result → U.Result → ℝ → ℝ → Type 0
+Update i on r dx dy dz old derivative search axes out slope angle =
+    let a = search.2.2 in
+    let radial = B.projected r slope (pick i dx dy dz) in
+    U.Guarantees on old (input i on axes) a derivative out ×
+    (abs (real out.2 - U.target on old radial angle derivative) ≤ allowance on r a derivative)
+
+pub gradient_chain_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (dx dy dz : Float) (search : S.Result) (axes : R.Result)
+    (i : Coordinate) (on : Bool) (old derivative : Float) (out : U.Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → P.Domain x y scale
+    → S.Geometry r dx dy dz → Bounded old (nat 1073741824) → Bounded derivative (nat 16777216)
+    → S.Contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes
+    → U.Contract on old (input i on axes) search.2.2 derivative out
+    → let slope = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      let angle = angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      S.Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes ×
+      B.Axes r slope dx dy dz axes × Bounded search.2.2 (nat 3) ×
+      Update i on r dx dy dz old derivative search axes out slope angle
+gradient_chain_error d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz
+                     search axes i on old derivative out domain radius F sites geometry O D c update =
+    let p = S.search_radial_error d a b w h t k direction hydro aromatic bond r f x y scale charged
+        dx dy dz search axes domain radius F sites geometry c in
+    let slope = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    let angle = angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    let all = B.radial_inputs r search.2.1 dx dy dz axes slope radius p.1 geometry p.2 p.3 in
+    let axis = coordinate i r dx dy dz axes slope all in
+    let cap = B.angular_input search.1 search.2 p.0.3 c.2 in
+    let ok = U.gradient_update_error on old (input i on axes) search.2.2 derivative out
+        (O, (λ active. rw active axis.0), cap, D) update in
+    let off : eq r zero ≡ true → component i axes ≡ zero = λ hit.
+        zero_component i axes (p.2.1 (unfold val in
+            (eq_iff r zero radius.0.0.0 (unfold tests in tt)).0 (T_of_true _ hit))) in
+    let bound = propagate on r (pick i dx dy dz) (component i axes) search.2.2 old derivative out
+        slope angle _ refl off axis p.0.7.2 ok in
+    (p, all, cap, (ok, bound))

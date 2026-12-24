@@ -1,0 +1,212 @@
+-- Optional centroid wall in Search::cartesian_observed. The counter and
+-- second enumeration use the original kind stream, not the journal.
+from Prim.Native.Nat use ℕ, suc, zero as nil_count, ◌+◌, ◌≤◌, ◌^◌
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianLigandRows as Mask
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWallArithmetic as A
+use DockRoundoff.CartesianWallOperand as P
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.CentroidNative as N
+use DockRoundoff.CentroidSum as J
+use DockRoundoff.CentroidWrites as Y
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, binary64, fin, neg, of_int
+from RattleFloats.Proofs.Whole use of_int_exact
+from RattleIntegers.Integer use pos
+from native.Bool use eqb
+from std.Bool use Bool, false, not, true
+from std.List use List, [], cons-ne-nil, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌↔◌, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some-ne-none
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Box : Type 0
+Box = P.Triple × P.Triple
+
+abbrev bump : Bool → ℕ → ℕ
+bump true n = n
+bump false n = suc n
+
+abbrev pub scan : ℕ → List U.Input → ℕ
+scan n [] = n
+scan n (a ∷ rest) = scan (bump (eqb a.0 0) n) rest
+
+abbrev pub tally : List U.Input → ℕ
+tally sites = scan 0 sites
+
+abbrev pub word : List U.Input → Float
+word sites = of_int binary64 (pos (tally sites))
+
+abbrev pub ids : List U.Input → List ℕ
+ids sites = I.indices 0 (Mask.mask sites)
+
+increment : (skip : Bool) (base n : ℕ) (tail : List Bool) →
+    bump skip n + T.length (I.indices (suc base) tail) ≡
+    n + T.length (I.indices base (not skip ∷ tail))
+increment true base n tail = refl
+increment false base n tail = omega
+
+invariant : (base n : ℕ) (sites : List U.Input) →
+    scan n sites ≡ n + T.length (I.indices base (Mask.mask sites))
+invariant base n [] = omega
+invariant base n (a ∷ rest) =
+    let skip = eqb a.0 0 in
+    invariant (suc base) (bump skip n) rest ∙ increment skip base n (Mask.mask rest)
+
+pub population : (sites : List U.Input) → tally sites ≡ T.length (ids sites)
+population sites =
+    let start : 0 + T.length (ids sites) ≡ T.length (ids sites) = omega in
+    invariant 0 0 sites ∙ start
+
+at_most_one : (skip : Bool) (n : ℕ) → bump skip n ≤ suc n
+at_most_one true n = omega
+at_most_one false n = omega
+
+bound : (n : ℕ) (sites : List U.Input) → scan n sites ≤ n + U.count sites
+bound n [] = omega
+bound n (a ∷ rest) =
+    let skip = eqb a.0 0 in
+    omega (at_most_one skip n, bound (bump skip n) rest)
+
+pub capacity : (sites : List U.Input) → U.count sites ≤ 2 ^ 53 → tally sites ≤ 2 ^ 53
+capacity sites size = omega (bound 0 sites, size)
+
+-- A present box keeps its two exact triples, including at a zero wall cost.
+abbrev select : Option Box → ℕ → Option Box
+select none n = none
+select (some b) nil_count = none
+select (some b) (suc n) = some b
+
+abbrev pub dispatch : Option Box → List U.Input → Option Box
+dispatch box sites = select box (tally sites)
+
+abbrev keep : Bool → ℕ → List ℕ → List ℕ
+keep true i tail = tail
+keep false i tail = i ∷ tail
+
+abbrev pub scatter : ℕ → List U.Input → List ℕ
+scatter i [] = []
+scatter i (a ∷ rest) = keep (eqb a.0 0) i (scatter (suc i) rest)
+
+prepend : (skip : Bool) (i : ℕ) (bs : List Bool) →
+    keep skip i (I.indices (suc i) bs) ≡ I.indices i (not skip ∷ bs)
+prepend true i bs = refl
+prepend false i bs = refl
+
+pub ordered : (i : ℕ) (sites : List U.Input) →
+    scatter i sites ≡ I.indices i (Mask.mask sites)
+ordered i [] = refl
+ordered i (a ∷ rest) =
+    ap (keep (eqb a.0 0) i) (ordered (suc i) rest) ∙ prepend (eqb a.0 0) i (Mask.mask rest)
+
+abbrev selected : Option Box → List U.Input → List ℕ
+selected none sites = []
+selected (some b) sites = scatter 0 sites
+
+abbrev pub targets : Option Box → List U.Input → List ℕ
+targets box sites = selected (dispatch box sites) sites
+
+omitted : (box : Option Box) (is : List ℕ) →
+    (select box (T.length is) ≡ none) ↔ ((box ≡ none) ⊎ (is ≡ []))
+omitted none is = (λ _. inl refl, λ _. refl)
+omitted (some b) [] = (λ _. inr refl, λ _. refl)
+omitted (some b) (i ∷ is) =
+    (λ e. absurd (some-ne-none b e),
+     ⊎_elim (λ e. absurd (some-ne-none b e)) (λ e. absurd (cons-ne-nil i is e)))
+
+pub plain : (box : Option Box) (sites : List U.Input) →
+    (dispatch box sites ≡ none) ↔ ((box ≡ none) ⊎ (ids sites ≡ []))
+plain box sites = rw (ap (select box) (population sites)) (omitted box (ids sites))
+
+enabled : (box : Option Box) (is : List ℕ) (b : Box) →
+    (select box (T.length is) ≡ some b) ↔ ((box ≡ some b) × (1 ≤ T.length is))
+enabled none is b =
+    (λ h. absurd (none-ne-some b h), λ h. absurd (none-ne-some b h.0))
+enabled (some a) [] b = (λ h. absurd (none-ne-some b h), λ h. absurd (omega only h.1))
+enabled (some a) (i ∷ is) b = (λ h. (h, omega), λ h. h.0)
+
+pub active : (box : Option Box) (sites : List U.Input) (b : Box) →
+    (dispatch box sites ≡ some b) ↔ ((box ≡ some b) × (1 ≤ T.length (ids sites)))
+active box sites b = rw (ap (select box) (population sites)) (enabled box (ids sites) b)
+
+member : (is : List ℕ) → 1 ≤ T.length is → (i : ℕ) × I.Has i is
+member [] h = absurd (omega only h)
+member (i ∷ is) h = (i, inl refl)
+
+abbrev pub Centered : Option Box → List U.Input → Box → Type 0
+Centered box sites b =
+    (box ≡ some b) × J.Counted (word sites) (ids sites) ×
+    (targets box sites ≡ ids sites) × ((i : ℕ) × I.Has i (targets box sites))
+
+pub centered : (box : Option Box) (sites : List U.Input) (b : Box) →
+    tally sites ≤ 2 ^ 53 → dispatch box sites ≡ some b → Centered box sites b
+centered box sites b small used =
+    let on = (active box sites b).0 used in
+    let cast = of_int_exact (pos (tally sites)) small in
+    let writes = ap (λ o. selected o sites) used ∙ ordered 0 sites in
+    (on.0, (cast.0, rw (← population sites) cast.1, on.1), writes,
+     member (targets box sites) (rw writes on.1))
+
+-- The two continuations may require different receipts. Only the selected
+-- branch must supply them. P can itself be a function from those receipts.
+pub route {ℓ} : (box : Option Box) (sites : List U.Input) (P : Option Box → Type ℓ) →
+    tally sites ≤ 2 ^ 53 →
+    (((box ≡ none) ⊎ (ids sites ≡ [])) → targets box sites ≡ [] → P none) →
+    ((b : Box) → Centered box sites b → P (some b)) →
+    P (dispatch box sites)
+route box sites P small skip use_box = branch (dispatch box sites) refl
+  where
+    branch : (o : Option Box) → dispatch box sites ≡ o → P o
+    branch none h = skip ((plain box sites).0 h) (ap (λ o. selected o sites) h)
+    branch (some b) h = use_box b (centered box sites b small h)
+
+-- Link each destination back to a nonzero-kind original site. Alignment
+-- concerns only the model coordinates at the corresponding array slots.
+pub covered : (m : R.Model) (box : Option Box) (sites : List U.Input) (b : Box) →
+    Mask.Aligned m 0 sites → dispatch box sites ≡ some b → Mask.Cover m sites (targets box sites)
+covered m box sites b ok used =
+    let writes = ap (λ o. selected o sites) used ∙ ordered 0 sites in
+    let bound = λ (i : ℕ) (h : I.Has i (ids sites)).
+        Mask.present m 0 sites i ok (I.index_sound 0 (Mask.mask sites) i h) in
+    subst (Mask.Cover m sites) (sym writes)
+        (refl, I.indices_distinct 0 (Mask.mask sites),
+         (λ i h. (omega ((bound i h).0), (bound i h).1)),
+         λ i h. I.index_complete 0 (Mask.mask sites) i (Mask.included m 0 sites i h))
+
+pub updates : (box : Option Box) (sites : List U.Input) (b : Box) (g : Z.Field) (share : Float) →
+    dispatch box sites ≡ some b → Y.AtSites (Mask.mask sites) g share (Y.run (targets box sites) g share)
+updates box sites b g share used =
+    let writes = ap (λ o. selected o sites) used ∙ ordered 0 sites in
+    rw writes (λ i.
+        (λ live. Y.active (ids sites) g share i (I.indices_distinct 0 (Mask.mask sites))
+                    (I.index_complete 0 (Mask.mask sites) i live),
+         λ absent. Y.untouched (ids sites) g share i
+                    (λ h. absent (I.index_sound 0 (Mask.mask sites) i h))))
+
+abbrev cube : Box
+cube = ((neg unit, neg unit, neg unit), (unit, unit, unit))
+
+abbrev point : P.Triple
+point = (fin false 1 (pos 1), zero, zero)
+
+pub singleton :
+    let sites : List U.Input = [ (2, point) ] in
+    let writes = targets (some cube) sites in
+    (dispatch (some cube) sites ≡ some cube) × (dispatch none sites ≡ none) ×
+    (writes ≡ [ 0 ]) ×
+    N.Receipt (word sites) point cube.0 cube.1 zero
+        (unit, point, (A.slope, A.slope, zero, zero), A.slope, (A.slope, zero, zero))
+singleton = (refl, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+pub sparse :
+    let sites : List U.Input = [ (0, point), (2, point), (0, point), (7, point) ] in
+    (tally sites ≡ 2) × (targets (some cube) sites ≡ [ 1, 3 ]) × (targets none sites ≡ [])
+sparse = (refl, refl, refl)
+
+pub masked :
+    let sites : List U.Input = [ (0, point) ] in
+    (dispatch (some cube) sites ≡ none) × (targets (some cube) sites ≡ [])
+masked = (refl, refl)

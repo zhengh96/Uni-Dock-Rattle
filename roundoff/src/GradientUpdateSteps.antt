@@ -1,0 +1,124 @@
+-- One ordered binary64 gradient update. Inactive branches return the
+-- specified bit patterns rather than performing arithmetic on zeros.
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use same, step_direction, step_radial, step_sum, zero
+from RattleFloats.Ieee use Float, add, binary64, eq, mul
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use add_good, mul_good
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Rounding use fl_error_in_binade
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-add, abs-mul, abs-≤, abs_nonneg, mul_mono₂, neg-≤-abs, ≤-abs, ≤_refl
+from std.Bool use Bool, cond, false, false≢true, not, true
+from std.Path use refl, sym, subst, ◌≡◌
+
+-- Bounds on the represented base and term, each with one unit to
+-- spare. Their sum is strictly below 2^31.
+abbrev pub base_limit : ℚ
+base_limit = nat 1073750018
+
+abbrev pub term_limit : ℚ
+term_limit = nat 50331649
+
+-- The largest allowed sum is in [2^30, 2^31), half an ulp is 2^-23.
+plus : (x y z : Float) → Bounded x base_limit → Bounded y term_limit
+    → same z (add binary64 x y)
+    → Good z × (z ≡ add binary64 x y) × (abs (val z - (val x + val y)) ≤ bit 23)
+plus x y z X Y post =
+    let q = val x + val y in
+    let range = abs-add ℚ_algebra (val x) (val y) & X.1 & Y.1 in
+    let (good, exact) = add_good x y X.0 Y.0 (lin range (reify atom) unfold follows in tt) in
+    let near = fl_error_in_binade binary64 1052 q (lin range (reify atom) unfold follows in tt) in
+    let out = same_finite z (add binary64 x y) good.0 post in
+    let error = abs-≤ ℚ_algebra (val z - q) (bit 23)
+        (rw (out, exact) (lin near (reify atom) unfold follows in tt))
+        (rw (out, exact) (lin near (reify atom) unfold follows in tt)) in
+    (subst Good (sym out) good, out, error)
+
+product_range : (a d : Float) → Bounded a (nat 3) → Bounded d (nat 16777216)
+    → abs (val a * val d) ≤ nat 3 * nat 16777216
+product_range a d A D = rw (abs-mul ℚ_algebra (val a) (val d))
+    (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) (abs_nonneg ℚ_algebra _) A.1 D.1)
+
+-- |angular * derivative| ≤ 3 * 2^24 < 2^26, including subnormals.
+times : (a d z : Float) → Bounded a (nat 3) → Bounded d (nat 16777216)
+    → same z (mul binary64 a d)
+    → Good z × (z ≡ mul binary64 a d) × (abs (val z - val a * val d) ≤ bit 28)
+times a d z A D post =
+    let q = val a * val d in
+    let range = product_range a d A D in
+    let (good, exact) = mul_good a d A.0 D.0 (lin range (reify atom) unfold follows in tt) in
+    let near = fl_error_in_binade binary64 1047 q (lin range (reify atom) unfold follows in tt) in
+    let out = same_finite z (mul binary64 a d) good.0 post in
+    let error = abs-≤ ℚ_algebra (val z - q) (bit 28)
+        (rw (out, exact) (lin near (reify atom) unfold follows in tt))
+        (rw (out, exact) (lin near (reify atom) unfold follows in tt)) in
+    (subst Good (sym out) good, out, error)
+
+margin : (x q : ℚ) → abs x ≤ abs q + abs (x - q)
+margin x q =
+    let h = ≤-abs ℚ_algebra q & neg-≤-abs ℚ_algebra q &
+            ≤-abs ℚ_algebra (x - q) & neg-≤-abs ℚ_algebra (x - q) in
+    abs-≤ ℚ_algebra _ _ (lin h (reify atom) unfold follows in tt)
+                        (lin h (reify atom) unfold follows in tt)
+
+zero_add : (x : ℚ) → abs (x - (x + 𝟘)) ≤ 𝟘
+zero_add x =
+    let h = ≤_refl ℚ_algebra x in
+    abs-≤ ℚ_algebra _ _ (lin h (reify atom) unfold follows in tt)
+                        (lin h (reify atom) unfold follows in tt)
+
+pub radial : (on : Bool) (old r base : Float)
+    → Bounded old (nat 1073741824) → (on ≡ true → Bounded r (nat 8193))
+    → same base (step_radial on old r)
+    → Bounded base base_limit × (base ≡ step_radial on old r) ×
+      (abs (val base - (val old + cond on (val r) 𝟘)) ≤ cond on (bit 23) 𝟘)
+radial false old r base O R post =
+    let p = same_finite base old O.0.0 post in
+    rw p ((O.0, lin O.1 (reify atom) unfold follows in tt), refl, zero_add (val old))
+radial true old r base O R post =
+    let limit = R refl in
+    let (good, out, error) = plus old r base (O.0, lin O.1 (reify atom) unfold follows in tt)
+        (limit.0, lin limit.1 (reify atom) unfold follows in tt) post in
+    let bound = abs-add ℚ_algebra (val old) (val r) & O.1 & limit.1 & error in
+    let facts = bound & margin (val base) (val old + val r) in
+    ((good, lin facts (reify atom) unfold follows in tt), out, error)
+
+pub direction : (a d term : Float) (cold : Bool)
+    → Bounded a (nat 3) → Bounded d (nat 16777216) → eq a zero ≡ cold
+    → same term (step_direction a d)
+    → Bounded term term_limit × (term ≡ step_direction a d) ×
+      (cold ≡ true → term ≡ zero) × (abs (val term - val a * val d) ≤ cond cold 𝟘 (bit 28))
+direction a d term true A D hit post =
+    let x = (eq_iff a zero A.0.0 (unfold tests in tt)).0 (T_of_true _ hit) in
+    let raw = subst (λ c. same term (cond (not c) (mul binary64 a d) zero)) hit post in
+    let z = same_finite term zero (unfold tests in tt) raw in
+    let h = ≤_refl ℚ_algebra (val d) in
+    let error : abs (𝟘 - 𝟘 * val d) ≤ 𝟘 = abs-≤ ℚ_algebra _ _
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    rw (hit, z, x) (unfold tests val computes in (((tt, tt), tt), refl, λ _. refl, error))
+direction a d term false A D hit post =
+    let raw = subst (λ c. same term (cond (not c) (mul binary64 a d) zero)) hit post in
+    let (good, out, error) = times a d term A D raw in
+    let facts = product_range a d A D & error & margin (val term) (val a * val d) in
+    rw hit ((good, lin facts (reify atom) unfold follows in tt), out, λ bad. absurd (false≢true bad), error)
+
+pub final : (a base term z : Float) (cold : Bool)
+    → Bounded base base_limit → Bounded term term_limit → eq a zero ≡ cold
+    → (cold ≡ true → term ≡ zero) → same z (step_sum a base term)
+    → Good z × (z ≡ step_sum a base term) ×
+      (abs (val z - (val base + val term)) ≤ cond cold 𝟘 (bit 23))
+final a base term z true B T hit off post =
+    let raw = subst (λ c. same z (cond (not c) (add binary64 base term) base)) hit post in
+    let eqn = same_finite z base B.0.0 raw in
+    rw (hit, eqn, off refl) (B.0, refl, unfold val in zero_add (val base))
+final a base term z false B T hit off post =
+    let raw = subst (λ c. same z (cond (not c) (add binary64 base term) base)) hit post in
+    rw hit (plus base term z B T raw)

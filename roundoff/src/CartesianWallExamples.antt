@@ -1,0 +1,44 @@
+-- Concrete binary64 receipts for the generated native contracts.
+use DockRoundoff.CartesianWallArithmetic as B
+use DockRoundoff.GradientNative as N
+from Physics use zero
+from RattleFloats.Ieee use fin, neg
+from RattleIntegers.Integer use negsuc, pos
+from std.Bool use false, true
+from std.Path use refl
+
+-- Equality keeps the prior word, with its sign, but selects positive zero
+-- for the derivative. This includes both faces and a zero-width axis.
+pub ties :
+    let minus = fin true 0 (pos 0) in
+    let one = fin false 1 (pos 0) in
+    N.wall_axis minus zero zero B.slope minus (minus, zero) ×
+    N.box_wall minus one zero zero zero minus one one zero B.slope (zero, zero, zero, zero)
+ties = ((refl, refl), (refl, refl, refl, refl))
+
+-- Signs, scales and destinations differ. The middle point is on a face.
+pub corner :
+    let one = fin false 1 (pos 0) in
+    let two = fin false 1 (pos 1) in
+    let three = fin false 3 (pos 0) in
+    N.box_wall (neg one) one three zero zero zero one one two B.slope
+        (fin false 5 (pos 2), neg B.slope, zero, B.slope)
+corner = (refl, refl, refl, refl)
+
+-- One unit in the subnormal interval is strictly outside the box.
+pub subnormal :
+    let tiny = fin false 1 (negsuc 1073) in
+    N.box_wall zero (neg tiny) zero zero zero zero zero zero zero B.slope
+        (fin false 5 (negsuc 1072), zero, neg B.slope, zero)
+subnormal = (refl, refl, refl, refl)
+
+-- Adding 2^-53 twice to 1 rounds down twice. Together the increments
+-- advance 1 by one ulp. Scaling once gives 10 and 10 + 2^-49.
+pub axis_order :
+    let one = fin false 1 (pos 0) in
+    let tiny = fin false 1 (negsuc 52) in
+    N.box_wall one tiny tiny zero zero zero zero zero zero B.slope
+        (B.slope, B.slope, B.slope, B.slope) ×
+    N.box_wall tiny tiny one zero zero zero zero zero zero B.slope
+        (fin false 5629499534213121 (negsuc 48), B.slope, B.slope, B.slope)
+axis_order = ((refl, refl, refl, refl), (refl, refl, refl, refl))

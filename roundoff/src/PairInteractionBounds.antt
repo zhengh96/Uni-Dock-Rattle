@@ -1,0 +1,85 @@
+-- The hydrogen bond is the last optional contact operation. Derive
+-- both preconditions of the following electrostatic accumulation.
+from DockRoundoff.Exponential use product, size
+use DockRoundoff.Hbond as B
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use
+    choose, hbond_angular, hbond_component, hbond_energy, hbond_lo, hbond_radial,
+    response, same, slope, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, leb, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use add-zero, add_comm, ℚ_algebra, ≤_trans
+from reals.Solver.Order use abs-mul, abs-neg, abs_nonneg, mul_mono₂
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- A coarse envelope suffices for range propagation. Even without
+-- restricting d to the ramp, |-d| ≤ 6 and 1/|lower| ≤ 2.
+envelope : (d : ℚ) (lo hi : Bool) → Q.abs d ≤ᵣ nat 6
+    → leb d B.lower ≡ lo → leb Q.𝟘 d ≡ hi
+    → (Q.abs (B.value d) ≤ᵣ nat 12) × (Q.abs (B.gradient d) ≤ᵣ nat 12)
+unfolding computes
+envelope d true hi D l h = rw l (tt, tt)
+envelope d false true D l h = rw (l, h) (tt, tt)
+envelope d false false D l h =
+    let n = Q.𝟘 -ᵣ d in
+    let q = inv (Q.𝟘 -ᵣ B.lower) in
+    let eq : Q.𝟘 -ᵣ d ≡ Q.neg d = add_comm Q.𝟘 (Q.neg d) ∙ add-zero (Q.neg d) in
+    let bound : Q.abs n ≤ᵣ nat 6 = rw (eq, abs-neg ℚ_algebra d) D in
+    let ramp = mul_mono₂ ℚ_algebra (Q.abs n) (nat 6) (Q.abs q) (nat 2)
+        (abs_nonneg ℚ_algebra n) (abs_nonneg ℚ_algebra q) bound tt in
+    let size = ≤_trans (Q.abs n *ᵣ Q.abs q) (nat 6 *ᵣ nat 2) (nat 12) ramp tt in
+    rw (l, h) (rw (abs-mul ℚ_algebra n q) size, tt)
+
+accumulated : (x y k direction : Float) (v base limit : ℚ)
+    → Bounded x base → Good y → Bounded k (nat 1) → Bounded direction (nat 1)
+    → Q.abs v ≤ᵣ nat 12
+    → abs (real y - (real x + real k * rat v * real direction)) ≤ rat (bit 41)
+    → base +ᵣ nat 12 +ᵣ bit 41 ≤ᵣ limit
+    → Bounded y limit
+accumulated x y k direction v base limit X Y K T V local budget =
+    let small : abs (rat {R = ℝ} v) ≤ rat (nat 12) = rw (← rat-abs ℝ_algebra v) (rat_mono _ _ V) in
+    let a = product (real k) (rat v) 𝟙 (rat (nat 12)) (size k _ K) small in
+    let b = product (real k * rat v) (real direction) (𝟙 * rat (nat 12)) 𝟙 a (size direction _ T) in
+    let total : rat {R = ℝ} base + rat (nat 12) + rat (bit 41) ≤ rat limit =
+        rw (← rat-add base (nat 12), ← rat-add (base +ᵣ nat 12) (bit 41)) (rat_mono _ _ budget) in
+    let h = of_abs_le _ _ (size x base X) & of_abs_le _ _ b & of_abs_le _ _ local & total in
+    let bound = abs_le (real y) (rat limit)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    (Y, rat_reflects (Q.abs (val y)) limit (rw (rat-abs ℝ_algebra (val y)) bound))
+
+pub after_bond : (d k direction : Float) (on : Bool) (e s : Float) (r : B.Result)
+    → Bounded d (nat 6) → Bounded k (nat 1) → Bounded direction (nat 1)
+    → Bounded e (nat 128) → Bounded s (nat 512)
+    → (same r.0 (choose on (response d hbond_lo zero) zero) ×
+       same r.1 (choose on (slope d hbond_lo zero) zero) ×
+       same r.2 (choose on (hbond_angular k r.0) zero) ×
+       same r.3 (choose on (hbond_component r.2 direction) zero) ×
+       same r.4 (choose on (hbond_energy e r.3) e) ×
+       same r.5 (choose on (hbond_radial s k r.1 direction) s))
+    → Bounded r.4 (nat 256) × Bounded r.5 (nat 1024)
+unfolding computes
+after_bond d k direction true e s r D K T E S c =
+    let (exact, local) = B.hbond_return d k direction e s r D K T E S c in
+    let (v, g) = envelope (val d) _ _ D.1 refl refl in
+    (accumulated e r.4 k direction (B.value (val d)) (nat 128) (nat 256)
+       E exact.4 K T v local.4 tt,
+     accumulated s r.5 k direction (B.gradient (val d)) (nat 512) (nat 1024)
+       S exact.5 K T g local.5 tt)
+after_bond d k direction false e s r D K T E S c =
+    let u = same_finite r.4 e E.0.0 c.4 in
+    let v = same_finite r.5 s S.0.0 c.5 in
+    (rw u (E.0, ≤_trans (Q.abs (val e)) (nat 128) (nat 256) E.1 tt),
+     rw v (S.0, ≤_trans (Q.abs (val s)) (nat 512) (nat 1024) S.1 tt))

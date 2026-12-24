@@ -1,0 +1,65 @@
+-- Transfer two rational residuals to a nonnegative Dedekind root and
+-- one component of its direction. Only the computed radius is cancelled.
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-mul, rat-sub, rat_mono, rat_pos, total, ℝ_algebra, ◌<◌
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, to_≡, ◌&◌, ◌✕◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Solver.Order use abs-mul, abs_nonneg, abs_of_nonneg, mul_cancel
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+lift : (a b e : ℚ) → Q.abs (a -ᵣ b) ≤ᵣ e →
+    abs (rat {R = ℝ} a - rat b) ≤ rat e
+lift a b e bound =
+    let path = rat-abs ℝ_algebra (a -ᵣ b) ∙ ap abs (rat-sub a b) in
+    rw (← path) (rat_mono _ _ bound)
+
+-- |t-r| r ≤ |t-r| (t+r) = |t²-r²|. Nonnegativity suffices for t.
+root : (r t : ℝ) → 𝟘 < r → 𝟘 ≤ t →
+    abs (t * t - r * r) ≤ rat (bit 46) * (r * r) →
+    abs (t - r) ≤ rat (bit 46) * r
+root r t positive nonneg square =
+    let rr = total r 𝟘 positive in
+    let sum : 𝟘 ≤ t + r = lin (rr & nonneg) (reify atom) unfold follows in tt in
+    let factors : t * t - r * r ≡ (t - r) * (t + r) =
+        to_≡ (lin rr (reify atom) unfold follows in tt) in
+    let factored : abs (t - r) * (t + r) ≤ rat (bit 46) * (r * r) =
+        rw (← abs_of_nonneg ℝ_algebra (t + r) sum, ← abs-mul ℝ_algebra (t - r) (t + r),
+            ← factors) square in
+    mul_cancel ℝ_algebra _ _ r positive
+        (lin (abs_nonneg ℝ_algebra (t - r) ✕ nonneg & factored) (reify atom) unfold follows in tt)
+
+-- (u-v)r = (ur-x) + v(t-r). Both residuals can reinforce each other.
+direction : (r x u t v : ℝ) → 𝟘 < r → v * t ≡ x → abs v ≤ 𝟙 →
+    abs (u * r - x) ≤ rat (bit 37) * r → abs (t - r) ≤ rat (bit 46) * r →
+    abs (u - v) ≤ rat (bit 36)
+direction r x u t v positive component unit residual length =
+    let drift : abs (v * (t - r)) ≤ rat (bit 46) * r =
+        rw (abs-mul ℝ_algebra v (t - r))
+            (lin (unit ✕ abs_nonneg ℝ_algebra (t - r) & length) (reify atom) unfold follows in tt) in
+    let facts = of_abs_le _ _ residual & of_abs_le _ _ drift &
+                of_≡ component & total r 𝟘 positive in
+    abs_le _ _
+        (mul_cancel ℝ_algebra _ _ r positive (lin facts (reify atom) unfold follows in tt))
+        (mul_cancel ℝ_algebra _ _ r positive (lin facts (reify atom) unfold follows in tt))
+
+pub normalize : (r q x u : ℚ) (t v : ℝ)
+    → bit 20 ≤ᵣ r → Q.abs (q -ᵣ r *ᵣ r) ≤ᵣ bit 46 *ᵣ (r *ᵣ r)
+    → Q.abs (u *ᵣ r -ᵣ x) ≤ᵣ bit 37 *ᵣ r
+    → 𝟘 ≤ t → t * t ≡ rat q → v * t ≡ rat x → abs v ≤ 𝟙
+    → (abs (t - rat r) ≤ rat (bit 46 *ᵣ r)) × (abs (rat u - v) ≤ rat (bit 36))
+normalize r q x u t v lower square residual nonneg norm component unit =
+    let positive = rat_pos r (S.lin lower (reify S.atom) unfold S.follows in tt) in
+    let s : abs (t * t - rat r * rat r) ≤ rat (bit 46) * (rat r * rat r) =
+        rw (norm, ← rat-mul r r, ← rat-mul (bit 46) (r *ᵣ r)) (lift _ _ _ square) in
+    let d : abs (rat {R = ℝ} u * rat r - rat x) ≤ rat (bit 37) * rat r =
+        rw (← rat-mul u r, ← rat-mul (bit 37) r) (lift _ _ _ residual) in
+    let bound = root (rat r) t positive nonneg s in
+    (subst (λ e. abs (t - rat r) ≤ e) (sym (rat-mul (bit 46) r)) bound,
+     direction (rat r) (rat x) (rat u) t v positive component unit d bound)

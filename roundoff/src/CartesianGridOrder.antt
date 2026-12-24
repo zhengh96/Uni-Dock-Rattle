@@ -1,0 +1,89 @@
+-- Push into a fixed bucket in the source order of heavy. Compare its
+-- contents with the visit/prune decisions used by grid_coverage.
+from Prim.Native.Nat use ℕ, suc, ◌≤◌
+use Contact as C
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridPush as P
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianRows as R
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub keep : R.Choice → ℕ → F.Update
+keep R.visit j xs = j ∷ xs
+keep (R.prune x y z) j xs = xs
+
+abbrev pub selected : (ℕ → R.Choice) → F.Update
+selected f [] = []
+selected f (j ∷ js) = keep (f j) j (selected f js)
+
+abbrev pub bucket : C.Point → (ℕ → C.Point) → C.Point → F.Bucket → F.Update
+bucket n r q [] xs = xs
+bucket n r q (j ∷ js) xs = bucket n r q js (P.build_one n (r j) q j xs)
+
+step_order : (n r q : C.Point) (j : ℕ) (xs tail : F.Bucket) (a b c d : Bool)
+    → L.Inside n (B.cells q)
+    → W.window r.0 q.0 ≡ a → W.window r.1 q.1 ≡ b → W.window r.2 q.2 ≡ c → W.raster r q ≡ d
+    → let choice = cond a (cond b (cond c (cond d R.visit (G.skip r q)) (G.dropped G.along_z))
+                           (G.dropped G.along_y)) (G.dropped G.along_x) in
+      P.build_one n r q j xs ++ tail ≡ xs ++ keep choice j tail
+step_order n r q j xs tail false b c d ok x y z g =
+    ap (λ u. u ++ tail) (P.no_push n r q j ok (λ w. false≢true (sym x ∙ w.0)) xs)
+step_order n r q j xs tail true false c d ok x y z g =
+    ap (λ u. u ++ tail) (P.no_push n r q j ok (λ w. false≢true (sym y ∙ w.1)) xs)
+step_order n r q j xs tail true true false d ok x y z g =
+    ap (λ u. u ++ tail) (P.no_push n r q j ok (λ w. false≢true (sym z ∙ w.2)) xs)
+step_order n r q j xs tail true true true false ok x y z g =
+    ap (λ u. u ++ tail) (P.no_push n r q j ok (λ w. false≢true (sym g ∙ w.3)) xs)
+step_order n r q j xs tail true true true true ok x y z g =
+    ap (λ u. u ++ tail) (P.one_push n r q j ok (x, y, z, g) xs) ∙ append_assoc xs (j ∷ []) tail
+
+pub bucket_order : (n : C.Point) (r : ℕ → C.Point) (q : C.Point) (js xs : F.Bucket)
+    → L.Inside n (B.cells q)
+    → bucket n r q js xs ≡ xs ++ selected (λ j. W.indexed (r j) q) js
+bucket_order n r q [] xs ok = sym (append-nil xs)
+bucket_order n r q (j ∷ js) xs ok =
+    bucket_order n r q js (P.build_one n (r j) q j xs) ok
+    ∙ step_order n (r j) q j xs (selected (λ u. W.indexed (r u) q) js) _ _ _ _ ok refl refl refl refl
+
+abbrev pub lookup : C.Point → W.Layout → ℕ → F.Update
+lookup n d i js = cond (d.found i) (bucket n d.receptor (d.ligand i) js []) js
+
+keep_all : (js : F.Bucket) → js ≡ selected (λ j. R.visit) js
+keep_all [] = refl
+keep_all (j ∷ js) = ap (λ us. j ∷ us) (keep_all js)
+
+read_order : (n : C.Point) (r : ℕ → C.Point) (q : C.Point) (js : F.Bucket) (b : Bool)
+    → (b ≡ true → L.Inside n (B.cells q))
+    → cond b (bucket n r q js []) js ≡ selected (λ j. cond b (W.indexed (r j) q) R.visit) js
+read_order n r q js false inside = keep_all js
+read_order n r q js true inside = bucket_order n r q js [] (inside refl)
+
+pub lookup_order : (n : C.Point) (d : W.Layout) (i : ℕ) (js : F.Bucket)
+    → (d.found i ≡ true → L.Inside n (B.cells (d.ligand i)))
+    → lookup n d i js ≡ selected (λ j. W.choose d (i, j)) js
+lookup_order n d i js inside = read_order n d.receptor (d.ligand i) js (d.found i) inside
+
+abbrev pub size : F.Bucket → ℕ
+size [] = 0
+size (j ∷ js) = suc (size js)
+
+keep_limit : (c : R.Choice) (j : ℕ) (xs : F.Bucket)
+    → size (keep c j xs) ≤ suc (size xs)
+keep_limit R.visit j xs = omega
+keep_limit (R.prune x y z) j xs = omega
+
+pub selected_limit : (f : ℕ → R.Choice) (js : F.Bucket) → size (selected f js) ≤ size js
+selected_limit f [] = omega
+selected_limit f (j ∷ js) =
+    omega (keep_limit (f j) j (selected f js), selected_limit f js)
+
+pub bucket_limit : (n : C.Point) (d : W.Layout) (i : ℕ) (js : F.Bucket)
+    → (d.found i ≡ true → L.Inside n (B.cells (d.ligand i)))
+    → B.Guard n (size js) → size (lookup n d i js) ≤ 65536
+bucket_limit n d i js ok guard =
+    omega (ap size (lookup_order n d i js ok), selected_limit (λ j. W.choose d (i, j)) js, guard.1)

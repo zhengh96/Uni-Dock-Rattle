@@ -1,0 +1,102 @@
+-- Search uses the stored coordinates and stored faces, with slope 10.
+-- The gradient supports the real energy, not the staircase of rounded values.
+use DockRoundoff.CartesianWallArithmetic as B
+use DockRoundoff.CartesianWallAxis as A
+use DockRoundoff.CartesianWallMath as M
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use wall_step, zero
+from RattleFloats.Ieee use Float, binary64, mul
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as Qs
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Path use refl, subst, sym, ◌≡◌
+
+abbrev pub Domain : Float → Float → Float → Float → Float → Float → Float → Float → Float → Type 0
+Domain x y z lx ly lz hx hy hz = A.Domain x lx hx × A.Domain y ly hy × A.Domain z lz hz
+
+abbrev pub value : ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ → ℝ
+value x y z lx ly lz hx hy hz = M.energy x lx hx + M.energy y ly hy + M.energy z lz hz
+
+abbrev pub target : Float → Float → Float → Float → Float → Float → Float → Float → Float → ℝ
+target x y z lx ly lz hx hy hz =
+    value (real x) (real y) (real z) (real lx) (real ly) (real lz) (real hx) (real hy) (real hz)
+
+abbrev pub Component : Float → Float → Float → Float → Type 1
+Component x lo hi g =
+    Bounded g (nat 10) × M.Supports (real x) (real lo) (real hi) (real g)
+    × (val lo ≤ᵣ val x → val x ≤ᵣ val hi → g ≡ zero)
+
+pub support : (x y z lx ly lz hx hy hz gx gy gz : ℝ)
+    → M.Supports x lx hx gx → M.Supports y ly hy gy → M.Supports z lz hz gz
+    → (u v w : ℝ)
+    → value x y z lx ly lz hx hy hz + gx * (u - x) + gy * (v - y) + gz * (w - z)
+      ≤ value u v w lx ly lz hx hy hz
+support x y z lx ly lz hx hy hz gx gy gz X Y Z u v w =
+    lin (X u & Y v & Z w) (reify atom) unfold follows in tt
+
+-- 3 * 10 * (2^-38 + 2^-37) + 2^-34 = 106 * 2^-38.
+pub compose : (sx sy sz e dx dy dz : ℝ)
+    → abs (sx - (𝟘 + dx)) ≤ rat B.allowance
+    → abs (sy - (sx + dy)) ≤ rat B.allowance
+    → abs (sz - (sy + dz)) ≤ rat B.allowance
+    → abs (e - M.ten * sz) ≤ rat (bit 34)
+    → abs (e - (M.ten * dx + M.ten * dy + M.ten * dz)) ≤ rat (bit 31)
+compose sx sy sz e dx dy dz a b c d =
+    let h = of_abs_le _ _ a & of_abs_le _ _ b & of_abs_le _ _ c & of_abs_le _ _ d in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt)
+               (lin h (reify atom) unfold follows in tt)
+
+advance : (x y : Float) (a b : ℚ) → Bounded x a → Bounded y (Q.abs (val x) +ᵣ nat 32769)
+    → a +ᵣ nat 32769 ≤ᵣ b → Bounded y b
+advance x y a b X Y cap = (Y.0, Qs.lin (X.1 & Y.1 & cap) (reify Qs.atom) unfold Qs.follows in tt)
+
+pub wall_axis : (x lo hi prior : Float) (out : N.wall_axis_result)
+    → A.Domain x lo hi → Bounded prior (nat 65538) → N.wall_axis x lo hi B.slope prior out
+    → A.Axis x lo hi prior out.0 out.1
+wall_axis x lo hi prior out D P post = A.axis_return x lo hi prior out.0 out.1 D P post.0 post.1
+
+pub box_wall : (x y z lx ly lz hx hy hz : Float) (out : N.box_wall_result)
+    → Domain x y z lx ly lz hx hy hz → N.box_wall x y z lx ly lz hx hy hz B.slope out
+    → Good out.0 × (abs (real out.0 - target x y z lx ly lz hx hy hz) ≤ rat (bit 31))
+      × Component x lx hx out.1 × Component y ly hy out.2 × Component z lz hz out.3
+box_wall x y z lx ly lz hx hy hz out D post =
+    let sx = wall_step x lx hx zero in
+    let sy = wall_step y ly hy sx in
+    let sz = wall_step z lz hz sy in
+    let p0 : Bounded zero Q.𝟘 = unfold tests val computes in ((tt, tt), tt) in
+    let first = A.axis_return x lx hx zero sx out.1 D.0
+        (unfold tests val computes in ((tt, tt), tt)) refl post.1 in
+    let p1 = advance zero sx Q.𝟘 (nat 32769) p0 first.0 (unfold computes in tt) in
+    let wide : Bounded sx (nat 65538) =
+        (p1.0, Qs.lin p1.1 (reify Qs.atom) unfold Qs.follows in tt) in
+    let second = A.axis_return y ly hy sx sy out.2 D.1 wide refl post.2 in
+    let p2 = advance sx sy (nat 32769) (nat 65538) p1 second.0 (unfold computes in tt) in
+    let third = A.axis_return z lz hz sy sz out.3 D.2 p2 refl post.3 in
+    let p3 = advance sy sz (nat 65538) (nat 98307) p2 third.0 (unfold computes in tt) in
+    let raw = mul binary64 B.slope sz in
+    let scaled = B.scale sz p3 in
+    let exact = same_finite out.0 raw scaled.0.0 post.0 in
+    let err : abs (real out.0 - M.ten * real sz) ≤ rat (bit 34) =
+        rw (exact, ← rat-mul (nat 10) (val sz))
+            (lift_error raw (nat 10 *ᵣ val sz) (bit 34) scaled) in
+    let initial : real zero ≡ 𝟘 = unfold val in refl in
+    let start = subst (λ u. abs (real sx - (u + M.distance (real x) (real lx) (real hx))) ≤ rat B.allowance)
+        initial first.1 in
+    let ok = compose (real sx) (real sy) (real sz) (real out.0)
+        (M.distance (real x) (real lx) (real hx)) (M.distance (real y) (real ly) (real hy))
+        (M.distance (real z) (real lz) (real hz)) start second.1 third.1 err in
+    (subst Good (sym exact) scaled.0, ok,
+     (first.2, first.3, first.4), (second.2, second.3, second.4), (third.2, third.3, third.4))

@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.contact.crate.given use negative_bins-given
+from Rattle.contact.specs use sweep
+from RattleIntegers.Integer use pos
+from std.Path use ◌≡◌
+
+abbrev pub negative_bins {𝓁} : negative_bins-given {𝓁, _}
+negative_bins = record {
+    loop-bin = λ now. sweep now.carry now.bin-iterator ≡ sweep (pos 0) now.bins.now;
+}

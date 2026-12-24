@@ -1,0 +1,195 @@
+-- One ligand row. The signed displacement, surface, score, local
+-- updates and attachment all refer to the same candidate occurrence.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStep as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionRoles as L
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.RayAttachment as J
+from Physics use accumulate
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use IsFinite
+from std.Bool use Bool, So
+from reals.Dedekind use ℝ
+from reals.Rational.Rat use ℚ
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Fields : Type 0
+Fields = G.Coordinate → Z.Field
+
+abbrev pub event : R.Model → K.Extra → I.Key → Fields → N.displacement2_result →
+    N.contact_surface_result → N.search_gradient_result → G.Coordinate → J.Event
+event m extra key g delta u out axis =
+    record { model = m; key = key; extra = extra; delta = delta; surface = u;
+             result = out; axis = axis; field = g axis }
+
+-- A miss preserves the incoming score and both gradient states. On a
+-- hit one receipt supplies all axes. No score or local update is assumed
+-- independently of this receipt.
+abbrev pub Trace : (m : R.Model) → K.Extra → Float → W.Point → Fields →
+    (ks : List I.Key) → T.Journal (R.batch m R.scan ks) → Type 0
+Trace m extra s old g [] log = Unit
+Trace m extra s old g (k ∷ ks) ((delta, inl idle, z), tail) =
+    let p = R.prepare m k in
+    T.Coordinates p × T.Displaced p delta × (¬ T.Hit p delta.3) × (z ≡ s) ×
+    Trace m extra z old g ks tail
+Trace m extra s old g (k ∷ ks) ((delta, inr (u, out), z), tail) =
+    let e = event m extra k g delta u out in
+    let h = K.make extra (k, out) in
+    X.Context (e G.first) s z × X.Receipt (e G.first) old ×
+    ((axis : G.Coordinate) → X.Domain (e axis) old ×
+        W.SideCheck axis (g axis) (W.angular h) h.side) ×
+    Trace m extra z (λ axis. (h.updated axis).2)
+        (λ axis. W.scatter axis (g axis) h.side) ks tail
+
+pub reconstruct : (m : R.Model) (extra : K.Extra) (s : Float) (old : W.Point)
+    (g : Fields) (ks : List I.Key) (log : T.Journal (R.batch m R.scan ks)) →
+    Trace m extra s old g ks log →
+    let ps = R.batch m R.scan ks in
+    T.Run s ps log ×
+    ((axis : G.Coordinate) → W.Calls axis (old axis) (g axis) (K.hits extra (K.items ps log)))
+reconstruct m extra s old g [] log proof = (tt, λ axis. tt)
+reconstruct m extra s old g (k ∷ ks) ((delta, inl idle, z), tail) proof =
+    let next = reconstruct m extra z old g ks tail proof.4 in
+    ((proof.0, proof.1, (proof.2, proof.3), next.0), next.1)
+reconstruct m extra s old g ((i, j) ∷ ks) ((delta, inr (u, out), z), tail) proof =
+    let k : I.Key = (i, j) in
+    let e = event m extra k g delta u out G.first in
+    let h = K.make extra (k, out) in
+    let next = reconstruct m extra z (λ axis. (h.updated axis).2)
+        (λ axis. W.scatter axis (g axis) h.side) ks tail proof.3 in
+    let c = proof.0 in
+    let parts = X.both e old s z proof.1 c in
+    let run : T.Run s (R.batch m R.scan (k ∷ ks)) ((delta, inr (u, out), z), tail) =
+        (c.0, c.1, (c.2, c.3, c.4, (c.5, c.6, c.7, parts.0), c.8), next.0) in
+    (run, λ axis. (((proof.2 axis).0, parts.1 axis), (proof.2 axis).1, next.1 axis))
+
+-- Active angles may have two competing directions. Use the same role
+-- results to check selection and the actual derivative and attachment.
+pub record Attempt : Type 0 where
+  pub forward : F.Result
+  pub reverse : F.Result
+  pub first : Bool
+  pub path : L.Route
+
+abbrev pub Routes : Type 0
+Routes = I.Key → Attempt
+
+abbrev pub Roles : (m : R.Model) → D.Atoms → A.Replies → Routes →
+    (ks : List I.Key) → T.Journal (R.batch m R.scan ks) → Type 0
+Roles m a replies routes [] log = Unit
+Roles m a replies routes (k ∷ ks) ((d, inl idle, z), tail) =
+    Roles m a replies routes ks tail
+Roles m a replies routes (k ∷ ks) ((d, inr (u, out), z), tail) =
+    let l = (a.ligand k.0).marks in let r = (a.receptor k.1).marks in
+    let q = routes k in
+    (So (A.called (replies k)) →
+        IsFinite q.forward.0.weight × L.Receipts l r q.forward q.reverse q.first q.path ×
+        L.Safe l r q.reverse q.path ×
+        (L.packet (A.selected (replies k)) ≡
+         L.output (L.start q.first q.forward) q.reverse q.path)) ×
+    Roles m a replies routes ks tail
+
+abbrev pub Selected : (m : R.Model) → D.Atoms → Bool → A.Replies → K.Extra → Routes →
+    (ks : List I.Key) → T.Journal (R.batch m R.scan ks) → Type 0
+Selected m a enabled replies extra routes [] log = Unit
+Selected m a enabled replies extra routes (k ∷ ks) ((d, inl idle, z), tail) =
+    Selected m a enabled replies extra routes ks tail
+Selected m a enabled replies extra routes (k ∷ ks) ((d, inr (u, out), z), tail) =
+    let l = (a.ligand k.0).marks in let r = (a.receptor k.1).marks in
+    let q = routes k in
+    let h = K.make extra (k, out) in
+    (A.Dispatch enabled l r u.0 u.1 →
+        L.Selected l r (L.start q.first q.forward) q.reverse q.path
+            (m.direction k, h.derivative, L.side h.side)) ×
+    Selected m a enabled replies extra routes ks tail
+
+pub select_all : (m : R.Model) (a : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (extra : K.Extra) (routes : Routes) (ks : List I.Key)
+    (log : T.Journal (R.batch m R.scan ks)) →
+    A.Decisions m a enabled replies extra ks log → Roles m a replies routes ks log →
+    Selected m a enabled replies extra routes ks log
+select_all m a enabled replies extra routes [] log decisions calls = tt
+select_all m a enabled replies extra routes (k ∷ ks) ((d, inl idle, z), tail) decisions calls =
+    select_all m a enabled replies extra routes ks tail decisions.1 calls
+select_all m a enabled replies extra routes (k ∷ ks) ((d, inr (u, out), z), tail) decisions calls =
+    let l = (a.ligand k.0).marks in let r = (a.receptor k.1).marks in
+    let q = routes k in
+    let h = K.make extra (k, out) in
+    let used : A.Operand = (m.direction k, h.derivative, h.side) in
+    let P = A.Dispatch enabled l r u.0 u.1 in
+    let rest = select_all m a enabled replies extra routes ks tail decisions.1 calls.1 in
+    ((λ active.
+        let ok = calls.0 (decisions.0.2.1 active) in
+        (L.joined P (replies k) used l r q.forward q.reverse q.first q.path
+            ok.0 ok.1 ok.2 active decisions.0.3 ok.3).2), rest)
+
+-- Each key has a single supplement. Derive distinctness from the
+-- observed grid or fallback row, retaining original receptor indices.
+pub row : (c : B.Setup) (extra : K.Extra) (a : D.Atoms) (s : Float) (old : W.Point)
+    (g : Fields) (i : ℕ) (log : T.Journal (B.prepared c i))
+    (enabled : Bool) (replies : A.Replies) (routes : Routes)
+    (bound : ℚ) (target uncertainty : ℝ) →
+    let m = c.model in
+    let js = (H.result (B.source c) (B.heavy c) i).0 in
+    let ks = I.row i js in
+    let ps = R.batch m R.scan ks in
+    let events = T.events ps log in
+    let hits = K.hits extra (K.items ps log) in
+    B.Scanned c → B.Checked c i →
+    Trace m extra s old g ks log → D.CallsFor m a ks log →
+    A.Receipts m enabled replies extra ks log → Roles m a replies routes ks log →
+    E.State s bound target uncertainty → E.Fits bound events →
+    I.Distinct js × U.Safe c.pocket c.atoms js ×
+    (K.ids (K.items ps log) ≡ I.selected (R.narrow m) (I.row i (B.reference c))) ×
+    D.CheckedFor m a ks s log × (T.visited ps log ≡ T.expected ps) ×
+    A.Decisions m a enabled replies extra ks log × Selected m a enabled replies extra routes ks log ×
+    (K.energies hits ≡ T.issued ps log) × (E.final s events ≡ full s (K.energies hits)) ×
+    E.State (E.final s events) (E.magnitude bound events) (E.total target events)
+        (E.uncertainty bound uncertainty events) ×
+    ((axis : G.Coordinate) →
+        let walked = W.walk axis (old axis) (g axis) hits in
+        let saved = W.commit axis (old axis) (g axis) i hits in
+        let writes = W.writes axis hits in
+        let at : Z.Field = λ j. Z.fold (g axis j) (Z.history j writes) in
+        (walked.0 ≡ W.local_fold axis (old axis) hits) ×
+        (walked.1 ≡ Z.execute (g axis) writes) ×
+        (saved i ≡ accumulate (at i) (W.local_fold axis (old axis) hits)) ×
+        ((j : ℕ) → j ≢ i → saved j ≡ at j))
+row c extra a s old g i log enabled replies routes bound target uncertainty
+    scanned checked trace flags gates roles initial room =
+    let m = c.model in
+    let js = (H.result (B.source c) (B.heavy c) i).0 in
+    let ks = I.row i js in
+    let ps = R.batch m R.scan ks in
+    let recovered = reconstruct m extra s old g ks log trace in
+    let typed = D.external_batch m a ks s log recovered.0 flags in
+    let decisions = A.gate_batch m a enabled replies extra ks s log recovered.0 typed.0 gates in
+    let selection = select_all m a enabled replies extra routes ks log decisions roles in
+    let energy = T.traversal s bound target uncertainty ps log initial recovered.0 room in
+    let same = K.joint_batch m R.scan ks log extra in
+    let hits = K.hits extra (K.items ps log) in
+    let ids = U.contact_row m c.pocket c.atoms c.answers c.calls i scanned.0 scanned.1 checked in
+    let visited = same.0 ∙ ids.4 s log recovered.0 in
+    let score = energy.4 ∙ ap (full s) (sym same.2) in
+    (ids.2, ids.3, visited, typed.0, energy.2, decisions, selection,
+     same.2, score, energy.5, λ axis.
+        let walk = W.walk_correct axis (old axis) (g axis) hits (recovered.1 axis) in
+        let saved = W.writeback axis (old axis) (g axis) i hits (recovered.1 axis) in
+        (walk.0, walk.1, saved.0, saved.1))

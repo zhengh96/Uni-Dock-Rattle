@@ -1,0 +1,380 @@
+-- The contact mask can omit kind-zero sites which remain addressable
+-- in the ligand array. Use the length of the complete input roster.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianTail as T
+use DockRoundoff.CartesianTailField as H
+use DockRoundoff.CartesianTailJoin as J
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.StrainRows as S
+use DockRoundoff.StrainSweep as X
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, ne, neg
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ℚ
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A valid arithmetic call with a matching destination on a mathematical
+-- total field. Writing this index in a one-element host array is invalid.
+abbrev bad : H.Anchor
+bad = record { site = 1; stored = 1; increment = λ d. zero; target = λ d. (𝟘, 𝟘);
+    cap = λ d. Q.𝟘; out = λ d. zero }
+
+pub same_bad :
+    let g : X.Field = λ d i. neg zero in
+    H.Call g (H.anchor bad) × (bad.site ≡ bad.stored) ×
+    (H.next g (H.anchor bad) G.first 1 ≡ zero) × (ltb bad.site 1 ≡ false)
+unfolding tests val computes
+same_bad = ((refl, λ d. ((E.start.0.0, E.start.1), tt, tt, refl)), refl, refl, refl)
+
+-- Parsed references are kept even for a flat ring and a skipped penalty.
+abbrev pub Quad : Type 0
+Quad = ℕ × ℕ × ℕ × ℕ
+
+pub record Sources : Type 0 where
+  pub anchors : List ℕ
+  pub rings : List (List ℕ)
+  pub torsions : List Quad
+
+abbrev pub Checked : ℕ → List ℕ → Type 0
+Checked n [] = Unit
+Checked n (i ∷ xs) = (ltb i n ≡ true) × Checked n xs
+
+abbrev pub Cycles : ℕ → List (List ℕ) → Type 0
+Cycles n [] = Unit
+Cycles n (ids ∷ rest) = Checked n ids × Cycles n rest
+
+abbrev pub four : Quad → List ℕ
+four q = [ q.0, q.1, q.2, q.3 ]
+
+abbrev pub Quads : ℕ → List Quad → Type 0
+Quads n [] = Unit
+Quads n (q ∷ qs) = Checked n (four q) × Quads n qs
+
+abbrev pub Valid : List U.Input → Sources → Type 0
+Valid atoms src =
+    let n = U.count atoms in
+    Checked n src.anchors × Cycles n src.rings × Quads n src.torsions
+
+-- Positional bindings of parsed IDs to the local records. The store
+-- addresses do not appear in these premises.
+abbrev pub AnchorLink : List ℕ → List J.Anchor → Type 0
+AnchorLink [] [] = Unit
+AnchorLink (i ∷ ids) (x ∷ xs) = (i ≡ x.write.site) × AnchorLink ids xs
+AnchorLink _ _ = ⊥
+
+abbrev pub RingLink : List (List ℕ) → List J.Ring → Type 0
+RingLink [] [] = Unit
+RingLink (ids ∷ rest) (J.flat z ∷ xs) = RingLink rest xs
+RingLink (ids ∷ rest) (J.live t h hs ∷ xs) =
+    (ids ≡ H.addresses H.site (H.ring_ops (h ∷ hs))) × RingLink rest xs
+RingLink _ _ = ⊥
+
+abbrev pub QuadLink : List Quad → List S.Row → Type 0
+QuadLink [] [] = Unit
+QuadLink (q ∷ qs) (S.skipped ∷ rs) = QuadLink qs rs
+QuadLink (q ∷ qs) (S.active t ∷ rs) =
+    (q ≡ (t.a.index, t.b.index, t.c.index, t.d.index)) × QuadLink qs rs
+QuadLink _ _ = ⊥
+
+abbrev pub Bounded : ℕ → List ℕ → Type 0
+Bounded n [] = Unit
+Bounded n (i ∷ ids) = (i < n) × Bounded n ids
+
+pub member : (n i : ℕ) (ids : List ℕ) → Bounded n ids → I.Has i ids → i < n
+member n i [] bounds found = absurd found
+member n i (j ∷ ids) bounds (inl here) = omega (here, bounds.0)
+member n i (j ∷ ids) bounds (inr later) = member n i ids bounds.1 later
+
+pub checked : (n : ℕ) (ids : List ℕ) → Checked n ids → Bounded n ids
+checked n [] calls = tt
+checked n (i ∷ ids) calls = ((ltb-eq-true_iff i n).0 calls.0, checked n ids calls.1)
+
+pub append : (n : ℕ) (xs ys : List ℕ) → Bounded n xs → Bounded n ys → Bounded n (xs ++ ys)
+append n [] ys left right = right
+append n (x ∷ xs) ys left right = (left.0, append n xs ys left.1 right)
+
+pub anchors : (n : ℕ) (ids : List ℕ) (xs : List J.Anchor) →
+    Checked n ids → AnchorLink ids xs →
+    Bounded n (H.addresses H.site (H.anchor_ops (J.anchor_sites xs)))
+anchors n [] [] valid links = tt
+anchors n [] (x ∷ xs) valid links = absurd links
+anchors n (i ∷ ids) [] valid links = absurd links
+anchors n (i ∷ ids) (x ∷ xs) valid links =
+    (subst (λ j. j < n) links.0 ((ltb-eq-true_iff i n).0 valid.0),
+     anchors n ids xs valid.1 links.1)
+
+pub vertices : (n : ℕ) (xs ys : List H.Ring) →
+    Bounded n (H.addresses H.site (H.ring_ops xs)) →
+    Bounded n (H.addresses H.site (H.ring_ops ys)) →
+    Bounded n (H.addresses H.site (H.ring_ops (xs ++ ys)))
+vertices n [] ys left right = right
+vertices n (x ∷ xs) ys left right = (left.0, vertices n xs ys left.1 right)
+
+pub rings : (n : ℕ) (cycles : List (List ℕ)) (ys : List J.Ring) →
+    Cycles n cycles → RingLink cycles ys →
+    Bounded n (H.addresses H.site (H.ring_ops (J.ring_sites ys)))
+rings n [] [] valid links = tt
+rings n [] (y ∷ ys) valid links = absurd links
+rings n (ids ∷ rest) [] valid links = absurd links
+rings n (ids ∷ rest) (J.flat z ∷ ys) valid links = rings n rest ys valid.1 links
+rings n (ids ∷ rest) (J.live t h hs ∷ ys) valid links =
+    vertices n (h ∷ hs) (J.ring_sites ys) (subst (Bounded n) links.0 (checked n ids valid.0))
+        (rings n rest ys valid.1 links.1)
+
+abbrev pub strain_ids : List X.Entry → List ℕ
+strain_ids [] = []
+strain_ids (x ∷ xs) = x.index ∷ strain_ids xs
+
+pub penalties : (n : ℕ) (qs : List Quad) (rs : List S.Row) →
+    Quads n qs → QuadLink qs rs → Bounded n (strain_ids (S.entries rs))
+penalties n [] [] valid links = tt
+penalties n [] (r ∷ rs) valid links = absurd links
+penalties n (q ∷ qs) [] valid links = absurd links
+penalties n (q ∷ qs) (S.skipped ∷ rs) valid links = penalties n qs rs valid.1 links
+penalties n (q ∷ qs) (S.active t ∷ rs) valid links =
+    let upper = subst (λ v. Bounded n (four v)) links.0 (checked n (four q) valid.0) in
+    (upper.0, (upper.1.0, (upper.1.1.0, (upper.1.1.1.0, penalties n qs rs valid.1 links.1))))
+
+-- Inactive streams need no host binding. Bounds on the input itself
+-- still come from the complete parse, before the selected mode is known.
+abbrev pub BiasLink : T.Mode → Sources → List J.Anchor → List J.Ring → Type 0
+BiasLink T.off src xs ys = Unit
+BiasLink T.gaussian_mode src xs ys = AnchorLink src.anchors xs
+BiasLink T.align src xs ys = AnchorLink src.anchors xs × RingLink src.rings ys
+
+abbrev pub PenaltyLink : Bool → Sources → List S.Row → Type 0
+PenaltyLink false src rs = Unit
+PenaltyLink true src rs = QuadLink src.torsions rs
+
+pub selected : (atoms : List U.Input) (src : Sources) (mode : T.Mode)
+    (xs : List J.Anchor) (ys : List J.Ring) → Valid atoms src → BiasLink mode src xs ys →
+    Bounded (U.count atoms) (H.addresses H.site (H.anchors mode (J.anchor_sites xs))) ×
+    Bounded (U.count atoms) (H.addresses H.site (H.rings mode (J.ring_sites ys)))
+selected atoms src T.off xs ys valid link = (tt, tt)
+selected atoms src T.gaussian_mode xs ys valid link =
+    (anchors (U.count atoms) src.anchors xs valid.0 link, tt)
+selected atoms src T.align xs ys valid link =
+    (anchors (U.count atoms) src.anchors xs valid.0 link.0,
+     rings (U.count atoms) src.rings ys valid.1 link.1)
+
+pub weighted : (atoms : List U.Input) (src : Sources) (active : Bool) (rows : List S.Row) →
+    Valid atoms src → PenaltyLink active src rows →
+    Bounded (U.count atoms) (strain_ids (S.entries (H.penalties active rows)))
+weighted atoms src false rows valid link = tt
+weighted atoms src true rows valid link = penalties (U.count atoms) src.torsions rows valid.2 link
+
+-- The first two phases store at H.address. For strain the address is
+-- X.Entry.index, shared by X.next, X.Call and X.writes.
+abbrev pub addresses : List H.Op → List H.Op → List X.Entry → List ℕ
+addresses first second last =
+    (H.addresses H.address first ++ H.addresses H.address second) ++ strain_ids last
+
+pub stored : (n : ℕ) (g : X.Field) (xs : List H.Op) → H.Calls g xs →
+    Bounded n (H.addresses H.site xs) → Bounded n (H.addresses H.address xs)
+stored n g xs calls good = subst (Bounded n) (sym (H.routed g xs calls)) good
+
+-- The total mathematical field agrees with the incoming field outside
+-- the finite allocation. This holds at both intermediate cuts too.
+pub fixed : (n i : ℕ) (g : X.Field) (xs : List H.Op) (d : G.Coordinate) →
+    n ≤ i → Bounded n (H.addresses H.address xs) → H.final g xs d i ≡ g d i
+fixed n i g [] d high good = refl
+fixed n i g (x ∷ xs) d high good =
+    fixed n i (H.next g x) xs d high good.1 ∙
+    Z.frame (g d) (H.address x) (H.returned x d) i (λ same. omega (same, high, good.0))
+
+pub fixed_strain : (n i : ℕ) (g : X.Field) (es : List X.Entry) (d : G.Coordinate) →
+    n ≤ i → Bounded n (strain_ids es) → X.final g es d i ≡ g d i
+fixed_strain n i g [] d high good = refl
+fixed_strain n i g (x ∷ xs) d high good =
+    fixed_strain n i (X.next g x) xs d high good.1 ∙
+    Z.frame (g d) x.index (G.pick d x.out.4 x.out.5 x.out.6) i
+        (λ same. omega (same, high, good.0))
+
+abbrev pub Outside : ℕ → X.Field → List H.Op → List H.Op → List X.Entry → Type 0
+Outside n g first second last =
+    let h = H.final g first in let j = H.final h second in
+    (i : ℕ) (d : G.Coordinate) → n ≤ i →
+    (h d i ≡ g d i) × (j d i ≡ g d i) × (X.final j last d i ≡ g d i)
+
+pub outside : (n : ℕ) (g : X.Field) (first second : List H.Op) (last : List X.Entry) →
+    Bounded n (H.addresses H.address first) → Bounded n (H.addresses H.address second) →
+    Bounded n (strain_ids last) → Outside n g first second last
+outside n g first second last a b c i d high =
+    let h = H.final g first in let j = H.final h second in
+    let left = fixed n i g first d high a in
+    let middle = fixed n i h second d high b ∙ left in
+    (left, middle, fixed_strain n i j last d high c ∙ middle)
+
+pub tail : (atoms : List U.Input) (src : Sources) (mode : T.Mode) (s : Float) (m : ℚ)
+    (g : X.Field) (xs : List J.Anchor) (ys : List J.Ring) (z w : Float) (rows : List S.Row) →
+    let n = U.count atoms in let active = ne w zero in
+    let first = H.anchors mode (J.anchor_sites xs) in let second = H.rings mode (J.ring_sites ys) in
+    let last = S.entries (H.penalties active rows) in let ids = addresses first second last in
+    Valid atoms src → BiasLink mode src xs ys → PenaltyLink active src rows →
+    J.BiasCalls s m g (J.enabled_anchors mode xs) (J.enabled_rings mode ys) z →
+    Bounded n ids × ((i : ℕ) → I.Has i ids → i < n) × Outside n g first second last
+tail atoms src mode s m g xs ys z w rows valid bias torsions calls =
+    let n = U.count atoms in let active = ne w zero in
+    let first = H.anchors mode (J.anchor_sites xs) in let second = H.rings mode (J.ring_sites ys) in
+    let last = S.entries (H.penalties active rows) in let ids = addresses first second last in
+    let split = J.split mode s m g xs ys z calls in
+    let bounds = selected atoms src mode xs ys valid bias in
+    let a = stored n g first split.4 bounds.0 in
+    let b = stored n (H.final g first) second split.5 bounds.1 in
+    let c = weighted atoms src active rows valid torsions in
+    let ax = H.addresses H.address first in let by = H.addresses H.address second in
+    let full = append n (ax ++ by) (strain_ids last) (append n ax by a b) c in
+    (full, λ i. member n i ids full, outside n g first second last a b c)
+
+-- Identify the very same list in the independently replayed scalar
+-- write plan for each axis. Preserve multiplicity and order.
+abbrev pub targets : List Z.Write → List ℕ
+targets [] = []
+targets (x ∷ xs) = x.0 ∷ targets xs
+
+pub flatten : (xs ys : List Z.Write) →
+    targets (xs ++ ys) ≡ (targets xs ++ targets ys)
+flatten [] ys = refl
+flatten (x ∷ xs) ys = ap (λ ids. x.0 ∷ ids) (flatten xs ys)
+
+pub planned : (d : G.Coordinate) (xs : List H.Op) →
+    H.addresses H.site xs ≡ targets (H.writes d xs)
+planned d [] = refl
+planned d (x ∷ xs) = ap (λ ids. H.site x ∷ ids) (planned d xs)
+
+pub strain_plan : (w : Float) (d : G.Coordinate) (es : List X.Entry) →
+    strain_ids es ≡ targets (X.writes w d es)
+strain_plan w d [] = refl
+strain_plan w d (x ∷ xs) = ap (λ ids. x.index ∷ ids) (strain_plan w d xs)
+
+pub replay : (s : Float) (m : ℚ) (g : X.Field) (mode : T.Mode)
+    (xs : List J.Anchor) (ys : List J.Ring) (z w : Float) (rows : List S.Row) →
+    let a = H.anchors mode (J.anchor_sites xs) in let b = H.rings mode (J.ring_sites ys) in
+    let rs = H.penalties (ne w zero) rows in
+    J.BiasCalls s m g (J.enabled_anchors mode xs) (J.enabled_rings mode ys) z →
+    (d : G.Coordinate) →
+    addresses a b (S.entries rs) ≡ targets ((H.writes d a ++ H.writes d b) ++ S.increments w d rs)
+replay s m g mode xs ys z w rows calls d =
+    let a = H.anchors mode (J.anchor_sites xs) in let b = H.rings mode (J.ring_sites ys) in
+    let rs = H.penalties (ne w zero) rows in
+    let split = J.split mode s m g xs ys z calls in
+    let first = H.routed g a split.4 ∙ planned d a in
+    let second = H.routed (H.final g a) b split.5 ∙ planned d b in
+    let last = strain_plan w d (S.entries rs) ∙ ap targets (S.history w d rs) in
+    let prefix = ap (λ ids. ids ++ H.addresses H.address b) first ∙
+        ap (λ ids. targets (H.writes d a) ++ ids) second ∙ sym (flatten (H.writes d a) (H.writes d b)) in
+    let before = H.writes d a ++ H.writes d b in
+    ap (λ ids. ids ++ strain_ids (S.entries rs)) prefix ∙
+    ap (λ ids. targets before ++ ids) last ∙ sym (flatten before (S.increments w d rs))
+
+-- Reader::id enforces a strict upper bound. A valid but different
+-- parsed ID cannot stand in for the out-of-range target above.
+pub refuted : (t : J.Score) →
+    let x : J.Anchor = record { score = t; write = bad } in
+    (¬ Checked 1 [ 1 ]) × Checked 1 [ 0 ] × (¬ AnchorLink [ 0 ] [ x ])
+refuted t = (λ h. false≢true h.0, (refl, tt), λ h. false≢true (ap (eqb 1) h.0))
+
+pub empty : (xs : List J.Anchor) (ys : List J.Ring) (rs : List S.Row) →
+    let first = H.anchors T.off (J.anchor_sites xs) in
+    let second = H.rings T.off (J.ring_sites ys) in
+    let last = S.entries (H.penalties (ne (neg zero) zero) rs) in
+    (addresses first second last ≡ []) × Bounded 0 (addresses first second last)
+empty xs ys rs = (refl, tt)
+
+abbrev atom : ℕ → U.Input
+atom k = (k, (zero, zero, zero))
+
+abbrev roster : List U.Input
+roster = [ atom 1, atom 1, atom 1, atom 1, atom 0 ]
+
+abbrev source : Sources
+source = record { anchors = [ 4 ]; rings = [ [ 4, 3, 2, 1, 0 ], [ 0, 1, 2, 3, 4 ] ];
+    torsions = [ (4, 2, 1, 0), (1, 2, 3, 4) ] }
+
+abbrev candidate : J.Anchor
+candidate = record { score = J.score (J.flat zero);
+    write = record { site = 4; stored = 4; increment = λ d. zero; target = λ d. (𝟘, 𝟘);
+        cap = λ d. Q.𝟘; out = λ d. zero } }
+
+abbrev vertex : ℕ → H.Ring
+vertex i = record { site = i; stored = i; shared = λ d. zero;
+    tangent = λ d. zero; chord = λ d. zero; out = λ d. (zero, zero, zero) }
+
+abbrev cycles : List J.Ring
+cycles = [ J.flat zero, J.live (J.score (J.flat zero)) (vertex 0) [ vertex 1, vertex 2, vertex 3, vertex 4 ] ]
+
+abbrev point : ℕ → S.Site
+point i = record { index = i; jac = λ d. zero; slope = λ d. (𝟘, 𝟘); bound = λ d. Q.𝟘;
+    out = (zero, zero, zero, zero, zero, zero, zero) }
+
+abbrev torsion : S.Term
+torsion = record { energy = zero; value = (𝟘, 𝟘); total = zero; rate = zero; derivative = (𝟘, 𝟘);
+    a = point 1; b = point 2; c = point 3; d = point 4 }
+
+abbrev journal : List S.Row
+journal = [ S.skipped, S.active torsion ]
+
+head : List ℕ → ℕ
+head [] = 0
+head (i ∷ ids) = i
+
+-- The wrong source IDs all pass the numeric guard. Occurrence binding
+-- still rejects a substituted live cycle or fourth penalty atom.
+pub substitution :
+    let ids = [ 4, 3, 2, 1, 0 ] in let q : Quad = (1, 2, 3, 0) in
+    Cycles 5 [ ids, ids ] × Quads 5 [ q ] ×
+    (¬ RingLink [ ids, ids ] cycles) × (¬ QuadLink [ q ] [ S.active torsion ])
+unfolding head
+substitution =
+    let ok : Checked 5 [ 4, 3, 2, 1, 0 ] = (refl, (refl, (refl, (refl, (refl, tt))))) in
+    ((ok, (ok, tt)), ((refl, (refl, (refl, (refl, tt)))), tt),
+     λ bad. false≢true (ap (λ ids. eqb 0 (head ids)) bad.0),
+     λ bad. false≢true (ap (λ q. eqb 4 q.3) bad.0))
+
+vertex_receipt : (i : ℕ) (d : G.Coordinate) → H.Receipt (H.ring (vertex i)) d zero
+unfolding tests val computes
+vertex_receipt i d =
+    (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt), (refl, refl, refl))
+
+-- All vertices have zero gradient. The kind-zero last site is visited
+-- once in each stage. The flat cycle and skipped penalty add no stores.
+pub witness :
+    let g : X.Field = λ d i. zero in
+    let a = H.anchors T.align (J.anchor_sites [ candidate ]) in
+    let b = H.rings T.align (J.ring_sites cycles) in
+    let c = S.entries (H.penalties (ne unit zero) journal) in
+    let ids = addresses a b c in
+    (ids ≡ [ 4, 0, 1, 2, 3, 4, 1, 2, 3, 4 ]) ×
+    Bounded (U.count roster) ids × Outside (U.count roster) g a b c ×
+    ((d : G.Coordinate) → ids ≡ targets ((H.writes d a ++ H.writes d b) ++ S.increments unit d journal))
+unfolding tests val computes
+witness =
+    let g : X.Field = λ d i. zero in
+    let valid : Valid roster source =
+        ((refl, tt), ((refl, (refl, (refl, (refl, (refl, tt))))),
+                     ((refl, (refl, (refl, (refl, (refl, tt))))), tt)),
+         ((refl, (refl, (refl, (refl, tt)))), ((refl, (refl, (refl, (refl, tt)))), tt))) in
+    let z : E.Estimate zero 𝟘 𝟘 = (E.start.0.0, E.start.1) in
+    let anchor : J.AnchorCalls zero Q.𝟘 g [ candidate ] =
+        ((refl, z, tt), (refl, λ d. (z, tt, tt, refl)), tt) in
+    let h = H.final g (H.anchor_ops (J.anchor_sites [ candidate ])) in
+    let vertices : H.Calls h (H.ring_ops (J.ring_sites cycles)) =
+        ((refl, vertex_receipt 0), ((refl, vertex_receipt 1), ((refl, vertex_receipt 2),
+         ((refl, vertex_receipt 3), ((refl, vertex_receipt 4), tt))))) in
+    let calls : J.BiasCalls zero Q.𝟘 g [ candidate ] cycles zero =
+        (anchor, refl, tt, (tt, (refl, z, tt), (vertices, (refl, z, tt), tt))) in
+    let facts = tail roster source T.align zero Q.𝟘 g [ candidate ] cycles zero unit journal
+        valid ((refl, tt), (refl, tt)) (refl, tt) calls in
+    (refl, facts.0, facts.2, replay zero Q.𝟘 g T.align [ candidate ] cycles zero unit journal calls)

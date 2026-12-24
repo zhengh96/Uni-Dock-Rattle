@@ -1,0 +1,145 @@
+-- Exact real inputs here mean the represented energy, rate and Jacobian
+-- words. The model for producing those inputs is outside this result.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralSeries as S
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.StrainFields as A
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSweep as X
+from Physics use product, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ◌-◌, ◌≤◌
+from std.List use List, [], ◌∷◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub exact : Float → F.Ref
+exact x = (rat (val x), rat Q.𝟘)
+
+abbrev pub Checked : Float → Type 0
+Checked x = Good x × (Q.abs (val x - val x) ≤ Q.𝟘)
+
+pub track : (x : Float) → Checked x → F.Tracks x (exact x)
+track x h = (h.0, E.lift x (val x) Q.𝟘 h.1)
+
+pub record Cell : Type 0 where
+  pub word : Float
+  pub valid : Checked word
+
+abbrev pub cell : (x : Float) → Checked x → Cell
+cell x h = record { word = x; valid = h }
+
+abbrev Tuple : Type 0
+Tuple = Float × Float × Float
+
+abbrev pub Vector : Type 0
+Vector = Cell × Cell × Cell
+
+abbrev select : G.Coordinate → Vector → Cell
+select G.first v = v.0
+select G.second v = v.1
+select G.third v = v.2
+
+abbrev pub initial : (ℕ → Vector) → X.Field
+initial cells a i = (select a (cells i)).word
+
+abbrev prior : X.Field → X.Reference
+prior g a i = exact (g a i)
+
+abbrev pub site : ℕ → Tuple → Tuple → N.strain_write_result → R.Site
+site i j old out =
+    let jac : G.Coordinate → Float = λ a. G.pick a j.0 j.1 j.2 in
+    record { index = i; jac = jac; slope = λ a. exact (jac a);
+        bound = λ a. Q.abs (val (G.pick a old.0 old.1 old.2)); out = out }
+
+abbrev pub term : Float → Float → Float → R.Site → R.Site → R.Site → R.Site → R.Term
+term energy total rate a b c d =
+    record { energy = energy; total = total; value = exact energy;
+        rate = rate; derivative = exact rate; a = a; b = b; c = c; d = d }
+
+abbrev Component : X.Field → X.Entry → G.Coordinate → Type 0
+Component g e a =
+    F.Tracks (e.jac a) (e.slope a) × (Q.abs (val (g a e.index)) ≤ e.bound a) ×
+    A.Space e.out.0 (e.jac a) (G.pick a e.out.1 e.out.2 e.out.3) (e.bound a)
+
+pub axes : (g : X.Field) (e : X.Entry) →
+    Component g e G.first → Component g e G.second → Component g e G.third →
+    (a : G.Coordinate) → Component g e a
+axes g e x y z G.first = x
+axes g e x y z G.second = y
+axes g e x y z G.third = z
+
+-- Preserve the original magnitude recursion. Two closed rational
+-- comparisons check a short dyadic representation of the next state.
+pub cap : (m n next : Q.ℚ) (x : Float) → m ≡ n → E.Room n x →
+    E.advance n x ≤ next → next ≤ E.advance n x →
+    E.Room m x × (E.advance m x ≡ next)
+cap m n next x prefix room upper lower =
+    (subst (λ a. E.Room a x) (sym prefix) room,
+     ap (λ a. E.advance a x) prefix ∙ ≤_antisymm _ _ upper lower)
+
+-- A rounded product cannot identify its operands. Keep the directly
+-- sampled words apart from the three reconstructed products at each site.
+abbrev Destination : Type 0
+Destination = ℕ × Tuple × Float × Tuple
+
+abbrev saved : R.Site → Destination
+saved s =
+    (s.index, (s.jac G.first, s.jac G.second, s.jac G.third),
+     s.out.0, (s.out.4, s.out.5, s.out.6))
+
+abbrev pub Event : Type 0
+Event = Float × Float × Float × Float × Destination × Destination × Destination × Destination
+
+abbrev pub log : Float → List D.Decision → List Event
+log prior [] = []
+log prior (D.drop f ∷ ds) = log prior ds
+log prior (D.take f t ∷ ds) =
+    (prior, t.energy, t.total, t.rate, saved t.a, saved t.b, saved t.c, saved t.d) ∷
+    log t.total ds
+
+abbrev pub Result : D.Points → List S.Key → List D.Decision → List Event → Float → Float →
+    N.strain_finish_result → X.Field → Type 0
+Result x keys ds events w old r g =
+    let rs = D.rows ds in let es = R.entries rs in
+    let sum = E.final zero (R.scores rs) in
+    (log zero ds ≡ events) × S.Reference x keys rs × D.Correct ds × (sum ≡ full zero (D.energies ds)) ×
+    (r.0 ≡ product w sum) ×
+    A.Add old r.0 r.1 (Q.abs (val old)) (exact old)
+        (A.target w sum (exact w) (A.subtotal (R.scores rs))) ×
+    ((a : G.Coordinate) (i : ℕ) →
+        (X.final g es a i ≡ Z.fold (g a i) (Z.history i (D.changes w a ds))) ×
+        F.Tracks (X.final g es a i) (X.reference w (exact w) (prior g) es a i))
+
+pub close : (x : D.Points) (keys : List S.Key) (ds : List D.Decision) (events : List Event)
+    (w old : Float) (r : N.strain_finish_result) (cells : ℕ → Vector) →
+    let g = initial cells in let rs = D.rows ds in
+    log zero ds ≡ events → (D.Calls x ds × S.Reference x keys rs) →
+    R.Receipts w g zero Q.𝟘 rs → Checked w → Checked old →
+    Q.abs (val old) ≤ Q.abs (val old) →
+    A.Room w (E.final zero (R.scores rs)) → E.Room (Q.abs (val old)) r.0 →
+    N.strain_finish old w (E.final zero (R.scores rs)) r →
+    Result x keys ds events w old r g
+close x keys ds events w old r cells identity order receipts weight incoming bound space room post =
+    let g = initial cells in
+    let field : X.Matches g (prior g) = λ a i. track (g a i) (select a (cells i)).valid in
+    let h = D.finish x ds w old r (exact w) (exact old) (Q.abs (val old)) g (prior g)
+        order.0 receipts (track w weight) ((incoming.0, bound), (track old incoming).1)
+        field space room post in
+    (identity, order.1, h.0, h.1, h.2, h.3, h.4)
+
+abbrev pub End : X.Field → List D.Decision → ℕ → Tuple → Type 0
+End g ds i p =
+    let z = X.final g (R.entries (D.rows ds)) in
+    (z G.first i ≡ p.0) × (z G.second i ≡ p.1) × (z G.third i ≡ p.2)

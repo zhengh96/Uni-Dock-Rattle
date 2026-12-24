@@ -1,0 +1,42 @@
+-- The gap has a kink at zero. Its square admits the same quadratic
+-- remainder bound on either side and for a step across the contact.
+from DockRoundoff.Repulsion use gap, penalty, radial
+from RattleFloats.Proofs.Real use of_abs_le
+from RattleFloats.Solve.Real use atom, follows, lin, square, ◌&◌, ◌✕◌
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌≤±◌, ◌≤◌
+from reals.Field.FieldLaws use min-eq_left, min-eq_right
+from reals.Field.Size use ≤_cases, ≤±-abs, ≤±-mul, ≤±_stable
+from reals.Rational.Rat use nat
+
+remainder : (x y : ℝ)
+    → gap y * gap y - gap x * gap x - (y - x) * (rat (nat 2) * gap x) ≤± (y - x) * (y - x)
+remainder x y =
+    let a = square (y - x) in
+    ≤_cases x 𝟘 (≤±_stable _ _)
+      (λ left. ≤_cases y 𝟘 (≤±_stable _ _)
+        (λ below. rw (min-eq_left ℝ x 𝟘 left, min-eq_left ℝ y 𝟘 below)
+          (lin a (reify atom) unfold follows in tt, lin a (reify atom) unfold follows in tt))
+        (λ above.
+          let h = square x & square y & (left ✕ above) in
+          rw (min-eq_left ℝ x 𝟘 left, min-eq_right ℝ y 𝟘 above)
+            (lin h (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt)))
+      (λ right. ≤_cases y 𝟘 (≤±_stable _ _)
+        (λ below.
+          let h = square x & square y & (right ✕ below) in
+          rw (min-eq_right ℝ x 𝟘 right, min-eq_left ℝ y 𝟘 below)
+            (lin h (reify atom) unfold follows in tt, lin h (reify atom) unfold follows in tt))
+        (λ above. rw (min-eq_right ℝ x 𝟘 right, min-eq_right ℝ y 𝟘 above)
+          (lin a (reify atom) unfold follows in tt, lin a (reify atom) unfold follows in tt)))
+
+-- For |w| ≤ 1, choosing δ = ε suffices in the two-sided definition.
+pub overlap_derivative : (d w : ℝ) → abs w ≤ 𝟙
+    → DerivAt {1, 0} (λ y (_ : Unit). penalty y w) d tt (radial d w)
+overlap_derivative d w bound ε positive =
+    ∣ (ε, positive, λ y _ near.
+        let weighted = ≤±-mul _ _ _ _ (of_abs_le w 𝟙 bound) (remainder d y) in
+        let step = (≤±-mul _ _ _ _ near (≤±-abs (y - d))).1 in
+        (lin (weighted & step) (reify atom) unfold follows in tt,
+         lin (weighted & step) (reify atom) unfold follows in tt)) ∣₁

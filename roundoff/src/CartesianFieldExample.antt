@@ -1,0 +1,90 @@
+-- A masked first site and a nonzero second-site wall. A long x interval
+-- makes the grid index guard fail while the endpoint is finite.
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianFieldError as X
+use DockRoundoff.CartesianFieldSweep as F
+use DockRoundoff.CartesianGridConcrete as C
+use DockRoundoff.CartesianGridRead as T
+use DockRoundoff.CartesianGridSource as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as L
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianStepRow as Y
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallArithmetic as M
+use DockRoundoff.CartesianWallAxis as W
+use DockRoundoff.CartesianWallJointExamples as H
+use DockRoundoff.CartesianWallRows as R
+use DockRoundoff.CartesianWriteRows as V
+use DockRoundoff.GradientChain as G
+from Prim.Native.Nat use ℕ
+from Physics use scaled, shifted, zero
+use Rattle.core.specs.Numbers.Int.Conversions as Conversion
+from RattleFloats.Ieee use Float, fin, neg
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use computes, 𝟘
+from std.Bool use false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev low : Float
+low = fin true 1 (pos 13)
+
+abbrev box : T.Pocket
+box = record { low = (low, neg H.one, neg H.one); high = (H.one, H.one, H.one) }
+
+abbrev failed : C.Axis
+failed =
+    let x = (T.endpoint box).0 in let o = (T.origin box).0 in
+    record { scale = (scaled x o, shifted x o);
+             index = (false, Conversion.float_as_unsigned 32 (shifted x o)) }
+
+abbrev axes : S.Axes
+axes = record { x = failed; y = failed; z = failed }
+
+abbrev config : B.Setup
+config = record {
+    model = H.model; pocket = box; atoms = [ (0, R.point H.model 0) ]; answers = λ j. (false, false, false);
+    calls = record { end = axes; receptor = λ j. axes; ligand = λ i. axes } }
+
+abbrev sites : List U.Input
+sites = (0, R.point H.model 0) ∷ (2, R.point H.model 1) ∷ []
+
+abbrev ids : List ℕ
+ids = I.indices 0 (L.mask sites)
+
+abbrev journal : B.Journals config ids
+journal = ((M.slope, tt), tt)
+
+safe : (extra : K.Extra) (axis : G.Coordinate) →
+    F.Safe axis config H.out extra (λ a i. 𝟘) (λ a. V.cleared) ids journal
+unfolding tests val computes
+safe extra G.first = (tt, (tt, tt), tt)
+safe extra G.second = (tt, (tt, tt), tt)
+safe extra G.third = (tt, (tt, tt), tt)
+
+pub masked : (a : D.Atoms) (extra : K.Extra) (replies : A.Replies) (routes : Y.Routes) →
+    let fs = B.actual_frames config ids journal in
+    let field = V.run G.first V.cleared (O.blocks fs H.out extra) in
+    (ids ≡ [ 1 ]) × (O.terminal zero fs ≡ M.slope) ×
+    (field 0 ≡ zero) × (field 1 ≡ M.slope) ×
+    X.Matches field (F.expected G.first config H.out extra (λ axis i. 𝟘)
+        (λ axis. V.cleared) F.initial ids journal)
+unfolding tests val computes
+masked a extra replies routes =
+    let reached : B.Reached config ids = λ i selected.
+        ((λ available. ((((tt, tt), tt), ((tt, tt), tt), (refl, refl), (refl, refl)),
+           λ next. absurd (false≢true next))), (λ end size. tt), λ built. absurd (false≢true built)) in
+    let ax : W.Domain H.site.x low H.one =
+        (((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), tt) in
+    let ay : W.Domain zero (neg H.one) H.one =
+        (((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), tt) in
+    let proved = F.sweep config sites a H.out extra false replies routes (λ axis i. 𝟘) journal
+        (refl, (refl, tt)) ((refl, tt), (λ bad. absurd (false≢true bad), tt)) reached (((ax, ay, ay), (refl, refl, refl, refl)), refl, tt)
+        (tt, tt, tt, tt, tt) (safe extra) (tt, tt) in
+    (refl, refl, refl, refl, proved.4 G.first)

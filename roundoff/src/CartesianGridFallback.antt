@@ -1,0 +1,57 @@
+-- The two paths in Receptor::candidate_row return the source list or the
+-- selected bucket. A successful empty bucket keeps its success flag.
+from Prim.Native.Nat use ℕ, ◌≤◌
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianIndices as I
+from std.Bool use Bool, cond, false, true
+from std.List use []
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub bucket : D.Source → F.Bucket → ℕ → F.Bucket
+bucket s js i =
+    O.bucket (D.shape s) (λ j. D.point (s.receptor j)) (D.point (s.ligand i)) js []
+
+abbrev pub result : D.Source → F.Bucket → ℕ → F.Bucket × Bool
+result s js i = (O.lookup (D.shape s) (D.layout s js) i js, D.found s js i)
+
+denied : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+denied false h = refl
+denied true h = absurd (h refl)
+
+pub fallback : (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → ¬ D.Success s js i → result s js i ≡ (js, false)
+fallback s js i fail =
+    let off = denied (D.found s js i) (λ on. fail ((D.found_iff s js i).0 on)) in
+    ap (λ b. (cond b (bucket s js i) js, b)) off
+
+pub build_failure : (s : D.Source) (js : F.Bucket)
+    → ¬ D.Buildable s js → (i : ℕ) → result s js i ≡ (js, false)
+build_failure s js fail i = fallback s js i (λ h. fail h.0)
+
+-- Even a failure after earlier pushes discards the *whole* grid.
+pub bad_receptor : (s : D.Source) (js : F.Bucket) (j : ℕ)
+    → I.Has j js → ¬ D.Usable (D.shape s) (s.receptor j)
+    → (i : ℕ) → result s js i ≡ (js, false)
+bad_receptor s js j member bad =
+    build_failure s js (λ table. bad (table.2 j member))
+
+pub bad_query : (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → ¬ D.Usable (D.shape s) (s.ligand i) → result s js i ≡ (js, false)
+bad_query s js i bad = fallback s js i (λ h. bad h.1)
+
+pub selected : (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → D.Success s js i → result s js i ≡ (bucket s js i, true)
+selected s js i hit =
+    ap (λ b. (cond b (bucket s js i) js, b)) ((D.found_iff s js i).1 hit)
+
+pub empty_hit : (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → D.Success s js i → bucket s js i ≡ [] → result s js i ≡ ([], true)
+empty_hit s js i hit empty = selected s js i hit ∙ ap (λ xs. (xs, true)) empty
+
+-- The 65536 limit applies only to successful builds.
+pub success_size : (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → D.Success s js i → O.size (result s js i).0 ≤ 65536
+success_size s js i ok =
+    O.bucket_limit (D.shape s) (D.layout s js) i js (D.query_inside s js i) ok.0.1

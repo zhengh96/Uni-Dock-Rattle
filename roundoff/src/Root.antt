@@ -1,0 +1,42 @@
+-- The binary64 square root is the rounding of a rational enclosed
+-- within one root_slack of the mathematical square root.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Optimization use Bounded
+from Physics use radius
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, in_range, sqrt-fits
+from RattleFloats.Proofs.FloatOps use root_nonneg, root_squares, root_to_round_near, sqrt_val
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use fl, root, root_to_round, val
+from reals.Rational.Rat use abs, computes, nat, ℚ, 𝟘, ◌+◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg, ≤_of_squares
+
+upper_root : (x : ℚ) → 𝟘 ≤ x → x ≤ nat 1046529 → root x ≤ nat 1023
+upper_root x nonnegative small =
+    ≤_of_squares ℚ_algebra _ _ (unfold computes in tt)
+        (lin ((root_squares x nonnegative).0 & small) (reify atom) unfold follows in tt)
+
+abbrev pub Interval : ℚ → ℚ → Type 0
+Interval x y = (y ≤ root x + bit 42) × (root x ≤ y + bit 42)
+
+pub rounded_root : (x : Float) → Good x → 𝟘 ≤ val x → val x ≤ nat 1046529
+    → Bounded (radius x) (nat 1024) × (𝟘 ≤ val (radius x)) × Interval (val x) (val (radius x))
+rounded_root x valid pos small =
+    let a = val x in
+    let b = root_to_round a in
+    let p = root_to_round_near a in
+    let h = root_nonneg a & upper_root a pos small & p in
+    let bp : 𝟘 ≤ b = lin h (reify atom) unfold follows in tt in
+    let sz = abs_of_nonneg ℚ_algebra b bp in
+    let bounded : abs b ≤ nat (2 ^ 1020) = lin (h & sz) (reify atom) unfold follows in tt in
+    let y = fl binary64 b in
+    let nonnegative = fl_nonneg binary64 b bp in
+    let limits = h & sz & fl_error binary64 b & abs_of_nonneg ℚ_algebra y nonnegative in
+    let info = sqrt_val binary64 x valid.0 pos (in_range b bounded) in
+    let good : Good (radius x) = (info.0, sqrt-fits binary64 x) in
+    ((good, rw info.1 (lin limits (reify atom) unfold follows in tt)),
+     rw info.1 nonnegative,
+     rw info.1 (lin limits (reify atom) unfold follows in tt, lin limits (reify atom) unfold follows in tt))

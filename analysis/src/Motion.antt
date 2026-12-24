@@ -1,0 +1,95 @@
+-- Pairings for the rigid and torsional coordinate transformations in pose.rs.
+from DockAnalysis.Geometry use Vector, dot
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, ◌*◌, ◌+◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev pub cross : Vector → Vector → Vector
+cross u v = (u.1 * v.2 + neg (u.2 * v.1),
+             u.2 * v.0 + neg (u.0 * v.2),
+             u.0 * v.1 + neg (u.1 * v.0))
+
+abbrev plus : Vector → Vector → Vector
+plus u v = (u.0 + v.0, u.1 + v.1, u.2 + v.2)
+
+abbrev scale : ℝ → Vector → Vector
+scale a v = (a * v.0, a * v.1, a * v.2)
+
+-- For angular velocity u, atom offset v and Cartesian gradient g.
+pub torque : (u v g : Vector) → dot g (cross u v) ≡ dot u (cross v g)
+torque u v g = triple u.0 u.1 u.2 v.0 v.1 v.2 g.0 g.1 g.2
+  where
+    triple : (a b c d e f g h i : ℝ)
+      → dot (g,h,i) (cross (a,b,c) (d,e,f)) ≡ dot (a,b,c) (cross (d,e,f) (g,h,i))
+    triple = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+dot_sum : (u v w : Vector) → dot u (plus v w) ≡ dot u v + dot u w
+dot_sum u v w = law u.0 u.1 u.2 v.0 v.1 v.2 w.0 w.1 w.2
+  where
+    law : (a b c d e f g h i : ℝ)
+      → dot (a,b,c) (plus (d,e,f) (g,h,i)) ≡ dot (a,b,c) (d,e,f) + dot (a,b,c) (g,h,i)
+    law = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub Mobile : Type 1
+Mobile = List (Vector × Vector)
+
+abbrev pub moments : Mobile → Vector
+moments [] = (𝟘,𝟘,𝟘)
+moments (p ∷ rest) = plus (cross p.0 p.1) (moments rest)
+
+abbrev pub work : Vector → Mobile → ℝ
+work u [] = 𝟘
+work u (p ∷ rest) = dot p.1 (cross u p.0) + work u rest
+
+pub project : (u : Vector) (atoms : Mobile) → work u atoms ≡ dot u (moments atoms)
+project u [] = zero u.0 u.1 u.2
+  where
+    zero : (a b c : ℝ) → 𝟘 ≡ dot (a,b,c) (𝟘,𝟘,𝟘)
+    zero = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+project u (p ∷ rest) =
+    rw (torque u p.0 p.1, project u rest, dot_sum u (cross p.0 p.1) (moments rest)) refl
+
+-- P = I + a [w]x + b [w]x². This applies both to Rodrigues' formula
+-- and to the left Jacobian with their respective scalar coefficients.
+abbrev pub turn : Vector → ℝ → ℝ → Vector → Vector
+turn w a b v = plus v (plus (scale a (cross w v)) (scale b (cross w (cross w v))))
+
+pub adjoint : (w v g : Vector) (a b : ℝ)
+    → dot g (turn w a b v) ≡ dot (turn w (neg a) b g) v
+adjoint w v g a b = law w.0 w.1 w.2 v.0 v.1 v.2 g.0 g.1 g.2 a b
+  where
+    law : (i j k x y z p q r a b : ℝ)
+      → dot (p,q,r) (turn (i,j,k) a b (x,y,z)) ≡ dot (turn (i,j,k) (neg a) b (p,q,r)) (x,y,z)
+    law = over (algebra ℝ) 11 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+dot_comm : (a b : Vector) → dot a b ≡ dot b a
+dot_comm a b = law a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    law : (a b c d e f : ℝ) → dot (a,b,c) (d,e,f) ≡ dot (d,e,f) (a,b,c)
+    law = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+-- If the angular velocity of the frame is J(w) v, the Cartesian
+-- directional derivative is the pairing of v with J(w)^T times the torque.
+pub pullback : (w v : Vector) (a b : ℝ) (atoms : Mobile)
+    → work (turn w a b v) atoms ≡ dot (turn w (neg a) b (moments atoms)) v
+pullback w v a b atoms =
+    project (turn w a b v) atoms ∙ dot_comm _ _ ∙ adjoint w v (moments atoms) a b
+
+-- The exact residual also covers approximate coefficients. At coefficient
+-- values obeying a² + b² |w|² = 2 b, the squared length is unchanged.
+pub norm_residual : (w v : Vector) (a b : ℝ)
+    → dot (turn w a b v) (turn w a b v)
+      ≡ dot v v + (a * a + b * b * dot w w + neg (b + b)) * dot (cross w v) (cross w v)
+norm_residual w v a b = law w.0 w.1 w.2 v.0 v.1 v.2 a b
+  where
+    law : (i j k x y z a b : ℝ)
+      → let w : Vector = (i,j,k) in let v : Vector = (x,y,z) in
+        dot (turn w a b v) (turn w a b v)
+        ≡ dot v v + (a * a + b * b * dot w w + neg (b + b)) * dot (cross w v) (cross w v)
+    law = over (algebra ℝ) 8 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)

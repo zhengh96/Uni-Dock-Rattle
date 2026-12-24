@@ -1,0 +1,58 @@
+-- A closed affine segment suffices. At a face the transferred slope
+-- supports the wall but need not be the equality branch's chosen zero.
+use DockRoundoff.CartesianWallMath as M
+use DockRoundoff.CartesianWallOperand as P
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CentroidTransfer as V
+use DockRoundoff.GradientChain as G
+from RattleFloats.Proofs.Real use of_abs_le
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, 𝟘, ◌+◌, ◌-◌, ◌≤◌
+from std.Logic use inl, inr, ◌⊎◌
+
+abbrev pub Segment : ℝ → ℝ → ℝ → ℝ → Type 0
+Segment x lo hi d =
+    (x + d ≤ lo) ⊎ (((lo ≤ x - d) × (x + d ≤ hi)) ⊎ (hi ≤ x - d))
+
+abbrev pub Stable : P.Triple → P.Triple → P.Triple → V.Point → Type 0
+Stable p lo hi d = (i : G.Coordinate) →
+    let l = V.at_word lo i in let h = V.at_word hi i in
+    (l ≤ h) × Segment (V.at_word p i) l h (d i)
+
+-- Both ends of the reflected chord have a common supporting slope.
+-- Adding their inequalities at x cancels the two opposite displacements.
+pub balance : (x a lo hi d : ℝ) → abs (x - a) ≤ d → lo ≤ hi → Segment x lo hi d →
+    M.energy a lo hi + M.energy (x + (x - a)) lo hi ≤ M.energy x lo hi + M.energy x lo hi
+balance x a lo hi d near ordered (inl left) =
+    let bounds = of_abs_le _ _ near & left in
+    let A = M.below a lo hi ordered (lin bounds (reify atom) unfold follows in tt) in
+    let R = M.below (x + (x - a)) lo hi ordered (lin bounds (reify atom) unfold follows in tt) in
+    lin (A.1 x & R.1 x) (reify atom) unfold follows in tt
+balance x a lo hi d near ordered (inr (inl middle)) =
+    let bounds = of_abs_le _ _ near & middle.0 & middle.1 in
+    let A = M.inside a lo hi
+        (lin bounds (reify atom) unfold follows in tt)
+        (lin bounds (reify atom) unfold follows in tt) in
+    let R = M.inside (x + (x - a)) lo hi
+        (lin bounds (reify atom) unfold follows in tt)
+        (lin bounds (reify atom) unfold follows in tt) in
+    lin (A.1 x & R.1 x) (reify atom) unfold follows in tt
+balance x a lo hi d near ordered (inr (inr right)) =
+    let bounds = of_abs_le _ _ near & right in
+    let A = M.above a lo hi ordered (lin bounds (reify atom) unfold follows in tt) in
+    let R = M.above (x + (x - a)) lo hi ordered (lin bounds (reify atom) unfold follows in tt) in
+    lin (A.1 x & R.1 x) (reify atom) unfold follows in tt
+
+pub stable : (p lo hi : P.Triple) (a d : V.Point) (g : W.Point) →
+    V.Close (V.at_word p) a d → P.Subgradient p lo hi (V.target lo hi (V.at_word p)) g →
+    Stable p lo hi d → V.Approx lo hi a g 𝟘
+stable p lo hi a d g near plane safe =
+    let x = V.at_word p in
+    let r : V.Point = λ i. x i + (x i - a i) in
+    let axis = λ (i : G.Coordinate). balance (x i) (a i) (V.at_word lo i) (V.at_word hi i)
+        (d i) (near i) (safe i).0 (safe i).1 in
+    let chord = axis G.first & axis G.second & axis G.third in
+    let reflected = plane (r G.first) (r G.second) (r G.third) in
+    λ u v w. lin (chord & reflected & plane u v w) (reify atom) unfold follows in tt

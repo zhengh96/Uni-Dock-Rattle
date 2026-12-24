@@ -1,0 +1,369 @@
+-- The squared test uses the local offset and tolerance on the closed first quadrant.
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ℝ_algebra, ◌&◌, ◌✕◌
+from reals.Analysis.Deriv use Deriv, constant, minus, monotone, plus, same, scaled
+from reals.Analysis.Pi use In-π/2, sin-Increasing, sin-π/2, π/2
+from reals.Analysis.Root use Increasing-mono
+from reals.Analysis.Series use divided, divided-zero, divided_deriv, factorial, factorial-inv, over_factorial
+from reals.Analysis.Trig use
+    cos, cos-add, cos-zero, cos_deriv, cos_size, pythagoras, sin, sin-add, sin-sub, sin-zero, sin_deriv, sin_lipschitz
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use In, neg, whole, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, ◌≤±◌
+from reals.Field.FieldLaws use
+    <_of_gap, <_of_<_of_≤, add-zero, mul-pos, mul-zero, mul_assoc, mul_nonneg, not-lt_of_≤, one-mul,
+    zero-mul, ≤_antisymm, ≤_of_<, ≤_of_not-lt, ≤_refl
+from reals.Field.FieldLaws use not-≤_of_<
+from reals.Field.Size use whole-mul, whole_mono, whole_nonneg, ≤±-mul, ≤±_cancel, ≤±_self
+from reals.Field.Strict use ^-pos, pos_of_mul-pos, sub-pos, whole-suc-pos
+from reals.Solver.Order use mul_mono₂
+from std.Logic use ◌↔◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Local : ℝ → Type 0
+Local x = In 𝟘 π/2 x
+
+abbrev pub Frame : ℝ → ℝ → ℝ → Type 1
+Frame W V δ = Local δ × (𝟘 < W + V) × (W ≡ (W + V) * (sin δ * sin δ))
+
+abbrev pub test : ℝ → ℝ → ℝ → ℝ
+test W V τ = whole 2 * W - (𝟙 - cos (whole 2 * τ)) * (W + V)
+
+arc : (x : ℝ) → Local x → In (neg π/2) π/2 x
+arc x h = (lin (h.0 & In-π/2.0) (reify atom) unfold follows in tt, h.1)
+
+nonnegative : (x : ℝ) → Local x → 𝟘 ≤ sin x
+nonnegative x h =
+    let zero = arc 𝟘 (≤_refl _, lin In-π/2.0 (reify atom) unfold follows in tt) in
+    subst (λ z. z ≤ sin x) sin-zero
+        (Increasing-mono _ _ _ sin-Increasing 𝟘 x zero (arc x h) h.0)
+
+-- Strict reflection needs a positive gap. Mere double negation is insufficient.
+reflect : (x y : ℝ) → Local x → Local y → sin x < sin y → x < y
+reflect x y X Y h =
+    let order = ≤_of_not-lt x y λ bad. not-lt_of_≤ _ _ (≤_of_< _ _
+        (sin-Increasing y x (arc y Y) (arc x X) bad)) h in
+    let bound : y - x ≤± y - x = (lin order (reify atom) unfold follows in tt, ≤_refl _) in
+    <_of_gap x y _ (sub-pos _ _ h)
+        (lin (sin_lipschitz y x _ bound).1 (reify atom) unfold follows in tt)
+
+abbrev gain : ℝ → ℝ → ℝ → ℝ → ℝ
+gain W V δ τ = whole 2 * (W + V) * (sin δ + sin τ)
+
+pub factor : (W V δ τ : ℝ) → Frame W V δ →
+    test W V τ ≡ gain W V δ τ * (sin δ - sin τ)
+factor W V δ τ frame =
+    let double : whole 2 * τ ≡ τ + τ = ring (reify atom) unfold alike in tt in
+    let twice = ap cos double ∙ cos-add τ τ in
+    to_≡ (lin (of_≡ frame.2 & multiple (W + V) (of_≡ twice)
+        & multiple (W + V) (of_≡ (pythagoras τ))) (reify atom) unfold follows in tt)
+
+gain_pos : (W V δ τ : ℝ) → Frame W V δ → Local τ →
+    ((sin δ < sin τ) → 𝟘 < gain W V δ τ) × ((sin τ < sin δ) → 𝟘 < gain W V δ τ)
+gain_pos W V δ τ frame tol =
+    let p = mul-pos _ _ (whole-suc-pos ℝ 1) frame.1 in
+    let a = nonnegative δ frame.0 in let b = nonnegative τ tol in
+    (λ h. mul-pos _ _ p (<_of_gap _ _ _ (sub-pos _ _ h) (lin a (reify atom) unfold follows in tt)),
+     λ h. mul-pos _ _ p (<_of_gap _ _ _ (sub-pos _ _ h) (lin b (reify atom) unfold follows in tt)))
+
+pub strict : (W V δ τ : ℝ) → Frame W V δ → Local τ →
+    (𝟘 < test W V τ) ↔ (τ < δ)
+strict W V δ τ frame tol =
+    let eq = factor W V δ τ frame in
+    let scale = mul-pos _ _ (whole-suc-pos ℝ 1) frame.1 in
+    let p = nonnegative δ frame.0 in let q = nonnegative τ tol in
+    (λ active.
+        let both = pos_of_mul-pos _ _ (≤_of_< _ _ scale) (subst (λ z. 𝟘 < z)
+            (eq ∙ reassociate (whole 2 * (W + V)) (sin δ + sin τ) (sin δ - sin τ)) active) in
+        let gap = pos_of_mul-pos _ _ (lin (p & q) (reify atom) unfold follows in tt) both in
+        reflect τ δ tol frame.0 (<_of_gap _ _ _ gap (lin p (reify atom) unfold follows in tt)),
+     λ outside.
+        let up = sin-Increasing τ δ (arc τ tol) (arc δ frame.0) outside in
+        subst (λ z. 𝟘 < z) (sym eq)
+            (mul-pos _ _ ((gain_pos W V δ τ frame tol).1 up) (sub-pos _ _ up)))
+  where
+    reassociate : (a b c : ℝ) → a * b * c ≡ a * (b * c)
+    reassociate a b c = ring (reify atom) unfold alike in tt
+
+pub inactive : (W V δ τ : ℝ) → Frame W V δ → Local τ →
+    (test W V τ ≤ 𝟘) ↔ (δ ≤ τ)
+inactive W V δ τ frame tol =
+    let iff = strict W V δ τ frame tol in
+    (λ h. ≤_of_not-lt _ _ λ k. not-lt_of_≤ _ _ h (iff.1 k),
+     λ h. ≤_of_not-lt _ _ λ k. not-lt_of_≤ _ _ h (iff.0 k))
+
+pub boundary : (W V δ τ : ℝ) → Frame W V δ → Local τ →
+    (test W V τ ≡ 𝟘) ↔ (δ ≡ τ)
+boundary W V δ τ frame tol =
+    let eq = factor W V δ τ frame in
+    (λ flat. ≤_antisymm δ τ ((inactive W V δ τ frame tol).0 (rw flat (≤_refl _)))
+        (≤_of_not-lt _ _ λ below.
+            let up = sin-Increasing δ τ (arc δ frame.0) (arc τ tol) below in
+            let pos = mul-pos _ _ ((gain_pos W V δ τ frame tol).0 up) (sub-pos _ _ up) in
+            not-lt_of_≤ _ _ (lin (of_≡ eq & of_≡ flat) (reify atom) unfold follows in tt) pos),
+     λ same. eq ∙ ap (λ t. gain W V δ τ * (t - sin τ)) (ap sin same) ∙ vanish _ _)
+  where
+    vanish : (a b : ℝ) → a * (b - b) ≡ 𝟘
+    vanish a b = ring (reify atom) unfold alike in tt
+
+-- Taylor polynomials through degrees 2k and 2k+1, respectively.
+abbrev pub degree : ℕ → ℕ
+degree zero = zero
+degree (suc k) = suc (suc (degree k))
+
+abbrev pub phase : ℕ → ℝ
+phase zero = 𝟙
+phase (suc k) = neg (phase k)
+
+abbrev pub cosine : ℕ → ℝ → ℝ
+cosine zero x = 𝟙
+cosine (suc k) x = cosine k x + phase (suc k) * divided (degree (suc k)) x
+
+abbrev sine : ℕ → ℝ → ℝ
+sine zero x = divided 1 x
+sine (suc k) x = sine k x + phase (suc k) * divided (suc (degree (suc k))) x
+
+power_zero : (n : ℕ) → divided (suc n) (𝟘 {R = ℝ}) ≡ 𝟘
+unfolding divided
+power_zero n = ap (λ u. over_factorial (suc n) * u) (zero-mul _) ∙ mul-zero _
+
+origins : (k : ℕ) → (cosine k 𝟘 ≡ 𝟙) × (sine k 𝟘 ≡ 𝟘)
+origins zero = (refl, power_zero 0)
+origins (suc k) =
+    let prior = origins k in
+    (ap (λ x. cosine k 𝟘 + phase (suc k) * x) (power_zero (suc (degree k))) ∙
+        ap (λ x. cosine k 𝟘 + x) (mul-zero _) ∙ add-zero _ ∙ prior.0,
+     ap (λ x. sine k 𝟘 + phase (suc k) * x) (power_zero (degree (suc k))) ∙
+        ap (λ x. sine k 𝟘 + x) (mul-zero _) ∙ add-zero _ ∙ prior.1)
+
+mod _ {a b : ℝ} where
+  d_sine : (k : ℕ) → Deriv a b (sine k) (cosine k)
+  d_sine zero = same _ _ (λ _ _. refl) (λ x _. divided-zero x) (divided_deriv 0)
+  d_sine (suc k) = plus (d_sine k) (scaled (phase (suc k)) (divided_deriv (degree (suc k))))
+
+  d_cosine : (k : ℕ) → Deriv a b (cosine (suc k)) (λ x. neg (sine k x))
+  d_cosine zero =
+      same _ _ (λ _ _. refl) (λ x _. first (divided 1 x))
+          (plus (constant 𝟙) (scaled (neg 𝟙) (divided_deriv 1)))
+    where
+      first : (x : ℝ) → 𝟘 + neg 𝟙 * x ≡ neg x
+      first x = ring (reify atom) unfold alike in tt
+  d_cosine (suc k) =
+      same _ _ (λ _ _. refl) (λ x _. next (sine k x) (phase (suc k)) (divided (suc (degree (suc k))) x))
+          (plus (d_cosine k) (scaled (phase (suc (suc k))) (divided_deriv (suc (degree (suc k))))))
+    where
+      next : (x a y : ℝ) → neg x + neg a * y ≡ neg (x + a * y)
+      next x a y = ring (reify atom) unfold alike in tt
+
+-- At zero both errors vanish. Each signed remainder has nonnegative derivative
+-- on the right if the preceding signed remainder is nonnegative there.
+to_sine : (k : ℕ) → ((x : ℝ) → 𝟘 ≤ x → 𝟘 ≤ phase k * (cosine k x - cos x)) →
+    (x : ℝ) → 𝟘 ≤ x → 𝟘 ≤ phase k * (sine k x - sin x)
+to_sine k h x low =
+    let d = scaled (phase k) (plus (d_sine {a = 𝟘} {b = x} k) (minus (sin_deriv 𝟘 x))) in
+    let order = monotone d 𝟘 x (≤_refl _, low) (low, ≤_refl _) low (λ t i. h t i.0) in
+    let start : phase k * (sine k 𝟘 - sin 𝟘) ≡ 𝟘 =
+        rw ((origins k).1, sin-zero) (ring (reify atom) unfold alike in tt) in
+    subst (λ z. z ≤ phase k * (sine k x - sin x)) start order
+
+pub alternating : (k : ℕ) (x : ℝ) → 𝟘 ≤ x → 𝟘 ≤ phase k * (cosine k x - cos x)
+alternating zero x _ = lin (cos_size x).1 (reify atom) unfold follows in tt
+alternating (suc k) x low =
+    let d = scaled (phase (suc k)) (plus (d_cosine {a = 𝟘} {b = x} k) (minus (cos_deriv 𝟘 x))) in
+    let prior = to_sine k (alternating k) in
+    let order = monotone d 𝟘 x (≤_refl _, low) (low, ≤_refl _) low
+        (λ t i. lin (prior t i.0) (reify atom) unfold follows in tt) in
+    let start : phase (suc k) * (cosine (suc k) 𝟘 - cos 𝟘) ≡ 𝟘 =
+        rw ((origins (suc k)).0, cos-zero) (ring (reify atom) unfold alike in tt) in
+    subst (λ z. z ≤ phase (suc k) * (cosine (suc k) x - cos x)) start order
+
+-- Integer factors clear the factorial denominator at each iteration.
+abbrev pub weight : ℕ → ℝ
+weight k = whole (degree (suc k)) * whole (suc (degree k))
+
+abbrev pub R : ℕ → ℝ → ℝ → ℝ → ℝ
+R zero W V τ = whole 2 * W
+R (suc k) W V τ =
+    weight k * R k W V τ + phase (suc k) * (whole 2 * τ) ^ degree (suc k) * (W + V)
+
+abbrev pub normalizer : ℕ → ℝ
+normalizer k = whole (factorial (degree k))
+
+abbrev pub polynomial : ℕ → ℝ → ℝ → ℝ → ℝ
+polynomial k W V τ = whole 2 * W - (𝟙 - cosine k (whole 2 * τ)) * (W + V)
+
+grow : (k : ℕ) → normalizer (suc k) ≡ weight k * normalizer k
+unfolding factorial
+grow k =
+    whole-mul (degree (suc k)) (factorial (suc (degree k))) ∙
+    ap (λ f. whole (degree (suc k)) * f) (whole-mul (suc (degree k)) (factorial (degree k))) ∙
+    sym (mul_assoc _ _ _)
+
+clear : (k : ℕ) (z : ℝ) → normalizer k * divided (degree k) z ≡ z ^ degree k
+unfolding divided
+clear k z =
+    sym (mul_assoc _ _ _) ∙ ap (λ a. a * z ^ degree k) (factorial-inv (degree k)) ∙ one-mul _
+
+pub scaled_test : (k : ℕ) (W V τ : ℝ) →
+    R k W V τ ≡ normalizer k * polynomial k W V τ
+unfolding factorial
+scaled_test zero W V τ = ring (reify atom) unfold alike in tt
+scaled_test (suc k) W V τ =
+    let z = whole 2 * τ in
+    to_≡ (lin (multiple (weight k) (of_≡ (scaled_test k W V τ))
+        & multiple (polynomial k W V τ) (of_≡ (grow k))
+        & multiple (phase (suc k) * (W + V)) (of_≡ (clear (suc k) z)))
+        (reify atom) unfold follows in tt)
+
+pub normalizer_pos : (k : ℕ) → 𝟘 < normalizer k
+unfolding factorial
+normalizer_pos zero = whole-suc-pos ℝ 0
+normalizer_pos (suc k) =
+    subst (λ z. 𝟘 < z) (sym (grow k)) (mul-pos _ _
+        (mul-pos _ _ (whole-suc-pos ℝ (suc (degree k))) (whole-suc-pos ℝ (degree k)))
+        (normalizer_pos k))
+
+pub envelope : (k : ℕ) (W V τ : ℝ) → 𝟘 ≤ W + V → 𝟘 ≤ τ →
+    𝟘 ≤ phase k * (R k W V τ - normalizer k * test W V τ)
+envelope k W V τ size low =
+    let h = alternating k (whole 2 * τ) (lin low (reify atom) unfold follows in tt) in
+    let scale = mul_nonneg _ _ (≤_of_< _ _ (normalizer_pos k)) size in
+    lin (mul_nonneg _ _ scale h & multiple (phase k) (of_≡ (scaled_test k W V τ)))
+        (reify atom) unfold follows in tt
+
+even_phase : (n : ℕ) → phase (degree n) ≡ 𝟙
+even_phase zero = refl
+even_phase (suc n) = ap (λ z. neg (neg z)) (even_phase n) ∙ twice
+  where
+    twice : neg (neg (𝟙 {R = ℝ})) ≡ 𝟙
+    twice = ring (reify atom) unfold alike in tt
+
+-- An odd lower bound must be strictly positive. An even upper bound may be zero.
+pub decide : (n : ℕ) (W V δ τ : ℝ) → Frame W V δ → Local τ →
+    (𝟘 < R (suc (degree n)) W V τ → τ < δ) × (R (degree n) W V τ ≤ 𝟘 → δ ≤ τ)
+decide n W V δ τ frame tol =
+    let e = degree n in let o = suc e in let size = ≤_of_< _ _ frame.1 in
+    let odd = envelope o W V τ size tol.0 in
+    let even = envelope e W V τ size tol.0 in
+    let lower : R o W V τ ≤ normalizer o * test W V τ =
+        lin (odd & multiple (R o W V τ - normalizer o * test W V τ) (of_≡ (even_phase n)))
+            (reify atom) unfold follows in tt in
+    let upper : normalizer e * test W V τ ≤ R e W V τ =
+        lin (even & multiple (R e W V τ - normalizer e * test W V τ) (of_≡ (even_phase n)))
+            (reify atom) unfold follows in tt in
+    (λ yes. (strict W V δ τ frame tol).0 (pos_of_mul-pos _ _ (≤_of_< _ _ (normalizer_pos o))
+        (<_of_<_of_≤ _ _ _ yes lower)),
+     λ no. (inactive W V δ τ frame tol).0 (≤_of_not-lt _ _ λ h.
+        not-lt_of_≤ _ _ no (<_of_<_of_≤ _ _ _ (mul-pos _ _ (normalizer_pos e) h) upper)))
+
+pub endpoints :
+    Frame 𝟙 𝟘 π/2 × Frame 𝟘 𝟙 𝟘 × (𝟘 < test 𝟙 𝟘 𝟘) ×
+    (test 𝟙 𝟘 π/2 ≡ 𝟘) × (test 𝟘 𝟙 π/2 ≤ 𝟘)
+endpoints =
+    let one = whole-suc-pos ℝ 0 in
+    let positive = <_of_<_of_≤ _ _ _ one In-π/2.0 in
+    let small : Local 𝟘 = (≤_refl _, ≤_of_< _ _ positive) in
+    let large : Local π/2 = (≤_of_< _ _ positive, ≤_refl _) in
+    let right : Frame 𝟙 𝟘 π/2 =
+        (large, rw (add-zero _) one, rw sin-π/2 (ring (reify atom) unfold alike in tt)) in
+    let left : Frame 𝟘 𝟙 𝟘 =
+        (small, <_of_gap _ _ _ one (lin (≤_refl (𝟙 {R = ℝ})) (reify atom) unfold follows in tt),
+         rw sin-zero (ring (reify atom) unfold alike in tt)) in
+    (right, left, (strict _ _ _ _ right small).1 positive, (boundary _ _ _ _ right large).1 refl,
+     (inactive _ _ _ _ left large).1 (≤_of_< _ _ positive))
+
+-- For k odd, compare R_(k+2) with R_k after multiplying both by
+-- the same factorial. The two omitted terms have strictly positive sum.
+abbrev odd_index : ℕ → ℕ
+odd_index n = suc (degree n)
+
+pub two_steps : (n : ℕ) (W V τ : ℝ) →
+    let k = odd_index n in let z = whole 2 * τ in
+    let p = weight (suc k) in let q = weight k in
+    R (suc (suc k)) W V τ ≡ p * q * R k W V τ + (p - z * z) * z ^ degree (suc k) * (W + V)
+two_steps n W V τ =
+    let k = odd_index n in let z = whole 2 * τ in
+    let p = weight (suc k) in let t = z ^ degree (suc k) * (W + V) in
+    to_≡ (lin (multiple ((p - z * z) * t) (of_≡ (even_phase n))) (reify atom) unfold follows in tt)
+
+large_weight : (n : ℕ) → whole 30 ≤ weight (suc (odd_index n))
+large_weight n =
+    let k = odd_index n in
+    let first = whole_mono ℝ 6 (degree (suc (suc k))) omega in
+    let second = whole_mono ℝ 5 (suc (degree (suc k))) omega in
+    lin (mul_mono₂ ℝ_algebra _ _ _ _ (whole_nonneg ℝ 6) (whole_nonneg ℝ 5) first second)
+        (reify atom) unfold follows in tt
+
+pub improve : (n : ℕ) (W V τ : ℝ) → 𝟘 < W + V → Local τ → 𝟘 < τ →
+    𝟘 ≤ R (odd_index n) W V τ → 𝟘 < R (odd_index (suc n)) W V τ
+improve n W V τ size tol pos low =
+    let k = odd_index n in let z = whole 2 * τ in
+    let p = weight (suc k) in let q = weight k in
+    let zp = mul-pos _ _ (whole-suc-pos ℝ 1) pos in
+    let top : z ≤ whole 4 = lin (tol.1 & In-π/2.1) (reify atom) unfold follows in tt in
+    let limit = mul_mono₂ ℝ_algebra _ _ _ _ (≤_of_< _ _ zp) (≤_of_< _ _ zp) top top in
+    let gap : 𝟘 < p - z * z = <_of_gap _ _ _ (whole-suc-pos ℝ 13)
+        (lin (limit & large_weight n) (reify atom) unfold follows in tt) in
+    let term = mul-pos _ _ (mul-pos _ _ gap (^-pos z (degree (suc k)) zp)) size in
+    let a : 𝟘 ≤ p = lin (large_weight n) (reify atom) unfold follows in tt in
+    let b : 𝟘 ≤ q = mul_nonneg _ _ (whole_nonneg ℝ _) (whole_nonneg ℝ _) in
+    let prior = mul_nonneg _ _ (mul_nonneg p q a b) low in
+    <_of_gap _ _ _ term (lin (of_≡ (two_steps n W V τ) & prior) (reify atom) unfold follows in tt)
+
+pub positive_tolerance : (n : ℕ) (W V δ τ : ℝ) → Frame W V δ → Local τ → 𝟘 < τ →
+    (𝟘 ≤ R (suc (degree n)) W V τ → τ < δ) × (R (degree n) W V τ ≤ 𝟘 → δ ≤ τ)
+positive_tolerance n W V δ τ frame tol pos =
+    (λ h. (decide (suc n) W V δ τ frame tol).0 (improve n W V τ frame.1 tol pos h),
+     (decide n W V δ τ frame tol).1)
+
+-- Compare with the next omitted term after clearing both factorials.
+abbrev pub omitted : ℕ → ℝ → ℝ → ℝ → ℝ
+omitted k W V τ = (whole 2 * τ) ^ degree (suc k) * (W + V)
+
+-- The omitted power bounds the distance to truth after clearing factorials.
+phase_norm : (k : ℕ) → phase k * phase k ≡ 𝟙
+phase_norm zero = one-mul _
+phase_norm (suc k) = to_≡ (lin (of_≡ (phase_norm k)) (reify atom) unfold follows in tt)
+
+phase_size : (k : ℕ) → phase k ≤± 𝟙
+phase_size zero = ≤±_self _ (whole_nonneg ℝ 1)
+phase_size (suc k) = lin (phase_size k) (reify atom) unfold follows in tt
+
+pub remainder : (k : ℕ) (W V τ : ℝ) → 𝟘 ≤ W + V → 𝟘 ≤ τ →
+    weight k * (R k W V τ - normalizer k * test W V τ) ≤± omitted k W V τ
+remainder k W V τ size low =
+    let a = phase k in let q = weight k in
+    let e = q * (R k W V τ - normalizer k * test W V τ) in
+    let t = omitted k W V τ in
+    let qp = mul-pos _ _ (whole-suc-pos ℝ (suc (degree k))) (whole-suc-pos ℝ (degree k)) in
+    let p : 𝟘 ≤ a * e = lin ((≤_of_< _ _ qp) ✕ envelope k W V τ size low)
+        (reify atom) unfold follows in tt in
+    let hi : a * e ≤ t = lin (envelope (suc k) W V τ size low
+        & multiple t (of_≡ (phase_norm k)) & multiple (a * test W V τ) (of_≡ (grow k)))
+        (reify atom) unfold follows in tt in
+    let h : a * e ≤± t = lin (p & hi) (reify atom) unfold follows in tt in
+    lin (≤±-mul _ _ _ _ (phase_size k) h & multiple e (of_≡ (phase_norm k)))
+        (reify atom) unfold follows in tt
+
+pub height_factor : (W V δ τ : ℝ) → Frame W V δ →
+    test W V τ ≡ whole 2 * (W + V) * sin (δ + τ) * sin (δ - τ)
+height_factor W V δ τ frame =
+    let difference : sin (δ + τ) * sin (δ - τ) ≡ (sin δ + sin τ) * (sin δ - sin τ) =
+        rw (sin-add δ τ, sin-sub δ τ) (to_≡ (lin
+            (multiple (sin δ * sin δ) (of_≡ (pythagoras τ))
+            & multiple (sin τ * sin τ) (of_≡ (pythagoras δ)))
+            (reify atom) unfold follows in tt)) in
+    to_≡ (lin (of_≡ (factor W V δ τ frame) & multiple (whole 2 * (W + V)) (of_≡ difference))
+        (reify atom) unfold follows in tt)
+
+pub height_budget : (k : ℕ) (W V δ τ M : ℝ) → Frame W V δ → Local τ → 𝟘 ≤ M →
+    M * omitted k W V τ < weight k * R k W V τ →
+    let exact = whole 2 * (W + V) * sin (δ + τ) * sin (δ - τ) in
+    M * (R k W V τ - normalizer k * exact) ≤± R k W V τ
+height_budget k W V δ τ M f h pos guard =
+    let qp = mul-pos _ _ (whole-suc-pos ℝ (suc (degree k))) (whole-suc-pos ℝ (degree k)) in
+    let both = ≤±-mul _ _ _ _ (≤±_self _ pos) (remainder k W V τ (≤_of_< _ _ f.1) h.0) in
+    ≤±_cancel (weight k) _ _ (not-≤_of_< _ _ qp)
+        (lin (both & ≤_of_< _ _ guard
+            & multiple (weight k * M * normalizer k) (of_≡ (height_factor W V δ τ f)))
+            (reify atom) unfold follows in tt)

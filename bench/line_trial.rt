@@ -1,0 +1,50 @@
+#![dialect(Rust)]
+
+// Script only the evaluator. The production workspace generates the trials,
+// tests the energy and gradient and chooses the returned state.
+use physics::minimize::{Stop, Workspace};
+use std::io::{self, Read};
+
+fn run(input: &str) -> Option<()> {
+    let mut fields = input.split_whitespace();
+    let mut read = || fields.next()?.parse::<u64>().ok();
+    let mut x = [f64::from_bits(read()?)];
+    let limit = read()?;
+    let count = read()?;
+    if limit > 64 || count == 0 || count > 1 + 16 * limit { return None; }
+    let mut script = Vec::new();
+    for _ in 0..count {
+        script.push(match read()? {
+            0 => None,
+            1 => Some((f64::from_bits(read()?), f64::from_bits(read()?))),
+            _ => return None,
+        });
+    }
+    if fields.next().is_some() { return None; }
+    let mut visits = Vec::new();
+    let mut replies = script.into_iter();
+    let result = Workspace::new(1).minimize(&mut x, limit as usize, 0., |p, g| {
+        visits.push(p[0].to_bits());
+        let (energy, derivative) = replies.next()??;
+        g[0] = derivative;
+        Some(energy)
+    })?;
+    if visits.len() != count as usize || visits.len() != result.evaluations { return None; }
+    for position in visits {
+        println!("visit {}", position);
+    }
+    let reason = match result.stop {
+        Stop::Gradient => "gradient",
+        Stop::Iterations => "iterations",
+        Stop::LineSearch => "line-search",
+    };
+    println!("end {} {} {} {} {} {}", x[0].to_bits(), result.energy.to_bits(),
+             result.norm.to_bits(), result.steps, result.evaluations, reason);
+    Some(())
+}
+
+fn main() -> u8 {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() { return 1; }
+    if run(&input).is_some() { 0 } else { 2 }
+}

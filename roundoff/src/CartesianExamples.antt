@@ -1,0 +1,43 @@
+-- Small binary64 witnesses for the Cartesian accumulator. Both contact
+-- terms can be negative. Reassociating the fold can erase a nonzero sum.
+from DockRoundoff.CartesianEnergy use Add, Calls, final, terms
+from Physics use accumulate, zero
+from RattleFloats.Ieee use fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use 𝟘
+from reals.Rational.Rat use abs, computes, ◌+◌, ◌-◌, ◌<◌
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+-- The first parenthesization retains the third term. In the second,
+-- the negative half-ulp at -1 rounds back to -1.
+pub cancellation :
+    let p = fin false 1 (pos 0) in
+    let m = fin true 1 (pos 0) in
+    let tiny = fin true 1 (negsuc 52) in
+    Add p m zero × Add zero tiny tiny ×
+    (accumulate (accumulate p m) tiny ≡ tiny) ×
+    (accumulate p (accumulate m tiny) ≡ zero)
+cancellation = (refl, refl, refl, refl)
+
+-- Exact local inputs do not make the final addition exact.
+pub tie :
+    let p = fin false 1 (pos 0) in
+    let h = fin false 1 (negsuc 52) in
+    Add p h p × (bit 54 < abs (val (accumulate p h) - (val p + val h)))
+unfolding tests val computes
+tie = (refl, λ bad. bad)
+
+-- A skipped pair has no energy call, including no addition of +0.
+-- A real zero term in an active iteration does make that call.
+pub skip_sign :
+    let m = fin true 0 (pos 0) in
+    let skipped = [ (false, zero, m, 𝟘, 𝟘) ] in
+    Calls m skipped × (final m skipped ≡ m) × (terms skipped ≡ []) ×
+    Add m zero zero
+skip_sign = ((refl, tt), refl, refl, refl)

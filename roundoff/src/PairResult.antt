@@ -1,0 +1,188 @@
+-- From the eight native postconditions to bounds on the returned energy and slope.
+from DockRoundoff.Exponential use Evaluated, gaussian_error, loose
+from DockRoundoff.Gaussians use argument_error, mix_error
+from DockRoundoff.Optimization use Bounded
+from PairGaussian use first_exponent, gauss_rate, gauss_sum, same, second_exponent, weighted
+from Prim.Native.Nat use ◌*◌ as ◌*ₙ◌
+use Rattle.core.specs.Numbers.Elementary as Elementary
+from RattleFloats.Ieee use
+    Float, add, binary64, canonical_nan, canonicalize, down, fin, inf, is_sign_negative, mul, nan, sub, unlike, up
+from RattleFloats.Proofs.Bounds use
+    Loosely-at_most, Loosely-fits, Loosely-nonneg, finite_between, plus_zero, val_mono
+from RattleFloats.Proofs.ErrorFree use canonicalize_finite
+from RattleFloats.Proofs.Real use rat_mono
+from RattleFloats.Proofs.Shapes use Shape-round
+from RattleFloats.Rounds use bit, round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from reals.Analysis.Exp use exp, exp-≤-one, exp_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌
+from reals.Rational.RatLaws use //_nonneg, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use Bool, beq, cond, false, false≢true, true
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float × Float × Float × Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Result → Type 0
+Contract d a b result =
+    same result.0 (first_exponent d) ×
+    same result.1 (second_exponent d) ×
+    Elementary.Near64 (Elementary.exp result.0) result.2 ×
+    Elementary.Near64 (Elementary.exp result.1) result.3 ×
+    same result.4 (weighted a result.2) ×
+    same result.5 (weighted b result.3) ×
+    same result.6 (gauss_sum a b result.2 result.3) ×
+    same result.7 (gauss_rate d a b result.2 result.3)
+
+-- Canonicalization can erase a NaN payload. It preserves even a zero's sign.
+uncanonical : (x : Float) → IsFinite (canonicalize x) → IsFinite x
+uncanonical (fin _ _ _) _ = tt
+uncanonical (nan _ _ _) never = absurd never
+uncanonical (inf _) never = absurd never
+
+pub same_finite : (x y : Float) → IsFinite y → same x y → x ≡ y
+same_finite x y finite eq =
+    let path = eq ∙ canonicalize_finite y finite in
+    sym (canonicalize_finite x (uncanonical x (subst IsFinite (sym path) finite))) ∙ path
+
+neither : (b : Bool) (x y : Float) → ¬ IsFinite x → ¬ IsFinite y → ¬ IsFinite (cond b x y)
+neither true _ _ p _ = p
+neither false _ _ _ q = q
+
+-- A finite rounded product excludes infinities and NaNs in both factors.
+product_sign : (x y : Float) → IsFinite (mul binary64 x y)
+    → IsFinite x × (is_sign_negative (mul binary64 x y) ≡
+                    unlike (is_sign_negative x) (is_sign_negative y))
+product_sign (fin s m e) (fin t n d) _ =
+    (tt, (Shape-round binary64 (unlike s t) (m *ₙ up e *ₙ (n *ₙ up d)) (down e *ₙ down d)).sign)
+product_sign (inf s) (fin t n _) h =
+    absurd (neither (eqb n 0) canonical_nan (inf (unlike s t)) (λ u. absurd u) (λ u. absurd u) h)
+product_sign (fin s m _) (inf t) h =
+    absurd (neither (eqb m 0) canonical_nan (inf (unlike s t)) (λ u. absurd u) (λ u. absurd u) h)
+product_sign (nan _ _ _) _ never = absurd never
+product_sign (inf _) (nan _ _ _) never = absurd never
+product_sign (inf _) (inf _) never = absurd never
+product_sign (fin _ _ _) (nan _ _ _) never = absurd never
+
+cancel_sign : (s : Bool) → unlike (unlike true s) s ≡ true
+cancel_sign false = refl
+cancel_sign true = refl
+
+pub negative_square : (c z : Float) → is_sign_negative c ≡ true
+    → IsFinite (mul binary64 (mul binary64 c z) z)
+    → is_sign_negative (mul binary64 (mul binary64 c z) z) ≡ true
+negative_square c z sign finite =
+    let (first, outer) = product_sign (mul binary64 c z) z finite in
+    let inner = (product_sign c z first).1 in
+    rw (outer, inner, sign) (cancel_sign (is_sign_negative z))
+
+abbrev minus_zero : Float
+minus_zero = fin true 0 (pos 0)
+
+-- The two peaks, either sign of zero and underflow at the least subnormal.
+pub signed_zeros :
+    (first_exponent plus_zero ≡ minus_zero) × (first_exponent minus_zero ≡ minus_zero) ×
+    (second_exponent (fin false 3 (pos 0)) ≡ minus_zero) ×
+    (first_exponent (fin false 1 (negsuc 1073)) ≡ minus_zero)
+signed_zeros = (refl, refl, refl, refl)
+
+negative_value : (x : Float) → IsFinite x → is_sign_negative x ≡ true
+    → Q.◌≤◌ (val x) Q.𝟘
+unfolding val
+negative_value (fin true m e) _ _ =
+    lin (//_nonneg (m *ₙ up e) (down e)) (reify atom) unfold follows in tt
+negative_value (fin false _ _) _ sign = absurd (false≢true sign)
+negative_value _ never _ = absurd never
+
+small : (q : ℚ) → Q.◌≤◌ Q.𝟘 q → Q.◌≤◌ q Q.𝟙 → Q.◌≤◌ (Q.abs q) (nat 2)
+small q low high = rw (abs_of_nonneg ℚ_algebra q low) (lin high (reify atom) unfold follows in tt)
+
+-- Special exp outcomes at NaN and ±infinity are excluded by the argument proof.
+-- Both rounding alternatives of Near64 remain allowed at finite arguments.
+evaluated : (t y : Float) → IsFinite t → is_sign_negative t ≡ true
+    → Elementary.Near64 (Elementary.exp t) y → Evaluated t y
+unfolding round_rat computes val
+evaluated (fin s m e) y finite sign near =
+    let t = fin s m e in
+    let x : ℝ = rat (val t) in
+    let p = rat_mono (val t) Q.𝟘 (negative_value t finite sign) in
+    let h = loose (exp x) y near in
+    let one = fin false 1 (pos 0) in
+    let low = (Loosely-nonneg binary64 (exp x) y (exp_nonneg x) h).0 in
+    let high = Loosely-at_most binary64 (exp x) y Q.𝟙 one (exp-≤-one x p) h refl in
+    let f = finite_between plus_zero one y tt tt low high in
+    let bound = small (val y) (val_mono plus_zero y tt f low) (val_mono y one f tt high) in
+    (p, ((f, Loosely-fits binary64 (exp x) y h), bound), near)
+evaluated _ _ never _ _ = absurd never
+
+-- The energy's finiteness also rules out an infinite weighted component.
+finite_terms : (x y : Float) → IsFinite (add binary64 x y) → IsFinite x × IsFinite y
+finite_terms (fin _ _ _) (fin _ _ _) _ = (tt, tt)
+finite_terms (inf s) (inf t) h =
+    absurd (neither (beq s t) (inf s) canonical_nan (λ u. absurd u) (λ u. absurd u) h)
+finite_terms (inf _) (fin _ _ _) never = absurd never
+finite_terms (inf _) (nan _ _ _) never = absurd never
+finite_terms (nan _ _ _) _ never = absurd never
+finite_terms (fin _ _ _) (nan _ _ _) never = absurd never
+finite_terms (fin _ _ _) (inf _) never = absurd never
+
+abbrev pub Finite : Result → Type 0
+Finite r =
+    IsFinite r.0 × IsFinite r.1 × IsFinite r.2 × IsFinite r.3 ×
+    IsFinite r.4 × IsFinite r.5 × IsFinite r.6 × IsFinite r.7
+
+abbrev pub Agreement : Float → Float → Float → Result → Type 0
+Agreement d a b r =
+    (r.0 ≡ first_exponent d) × (r.1 ≡ second_exponent d) ×
+    (is_sign_negative r.0 ≡ true) × (is_sign_negative r.1 ≡ true) ×
+    Evaluated r.0 r.2 × Evaluated r.1 r.3 ×
+    (r.4 ≡ weighted a r.2) × (r.5 ≡ weighted b r.3) ×
+    (r.6 ≡ gauss_sum a b r.2 r.3) × (r.7 ≡ gauss_rate d a b r.2 r.3)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Type 0
+Errors d a b energy slope =
+    let u = val d in
+    let v = val d -ᵣ (3 // 1) in
+    let p : ℝ = rat (val a) * exp (rat (Q.neg (4 // 1) *ᵣ u *ᵣ u)) in
+    let q : ℝ = rat (val b) * exp (rat (Q.neg (1 // 4) *ᵣ v *ᵣ v)) in
+    (abs (rat (val energy) - (p + q)) ≤ rat (bit 39)) ×
+    (abs (rat (val slope) - (rat (Q.neg (8 // 1) *ᵣ u) * p -
+                               rat ((1 // 2) *ᵣ v) * q)) ≤ rat (bit 35))
+
+pub returned_error : (d a b : Float) (result : Result)
+    → Bounded d (nat 6) → Bounded a (nat 1) → Bounded b (nat 1)
+    → Contract d a b result
+    → Finite result × Agreement d a b result × Errors d a b result.6 result.7
+returned_error d a b result D A B contract =
+    let (p, q, x, y, g, h, e, s) = result in
+    let (arg1, arg2, exp1, exp2, term1, term2, energy, slope) = contract in
+    let (first, second) = argument_error d D in
+    let P = same_finite p (first_exponent d) first.0.0 arg1 in
+    let Q = same_finite q (second_exponent d) second.0.0 arg2 in
+    let fp = subst IsFinite (sym P) first.0.0 in
+    let fq = subst IsFinite (sym Q) second.0.0 in
+    let gap = sub binary64 d (fin false 3 (pos 0)) in
+    let sp = ap is_sign_negative P ∙ negative_square (fin true 1 (pos 2)) d refl first.0.0 in
+    let sq = ap is_sign_negative Q ∙ negative_square (fin true 1 (negsuc 1)) gap refl second.0.0 in
+    let X = evaluated p x fp sp exp1 in
+    let Y = evaluated q y fq sq exp2 in
+    let (sum, rate) = mix_error d a b x y D A B X.1 Y.1 in
+    let (fg, fh) = finite_terms (weighted a x) (weighted b y) sum.0.0 in
+    let G = same_finite g (weighted a x) fg term1 in
+    let H = same_finite h (weighted b y) fh term2 in
+    let E = same_finite e (gauss_sum a b x y) sum.0.0 energy in
+    let S = same_finite s (gauss_rate d a b x y) rate.0.0 slope in
+    let bound = gaussian_error d a b x y D A B
+        (subst (λ t. Evaluated t x) P X) (subst (λ t. Evaluated t y) Q Y) in
+    ((fp, fq, X.1.0.0, Y.1.0.0, subst IsFinite (sym G) fg, subst IsFinite (sym H) fh,
+      subst IsFinite (sym E) sum.0.0, subst IsFinite (sym S) rate.0.0),
+     (P, Q, sp, sq, X, Y, G, H, E, S),
+     subst₂ (Errors d a b) (sym E) (sym S) bound)

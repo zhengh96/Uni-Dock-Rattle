@@ -1,0 +1,76 @@
+-- Start at the actual ordered postconditions extracted from physics/src/lib.rt.
+-- The call arguments shown here remain an obligation of the enclosing loops.
+use DockRoundoff.ChargeProduct as P
+from DockRoundoff.Distance use exact2
+use DockRoundoff.GeometryOutputs as G
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+use DockRoundoff.InternalGradient as I
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.SearchRadialGradient as S
+from DockRoundoff.Surface use Atomic
+from RattleFloats.Ieee use Float
+from RattleFloats.Tracked use Good
+from reals.Rational.Rat use nat, ◌<◌
+from std.Bool use Bool
+
+pub internal_from_source : (lx ly lz rx ry rz p q : Float) (delta : N.displacement2_result)
+    (surface : N.contact_surface_result) (a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra : Float) (result : N.internal_gradient_result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Atomic p → Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1)
+    → Bounded h (nat 1) → Bounded k (nat 1) → Bounded intra (nat 1)
+    → N.displacement2 lx ly lz rx ry rz delta
+    → N.contact_surface delta.3 p q surface
+    → N.internal_gradient surface.2 a b w h k hydro aromatic bond intra surface.0
+        delta.0 delta.1 delta.2 result
+    → I.Guarantees surface.2 a b w h k hydro aromatic bond intra surface.0
+        delta.0 delta.1 delta.2 result
+internal_from_source lx ly lz rx ry rz p q delta surface a b w h k hydro aromatic bond intra result
+                     Lx Ly Lz Rx Ry Rz inside left right A B1 W H K scale ds rs contacts =
+    let displacement = Bridge.displacement_contract lx ly lz rx ry rz delta ds in
+    let gap = Bridge.surface_contract delta.3 p q surface rs in
+    let pair = Bridge.internal_contract surface.2 a b w h k hydro aromatic bond intra surface.0
+        delta.0 delta.1 delta.2 result contacts in
+    G.internal_outputs_error lx ly lz rx ry rz p q delta surface a b w h k hydro aromatic bond intra result
+        Lx Ly Lz Rx Ry Rz inside left right A B1 W H K scale (displacement, gap) pair
+
+pub update_from_source : (lx ly lz rx ry rz p q : Float) (delta : N.displacement2_result)
+    (surface : N.contact_surface_result) (a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (f x y scale : Float) (charged : Bool) (result : N.search_gradient_result)
+    (i : C.Coordinate) (on : Bool) (old derivative : Float) (out : N.gradient_update_result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Atomic p → Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1) → Bounded h (nat 1)
+    → Bounded t (nat 1) → Bounded k (nat 1) → Bounded direction (nat 1)
+    → Bounded f (nat 1) → P.Domain x y scale
+    → Bounded old (nat 1073741824) → Bounded derivative (nat 16777216)
+    → N.displacement2 lx ly lz rx ry rz delta
+    → N.contact_surface delta.3 p q surface
+    → N.search_gradient surface.2 a b w h t k direction hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result
+    → N.gradient_update old (C.input i on result.1) result.0.2.2 derivative on out
+    → let r = surface.0 in
+      let d = surface.2 in
+      let slope = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      let angle = C.angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      S.Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged
+          delta.0 delta.1 delta.2 result.0 result.1 ×
+      B.Axes r slope delta.0 delta.1 delta.2 result.1 × Bounded result.0.2.2 (nat 3) ×
+      C.Update i on r delta.0 delta.1 delta.2 old derivative result.0 result.1 out slope angle
+update_from_source lx ly lz rx ry rz p q delta surface a b w h t k direction hydro aromatic bond
+                   f x y scale charged result i on old derivative out
+                   Lx Ly Lz Rx Ry Rz inside left right A B1 W H T K D F sites O V ds rs search step =
+    let displacement = Bridge.displacement_contract lx ly lz rx ry rz delta ds in
+    let gap = Bridge.surface_contract delta.3 p q surface rs in
+    let geo = (G.geometry_outputs lx ly lz rx ry rz p q delta surface
+        Lx Ly Lz Rx Ry Rz inside left right (displacement, gap)).2 in
+    let pair = Bridge.search_contract surface.2 a b w h t k direction hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result search in
+    let update = Bridge.update_contract old (C.input i on result.1) result.0.2.2 derivative on out step in
+    C.gradient_chain_error surface.2 a b w h t k direction hydro aromatic bond surface.0 f x y scale charged
+        delta.0 delta.1 delta.2 result.0 result.1 i on old derivative out
+        (geo.2, A, B1, W, H, T, K, D) geo.0 F sites geo.1 O V pair update

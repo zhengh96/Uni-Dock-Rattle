@@ -1,0 +1,115 @@
+-- An open parameter interval with a strictly positive radius. Unlike an
+-- arbitrary relative domain, it has points on both sides of its center.
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular, Velocity
+use DockRoundoff.DihedralAxial as A
+from DockRoundoff.DihedralDifferentialNative use budget, contraction, ideal, measured, point
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V, cross, dot, minus, triple
+from DockRoundoff.DihedralDifferentialPolar use Cut, atan2_derivative
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+use DockRoundoff.GradientNative as N
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use alike, atom, follows, lin, of_≡, ring, ◌&◌
+from reals.Analysis.Atan use atan2, norm
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.DerivUnique use DerivAt-unique, LimitPoint
+from reals.Analysis.Partial use DerivAt, DerivAt-of_DerivEverywhere
+from reals.Analysis.Sqrt use sqrt_nonneg, sqrt_unique
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use
+    abs, min, neg, rat, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use
+    <_of_gap, le-min, mul-pos, not-≤_of_<, rat-pos, ≤_of_<, ≤_refl
+from reals.Field.Size use zero-≤-one, ½-pos
+from reals.Field.Strict use <-min, zero-lt-one
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ◌≤◌ as ◌≤ᵣ◌
+from std.Logic use inr
+from std.Path use ◌≡◌
+
+abbrev pub Window : ℝ → ℝ → ℝ → Type 0
+Window t ρ z = (t - ρ < z) × (z < t + ρ)
+
+pub center : (t ρ : ℝ) → 𝟘 < ρ → Window t ρ t
+center t ρ positive =
+    (<_of_gap _ _ ρ positive (lin (≤_refl t) (reify atom) unfold follows in tt),
+     <_of_gap _ _ ρ positive (≤_refl _))
+
+pub sides : (t ρ ε : ℝ) → 𝟘 < ρ → 𝟘 < ε →
+    (s : ℝ) × (𝟘 < s) × (s < ε) × Window t ρ (t - s) × Window t ρ (t + s)
+sides t ρ ε positive small =
+    let m = min ρ ε in let s = ½ * m in
+    let limits = (le-min ρ ε m).0 (≤_refl m) in
+    let pos = mul-pos ½ m (½-pos ℝ) (<-min _ _ _ positive small) in
+    let room = limits & ≤_of_< _ _ pos in
+    (s, pos, <_of_gap _ _ s pos (lin room (reify atom) unfold follows in tt),
+     (<_of_gap _ _ s pos (lin room (reify atom) unfold follows in tt),
+      <_of_gap _ _ s pos (lin room (reify atom) unfold follows in tt)),
+     (<_of_gap _ _ s pos (lin room (reify atom) unfold follows in tt),
+      <_of_gap _ _ s pos (lin room (reify atom) unfold follows in tt)))
+
+pub limit : (t ρ : ℝ) → 𝟘 < ρ → LimitPoint (Window t ρ) t
+limit t ρ pos δ h =
+    let (s, p, q, left, right) = sides t ρ (rat δ) pos (rat-pos ℝ δ h) in
+    ∣ (t + s, right, inr (<_of_gap _ _ s p (≤_refl _)),
+        lin (≤_of_< _ _ p & ≤_of_< _ _ q) (reify atom) unfold follows in tt) ∣₁
+
+pub velocity_unique : (t ρ : ℝ) (positive : 𝟘 < ρ) (a : Curve {D = Window t ρ}) (p q : V) →
+    let z = center t ρ positive in Velocity a t z p → Velocity a t z q → p ≡ q
+velocity_unique t ρ positive a p q v w =
+    let z = center t ρ positive in let lp = limit t ρ positive in
+    λ i. (DerivAt-unique (λ s h. (a s h).0) t z _ _ lp v.0 w.0 i,
+          DerivAt-unique (λ s h. (a s h).1) t z _ _ lp v.1 w.1 i,
+          DerivAt-unique (λ s h. (a s h).2) t z _ _ lp v.2 w.2 i)
+
+pub ordinary : (t ρ : ℝ) (positive : 𝟘 < ρ) (a b c d : Curve {D = Window t ρ})
+    (ok : Regular (ray c b)) (cut : Admissible (ray b a) (ray c b) (ray d c) ok)
+    (x : D.Points) (f : D.Frame) (i j : Float) (J : N.dihedral_jacobian_result) (p h k r : V) →
+    let z = center t ρ positive in
+    a t z ≡ point (x f.ids.0) → b t z ≡ point (x f.ids.1) →
+    c t z ≡ point (x f.ids.2) → d t z ≡ point (x f.ids.3) →
+    Velocity a t z p → Velocity b t z h → Velocity c t z k → Velocity d t z r →
+    T.Domain x f → D.Native x f →
+    A.ordered f.result.0 f.result.1 i → A.ordered f.result.2 f.result.1 j →
+    A.Jacobian f i j J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ Q.nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    let path = angle (ray b a) (ray c b) (ray d c) ok cut in
+    let ω = ideal x f p h k r in
+    DerivAt path t z ω × ((e : ℝ) → DerivAt path t z e → ω ≡ e) ×
+    (abs (contraction J p h k r - ω) ≤ budget p h k r)
+ordinary t ρ positive a b c d ok cut x f i j J p h k r A0 B0 C0 D0 da db dc dd dom frame U W jac lo hi l m =
+    let z = center t ρ positive in
+    let path = angle (ray b a) (ray c b) (ray d c) ok cut in
+    let result = measured a b c d ok cut t z x f i j J p h k r A0 B0 C0 D0 da db dc dd
+        dom frame U W jac lo hi l m in
+    (result.0, λ e. DerivAt-unique path t z _ e (limit t ρ positive) result.0, result.1)
+
+-- A=(0,1,0), B=(0,0,0), C=(1,0,0), D=(1,g,s).
+pub example : (g s : ℝ) →
+    let u = minus (𝟘,𝟘,𝟘) (𝟘,𝟙,𝟘) in let v = minus (𝟙,𝟘,𝟘) (𝟘,𝟘,𝟘) in
+    let w = minus (𝟙,g,s) (𝟙,𝟘,𝟘) in let a = cross u v in let b = cross v w in
+    (dot v v ≡ 𝟙) × (dot a b ≡ g) × (triple a b v ≡ s)
+example g s = (ring (reify atom) unfold alike in tt, ring (reify atom) unfold alike in tt,
+    ring (reify atom) unfold alike in tt)
+
+pub positive_cut : (s : ℝ) → Cut 𝟙 s
+positive_cut s = <_of_gap _ _ 𝟙 (zero-lt-one ℝ)
+    (lin (sqrt_nonneg (𝟙 * 𝟙 + s * s)) (reify atom) unfold follows in tt)
+
+pub unit_slope : DerivAt {1, 0} (λ s (_ : Unit). atan2 s 𝟙 (positive_cut s)) 𝟘 tt 𝟙
+unit_slope = atan2_derivative {D = λ _. Unit {0}} (λ _ _. 𝟙) (λ s _. s) (λ s _. positive_cut s)
+    𝟘 tt 𝟘 𝟙 𝟙 𝟙
+    (DerivAt-of_DerivEverywhere (λ _. 𝟙) (λ _. 𝟘) (λ _ _. constant 𝟙) 𝟘 tt)
+    (DerivAt-of_DerivEverywhere (λ s. s) (λ _. 𝟙) (λ _ _. identity) 𝟘 tt)
+    (ring (reify atom) unfold alike in tt, ring (reify atom) unfold alike in tt)
+
+pub opposite_cut : ¬ Cut (neg 𝟙) 𝟘
+opposite_cut bad =
+    let eq : norm (neg 𝟙) 𝟘 ≡ 𝟙 = sqrt_unique _ 𝟙 (zero-≤-one ℝ)
+        (ring (reify atom) unfold alike in tt) in
+    not-≤_of_< _ _ bad (lin (of_≡ eq) (reify atom) unfold follows in tt)

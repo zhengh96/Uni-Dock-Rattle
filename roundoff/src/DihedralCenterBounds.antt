@@ -1,0 +1,94 @@
+-- Establish the operand ranges for JacobianBalance from the stored
+-- positions. Do not bound a dot product relative to a possibly zero dot.
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.DihedralMinor as M
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.Optimization use Bounded
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌, ◌✕◌ as ◌✕ᵣ◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌,
+    ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, mul_cancel, ≤_of_squares
+from std.Path use ◌≡◌
+
+abbrev dot : T.Vector → T.Vector → ℚ
+dot u v = u.0 *ᵣ v.0 +ᵣ u.1 *ᵣ v.1 +ᵣ u.2 *ᵣ v.2
+
+abbrev pub ratio : T.Vector → T.Vector → ℚ
+ratio u v = dot u v *ᵣ inv (T.square v)
+
+extent : (u : T.Vector) → T.small u → T.square u ≤ᵣ nat 48
+extent u small =
+    let x = M.times u.0 u.0 _ _ small.0 small.0 &ᵣ sides (u.0 *ᵣ u.0) in
+    let y = M.times u.1 u.1 _ _ small.1 small.1 &ᵣ sides (u.1 *ᵣ u.1) in
+    let z = M.times u.2 u.2 _ _ small.2 small.2 &ᵣ sides (u.2 *ᵣ u.2) in
+    S.lin (x &ᵣ y &ᵣ z) (reify S.atom) unfold S.follows in tt
+
+-- Expand |u ± 8v|² ≥ 0. Thus 16 |u·v| ≤ 48 + 64 |v|² ≤ 112 |v|².
+pub ratio_bound : (u v : T.Vector) → T.small u → Q.𝟙 ≤ᵣ T.square v →
+    Q.abs (ratio u v) ≤ᵣ nat 7
+ratio_bound u v small low =
+    let q = T.square v in
+    let pos : Q.𝟘 <ᵣ q = S.lin low (reify S.atom) unfold S.follows in tt in
+    let exact : ratio u v *ᵣ q ≡ dot u v =
+        S.lin (S.multiple (dot u v) (mul-inv_of_pos q pos)) (reify S.atom) unfold S.follows in tt in
+    let base = low &ᵣ exact &ᵣ extent u small in
+    let lower = base &ᵣ S.square (u.0 +ᵣ nat 8 *ᵣ v.0) &ᵣ S.square (u.1 +ᵣ nat 8 *ᵣ v.1)
+        &ᵣ S.square (u.2 +ᵣ nat 8 *ᵣ v.2) in
+    let upper = base &ᵣ S.square (u.0 -ᵣ nat 8 *ᵣ v.0) &ᵣ S.square (u.1 -ᵣ nat 8 *ᵣ v.1)
+        &ᵣ S.square (u.2 -ᵣ nat 8 *ᵣ v.2) in
+    abs-≤ ℚ_algebra _ _
+        (mul_cancel ℚ_algebra _ _ q pos (S.lin upper (reify S.atom) unfold S.follows in tt))
+        (mul_cancel ℚ_algebra _ _ q pos (S.lin lower (reify S.atom) unfold S.follows in tt))
+
+-- Lagrange's identity applies in either orientation. Expanding the
+-- square of the dot cancels the mixed terms of the three minors.
+pub area : (u v : T.Vector) → T.small u → T.square v ≤ᵣ nat 4 →
+    (T.square (T.cross u v) ≤ᵣ nat 192) × (T.square (T.cross v u) ≤ᵣ nat 192)
+area u v small high =
+    let nn : Q.𝟘 ≤ᵣ T.square u = S.lin (S.square u.0 &ᵣ S.square u.1 &ᵣ S.square u.2)
+        (reify S.atom) unfold S.follows in tt in
+    let facts = S.square (dot u v) &ᵣ nn ✕ᵣ high &ᵣ extent u small in
+    (S.lin facts (reify S.atom) unfold S.follows in tt,
+     S.lin facts (reify S.atom) unfold S.follows in tt)
+
+normal : (r : Float) (x : ℚ) → M.Normal r x → x *ᵣ x ≤ᵣ nat 192 → Bounded r (nat 16)
+normal r x h high =
+    let upper = ≤_of_squares ℚ_algebra x (nat 14) (unfold computes in tt)
+        (S.lin high (reify S.atom) unfold S.follows in tt) in
+    let lower = ≤_of_squares ℚ_algebra (Q.neg x) (nat 14) (unfold computes in tt)
+        (S.lin high (reify S.atom) unfold S.follows in tt) in
+    let facts = lower &ᵣ upper &ᵣ h.2 &ᵣ sides (val r -ᵣ x) in
+    (h.0, abs-≤ ℚ_algebra _ _ (S.lin facts (reify S.atom) unfold S.follows in tt)
+                              (S.lin facts (reify S.atom) unfold S.follows in tt))
+
+pub normals : (r : Float × Float × Float) (n : T.Vector) →
+    T.Components r n → T.square n ≤ᵣ nat 192 →
+    Bounded r.0 (nat 16) × Bounded r.1 (nat 16) × Bounded r.2 (nat 16)
+normals r n h high =
+    let facts = high &ᵣ S.square n.0 &ᵣ S.square n.1 &ᵣ S.square n.2 in
+    (normal r.0 n.0 h.0 (S.lin facts (reify S.atom) unfold S.follows in tt),
+     normal r.1 n.1 h.1 (S.lin facts (reify S.atom) unfold S.follows in tt),
+     normal r.2 n.2 h.2 (S.lin facts (reify S.atom) unfold S.follows in tt))
+
+abbrev pub Projection : Float → ℚ → Type 0
+Projection a p = Good a × (Q.abs (val a -ᵣ p) ≤ᵣ bit 36) × (Q.abs (val a) ≤ᵣ nat 8)
+
+pub projection : (a : Float) (u v : T.Vector) → T.small u → Q.𝟙 ≤ᵣ T.square v →
+    Good a × (Q.abs (val a -ᵣ ratio u v) ≤ᵣ bit 36) → Projection a (ratio u v)
+projection a u v small low h =
+    let p = ratio u v in
+    let facts = ratio_bound u v small low &ᵣ sides p &ᵣ h.1 &ᵣ sides (val a -ᵣ p) in
+    (h.0, h.1, abs-≤ ℚ_algebra _ _ (S.lin facts (reify S.atom) unfold S.follows in tt)
+                                  (S.lin facts (reify S.atom) unfold S.follows in tt))
+
+pub operand : (a : Float) (p : ℚ) → Projection a p → Bounded a (nat 16)
+operand a p h = (h.0, S.lin h.2 (reify S.atom) unfold S.follows in tt)

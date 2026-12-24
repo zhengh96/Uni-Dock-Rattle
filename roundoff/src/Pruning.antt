@@ -1,0 +1,71 @@
+-- Strict clustering decisions for a list of nonnegative squared separations.
+from Prim.Native.Nat use ◌^◌
+from Physics use accumulate, below
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.ErrorFree use Held-val, add_good
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, nat, 𝟘, ◌+◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst₂, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Valid : Float → List Float → Type 0
+Valid s [] = Good s
+Valid s (x ∷ xs) =
+    Good s × Good x × (𝟘 ≤ val x) × (abs (val s + val x) ≤ nat (2 ^ 1020))
+      × Valid (accumulate s x) xs
+
+abbrev pub full : Float → List Float → Float
+full s [] = s
+full s (x ∷ xs) = full (accumulate s x) xs
+
+abbrev pub early : Float → Float → List Float → Bool
+early t s [] = below s t
+early t s (x ∷ xs) =
+    let next = accumulate s x in
+    cond (below next t) (early t next xs) false
+
+pub monotone : (s : Float) (xs : List Float) → Valid s xs
+    → Good s × Good (full s xs) × (val s ≤ val (full s xs))
+monotone s [] v = (v, v, ≤_refl ℚ_algebra (val s))
+monotone s (x ∷ xs) v =
+    let more : val s ≤ val s + val x = lin v.2 (reify atom) unfold follows in tt in
+    let first = add_good s x v.0 v.1 v.3 in
+    let step : val s ≤ val (accumulate s x) =
+        subst₂ ◌≤◌ (Held-val s v.0) (sym first.1)
+          (fl_mono binary64 (val s) (val s + val x) more) in
+    let tail = monotone (accumulate s x) xs v.4 in
+    (v.0, tail.1, ≤_trans (val s) (val (accumulate s x)) (val (full (accumulate s x) xs))
+        step tail.2)
+
+stays_below : (t s : Float) (xs : List Float)
+    → Good t → Valid s xs → below (full s xs) t ≡ true → below s t ≡ true
+stays_below t s xs T v p =
+    let (S, F, order) = monotone s xs v in
+    let final = val_strict (full s xs) t F.0 T.0 p in
+    true_of_T _ ((lt_iff s t S.0 T.0).1
+      (lin (order & final) (reify atom) unfold follows in tt))
+
+gate : (a b : Bool) → (b ≡ true → a ≡ true) → cond a b false ≡ b
+gate true b h = refl
+gate false false h = refl
+gate false true h = h refl
+
+pub strict_boundary : (s t : Float) → Good s → Good t → val t ≤ val s → ¬ (below s t ≡ true)
+strict_boundary s t S T h hit =
+    lin (h & val_strict s t S.0 T.0 hit) (reify atom) unfold follows in tt
+
+pub prune_correct : (t s : Float) (xs : List Float)
+    → Good t → Valid s xs → early t s xs ≡ below (full s xs) t
+prune_correct t s [] T v = refl
+prune_correct t s (x ∷ xs) T v =
+    let next = accumulate s x in
+    ap (λ b. cond (below next t) b false) (prune_correct t next xs T v.4)
+      ∙ gate (below next t) (below (full next xs) t) (stays_below t next xs T v.4)

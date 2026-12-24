@@ -1,0 +1,237 @@
+-- Ordered sum of the squares of the three stored area components,
+-- followed by the square root and the strict skip in Ring::add_gradient.
+use DockAnalysis.Displacement as D
+from DockAnalysis.Geometry use Curve, Regular, Vector, Velocity, norm
+use DockAnalysis.RingNormal as N
+use DockAnalysis.RingPullback as P
+from DockRoundoff.CartesianWallArithmetic use sides
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.Norm use norm_error
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Spatial use spatial
+use Physics as Ph
+from Physics use accumulate, dot3, radius, same, zero
+from RattleFloats.Ieee use Float, binary64, fin, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.ErrorFree use Good, add_good, mul_good
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat_reflects
+from RattleFloats.Proofs.Rounding use fl_error, fl_nonneg
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Analysis.Partial use DerivAt
+from reals.Analysis.Sqrt use sqrt, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_of_≤_of_<, add-lt-add, rat-lt, rat-pos, ≤_of_<
+from reals.Rational.Rat use
+    computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌//◌, ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_of_nonneg
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub minimum : Float
+minimum = fin false 4722366482869645 (negsuc 71)
+
+abbrev pub threshold : ℝ
+threshold = real minimum
+
+abbrev pub skip : Float → Bool
+skip r = lt r minimum
+
+abbrev pub Words : Type 0
+Words = Float × Float × Float
+
+abbrev pub represented : Words → Vector
+represented w = (real w.0, real w.1, real w.2)
+
+abbrev sq : Float → ℚ
+sq x = val x *ᵣ val x
+
+abbrev pub square_sum : Words → ℚ
+square_sum w = sq w.0 +ᵣ sq w.1 +ᵣ sq w.2
+
+abbrev pub Domain : Words → Type 0
+Domain w = Good w.0 × Good w.1 × Good w.2 × (square_sum w ≤ᵣ nat 1044484)
+
+abbrev ordered : Words → Float
+ordered w = dot3 w.0 w.1 w.2 w.0 w.1 w.2
+
+-- The first clause is dot3's postcondition. The second models host sqrt.
+abbrev pub Contract : Words → Float → Float → Type 0
+Contract w s r = same s (ordered w) × same r (radius s)
+
+pub equality :
+    let w : Words = (minimum, zero, zero) in
+    Domain w × Contract w (ordered w) minimum × (skip minimum ≡ false) ×
+    (val minimum <ᵣ 1 // 1000000)
+unfolding tests val computes
+equality = (((tt, tt), (tt, tt), (tt, tt), tt), (refl, refl), refl, λ h. h)
+
+-- The real area is smaller than the *stored* threshold, even without
+-- coordinate or polygon error. The rounded length still equals it.
+pub rounded_up :
+    let w : Words = (fin false 1180591620717411 (negsuc 69), fin false 1 (negsuc 45), zero) in
+    Domain w × (square_sum w <ᵣ sq minimum) ×
+    Contract w (ordered w) minimum × (skip minimum ≡ false)
+unfolding tests val computes
+rounded_up = (((tt, tt), (tt, tt), (tt, tt), tt), λ h. h, (refl, refl), refl)
+
+pub both_sides :
+    let w : Words = (fin false 3 (pos 0), fin false 1 (pos 2), zero) in
+    let u : Words = (zero, zero, zero) in let five = fin false 5 (pos 0) in
+    Domain w × Contract w (ordered w) five × (skip five ≡ false) ×
+    Domain u × Contract u zero zero × (skip zero ≡ true)
+unfolding tests val computes
+both_sides = (((tt, tt), (tt, tt), (tt, tt), tt), (refl, refl), refl,
+              ((tt, tt), (tt, tt), (tt, tt), tt), (refl, refl), refl)
+
+axis : (x : Float) → Good x → sq x ≤ᵣ nat 1044484 →
+    Good (Ph.square x) × Envelope (sq x) (val (Ph.square x)) (bit 50) (bit 99)
+axis x X limit =
+    let q = sq x in
+    let pos = S.square (val x) in
+    let mag = abs_of_nonneg ℚ_algebra q pos in
+    let op = mul_good x x X X (S.lin (limit &ᵣ mag) (reify S.atom) unfold S.follows in tt) in
+    let err = fl_error binary64 q &ᵣ mag &ᵣ pos in
+    (op.0, (pos, rw op.1 (fl_nonneg binary64 q pos),
+     rw op.1 (S.lin err (reify S.atom) unfold S.follows in tt),
+     rw op.1 (S.lin err (reify S.atom) unfold S.follows in tt)))
+
+pub squares : (w : Words) (s : Float) → Domain w → same s (ordered w) →
+    Good s × (s ≡ ordered w) × Envelope (square_sum w) (val s) (bit 49) (bit 95)
+squares w s domain word =
+    let a = w.0 in let b = w.1 in let c = w.2 in
+    let sum = domain.3 &ᵣ S.square (val a) &ᵣ S.square (val b) &ᵣ S.square (val c) in
+    let X = axis a domain.0 (S.lin sum (reify S.atom) unfold S.follows in tt) in
+    let Y = axis b domain.1 (S.lin sum (reify S.atom) unfold S.follows in tt) in
+    let Z = axis c domain.2 (S.lin sum (reify S.atom) unfold S.follows in tt) in
+    let x = Ph.square a in let y = Ph.square b in let z = Ph.square c in
+    let h = sum &ᵣ X.1 &ᵣ Y.1 &ᵣ Z.1 in
+    let t = val x +ᵣ val y in
+    let bounds = abs-≤ ℚ_algebra t (nat 1044485)
+        (S.lin h (reify S.atom) unfold S.follows in tt)
+        (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let xy = add_good x y X.0 Y.0 (S.lin bounds (reify S.atom) unfold S.follows in tt) in
+    let more = h &ᵣ bounds &ᵣ sides t &ᵣ xy.1 &ᵣ fl_error binary64 t in
+    let size = abs-≤ ℚ_algebra (val (accumulate x y) +ᵣ val z) (nat 1044486)
+        (S.lin more (reify S.atom) unfold S.follows in tt)
+        (S.lin more (reify S.atom) unfold S.follows in tt) in
+    let xyz = add_good (accumulate x y) z xy.0 Z.0 (S.lin size (reify S.atom) unfold S.follows in tt) in
+    let eq = same_finite s (ordered w) xyz.0.0 word in
+    let env = spatial (sq a) (sq b) (sq c) x y z X.0 Y.0 Z.0 xy.0 xyz.0 X.1 Y.1 Z.1 in
+    (rw eq xyz.0, eq, rw eq env)
+
+abbrev pub Exact : Words → Float → Float → Type 0
+Exact w s r = Good s × Good r × (s ≡ ordered w) × (r ≡ radius s)
+
+lift : (w : Words) → norm (represented w) ≡ sqrt (rat (square_sum w))
+lift w =
+    rw (rat-add (sq w.0 +ᵣ sq w.1) (sq w.2), rat-add (sq w.0) (sq w.1),
+        rat-mul (val w.0) (val w.0), rat-mul (val w.1) (val w.1),
+        rat-mul (val w.2) (val w.2)) refl
+
+pub length_error : (w : Words) (s r : Float) → Domain w → Contract w s r →
+    Exact w s r × (abs (real r - norm (represented w)) ≤ rat (bit 38))
+length_error w s r valid post =
+    let (G, same_s, env) = squares w s valid post.0 in
+    let (B, sign, err) = norm_error (square_sum w) s G valid.3 env in
+    let same_r = same_finite r (radius s) B.0.0 post.1 in
+    ((G, rw same_r B.0, same_s, same_r), rw (same_r, lift w) err)
+
+cutoff : Good minimum
+unfolding tests
+cutoff = (tt, tt)
+
+pub positive : 𝟘 < threshold
+unfolding val computes tests
+positive = rat-pos ℝ (val minimum) (λ h. h)
+
+off : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+off true bad = absurd (bad refl)
+off false _ = refl
+
+pub below : (r : Float) → Good r → real r < threshold → skip r ≡ true
+below r R h =
+    true_of_T _ ((lt_iff r minimum R.0 cutoff.0).1 ((rat-lt ℝ (val r) (val minimum)).1 h))
+
+pub kept : (r : Float) → Good r → threshold ≤ real r → skip r ≡ false
+kept r R h =
+    off (skip r) λ on. (lt_iff r minimum R.0 cutoff.0).0 (T_of_true _ on)
+        (rat_reflects (val minimum) (val r) h)
+
+-- e bounds the error of each area component before the dot product.
+abbrev pub budget : ℝ → ℝ
+budget e = rat (bit 38) + D.radius e
+
+abbrev pub Decisions : Float → Vector → ℝ → Type 0
+Decisions r a e =
+    (abs (real r - norm a) ≤ budget e) ×
+    (norm a + budget e < threshold → skip r ≡ true) ×
+    (threshold + budget e ≤ norm a → skip r ≡ false) ×
+    (real r + budget e < threshold → norm a < threshold) ×
+    (threshold + budget e < real r → threshold < norm a)
+
+pub transfer : (w : Words) (s r : Float) (a : Vector) (e : ℝ) →
+    Domain w → Contract w s r → D.Rounded e (represented w) a →
+    Exact w s r × Decisions r a e
+transfer w s r a e valid post near =
+    let (exact, numerical) = length_error w s r valid post in
+    let h = of_abs_le _ _ numerical & D.displacement e (represented w) a near in
+    let err = abs_le (real r - norm a) (budget e)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let bounds = of_abs_le _ _ err in
+    let upper : real r ≤ norm a + budget e = lin bounds (reify atom) unfold follows in tt in
+    let lower : norm a ≤ real r + budget e = lin bounds (reify atom) unfold follows in tt in
+    (exact, (err,
+      λ low. below r exact.1 (<_of_≤_of_< _ _ _ upper low),
+      λ high. kept r exact.1 (lin (bounds & high) (reify atom) unfold follows in tt),
+      λ low. <_of_≤_of_< _ _ _ lower low,
+      λ high. (add-lt-add threshold (norm a) (budget e)).1 (<_of_<_of_≤ _ _ _ high upper)))
+
+-- A single measured word can certify a whole interval if the change of
+-- each area component from the observation point is bounded separately.
+pub interval {κ} : {U : ℝ → Type κ} (A : Curve {D = U}) (x : ℝ) (h : U x)
+    (w : Words) (s r : Float) (e motion : ℝ) →
+    Domain w → Contract w s r → D.Rounded e (represented w) (A x h) →
+    ((y : ℝ) (k : U y) → D.Rounded motion (A x h) (A y k)) →
+    threshold + (budget e + D.radius motion) < real r →
+    (skip r ≡ false) × N.Above threshold A
+interval A x h w s r e motion valid post near variation margin =
+    let (exact, decisions) = transfer w s r (A x h) e valid post near in
+    let err = of_abs_le _ _ decisions.0 in
+    let allowance = budget e + D.radius motion in
+    let ge : 𝟘 ≤ D.radius e = sqrt_nonneg _ in
+    let gm : 𝟘 ≤ D.radius motion = sqrt_nonneg _ in
+    let on = kept r exact.1 (lin (ge & gm & ≤_of_< _ _ margin) (reify atom) unfold follows in tt) in
+    (on, (positive, λ y k.
+        let shift = D.displacement motion (A x h) (A y k) (variation y k) in
+        let upper : real r ≤ norm (A y k) + allowance =
+            lin (err & shift) (reify atom) unfold follows in tt in
+        (add-lt-add threshold (norm (A y k)) allowance).1 (<_of_<_of_≤ _ _ _ margin upper)))
+
+pub active {ℓ} : {I : Type ℓ} (x width a slope midpoint : ℝ) (h : N.Window x width x)
+    (target b : Vector) (cycle : P.Cycle I) (paths : I → Curve {D = N.Window x width})
+    (v : I → Vector) (dist : Regular (P.delta target cycle paths)) →
+    ((i : I) → Velocity (paths i) x h (v i)) →
+    (w : Words) (s r : Float) (e motion : ℝ) → Domain w → Contract w s r →
+    let A = P.polygon cycle paths in
+    D.Rounded e (represented w) (A x h) →
+    ((y : ℝ) (k : N.Window x width y) → D.Rounded motion (A x h) (A y k)) →
+    threshold + (budget e + D.radius motion) < real r →
+    (skip r ≡ false) × (away : N.Above threshold A) ×
+    let ok = N.regular threshold A away in
+    DerivAt (P.energy a slope midpoint target b cycle paths ok) x h
+        (P.updates a slope midpoint target b cycle paths v x h dist ok)
+active x width a slope midpoint h target b cycle paths v dist velocity w s r e motion
+    valid post near variation margin =
+    let cert = interval (P.polygon cycle paths) x h w s r e motion valid post near variation margin in
+    (cert.0, cert.1,
+     P.active x width threshold a slope midpoint h target b cycle paths v dist cert.1 velocity)

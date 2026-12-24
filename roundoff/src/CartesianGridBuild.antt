@@ -1,0 +1,89 @@
+-- The successful branch of Grid::build and Grid::lookup.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌≤◌
+use Contact as C
+use DockRoundoff.CartesianGridClip as K
+use DockRoundoff.CartesianGridLayout as L
+from native.Nat use mul-le-mul_left
+from std.Path use sym, ◌∙◌, ◌≡◌
+
+abbrev pub Guard : C.Point → ℕ → Type 0
+Guard n heavy = (L.volume n ≤ 524288) × (heavy ≤ 65536)
+
+-- Header and index widths are in bytes. Allocation success, capacity
+-- growth and the host ABI are external to these element-count bounds.
+pub allocation_room : (n : C.Point) (heavy header index : ℕ)
+    → Guard n heavy → header ≤ 24 → index ≤ 8
+    → (L.volume n * header < 9223372036854775808)
+      × (heavy * index < 9223372036854775808)
+allocation_room n heavy header index g h i =
+    (omega (g.0, mul-le-mul_left (L.volume n) h), omega (g.1, mul-le-mul_left heavy i))
+
+abbrev pub cells : C.Point → C.Point
+cells t = (K.cell t.0, K.cell t.1, K.cell t.2)
+
+abbrev pub Loop : C.Point → C.Point → C.Point → Type 0
+Loop n r k =
+    (k.0 < K.count r.0 n.0) × (k.1 < K.count r.1 n.1) × (k.2 < K.count r.2 n.2)
+
+abbrev pub slot : C.Point → C.Point → C.Point
+slot r k = (K.lo r.0 + k.0, K.lo r.1 + k.1, K.lo r.2 + k.2)
+
+pub slot_inside : (n r k : C.Point) → Loop n r k → L.Inside n (slot r k)
+slot_inside n r k h =
+    ((K.offset_valid r.0 n.0 k.0 h.0).1, (K.offset_valid r.1 n.1 k.1 h.1).1,
+     (K.offset_valid r.2 n.2 k.2 h.2).1)
+
+-- The inclusive high endpoint can be advanced by one. Each offset
+-- used for the separation table has a valid slot and fits in u32.
+pub lower_room : (x n k : ℕ) → x < 4294967296 → K.cell x < n → k < K.count x n
+    → (K.hi x + 1 < L.word) × (K.lo x ≤ n) × (K.lo x ≤ K.hi x + 1)
+      × (k < 9) × (K.lo x + k < 4294967296)
+lower_room x n k fit inside inloop =
+    let high = (K.word_width x fit).2 in
+    let step = K.offset_valid x n k inloop in
+    let span = K.clip_span x n inside in
+    (omega, omega span.0, omega step.2, step.0, omega step.2)
+
+abbrev pub base : C.Point → C.Point → C.Point → ℕ
+base n r k = ((K.lo r.0 + k.0) * n.1 + K.lo r.1 + k.1) * n.2 + K.lo r.2
+
+abbrev pub write : C.Point → C.Point → C.Point → ℕ
+write n r k = base n r k + k.2
+
+pub write_address : (n r k : C.Point) → write n r k ≡ L.address n (slot r k)
+write_address n r k = omega
+
+-- Bound both multiplications and both additions in lookup. In build the
+-- two additions are split into start and offset in that order.
+pub lookup_room : (n p : C.Point) (heavy : ℕ) → Guard n heavy → L.Inside n p
+    → let xy = p.0 * n.1 + p.1 in
+      (p.0 * n.1 < L.word) × (xy < L.word) × (xy * n.2 < L.word)
+      × (L.address n p < L.word) × (L.address n p < L.volume n)
+lookup_room n p heavy g h =
+    let xy = p.0 * n.1 + p.1 in
+    let bound = L.address_bound n p h in
+    let nonempty : 1 ≤ n.2 = omega h.2 in
+    let le : xy ≤ xy * n.2 = omega (mul-le-mul_left xy nonempty) in
+    (omega g.0, omega g.0, omega g.0, omega g.0, bound)
+
+pub write_room : (n r k : C.Point) (heavy : ℕ) → Guard n heavy → Loop n r k
+    → let x = K.lo r.0 + k.0 in
+      let partial = x * n.1 + K.lo r.1 in
+      (x < L.word) × (x * n.1 < L.word) × (partial < L.word)
+      × (partial + k.1 < L.word) × ((partial + k.1) * n.2 < L.word)
+      × (base n r k < L.word) × (write n r k < L.word) × (write n r k < L.volume n)
+write_room n r k heavy g h =
+    let inside = slot_inside n r k h in
+    let room = lookup_room n (slot r k) heavy g inside in
+    let pos : 1 ≤ n.1 = omega inside.1 in
+    let le = mul-le-mul_left (K.lo r.0 + k.0) pos in
+    (omega (room.0, le), room.0, omega room.1, omega room.1, omega room.2,
+     omega room.3, omega room.3, omega room.4)
+
+pub write_unique : (n r k j : C.Point) → Loop n r k → Loop n r j
+    → write n r k ≡ write n r j → L.Same k j
+write_unique n r k j left right eq =
+    let hit = L.address_injective n (slot r k) (slot r j)
+        (slot_inside n r k left) (slot_inside n r j right)
+        (sym (write_address n r k) ∙ eq ∙ write_address n r j) in
+    (omega hit.0, omega hit.1, omega hit.2)

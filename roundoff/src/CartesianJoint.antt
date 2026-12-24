@@ -1,0 +1,156 @@
+-- Expand the original, indexed energy journals into gradient blocks.
+-- Every enabled site has one block, even if no pair reaches the kernel.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as J
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWriteback as B
+use DockRoundoff.CartesianWrites as F
+use DockRoundoff.GradientChain as C
+from Physics use zero
+from RattleFloats.Ieee use Float
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Wall : Type 0
+Wall = ℕ → B.Point
+
+abbrev pub blocks : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Wall → J.Extra → List W.Block
+blocks m g [] ys logs wall extra = []
+blocks m g (i ∷ xs) ys logs wall extra =
+    let ps = R.batch m g (I.row i ys) in
+    let hs = J.hits extra (J.items ps logs.0.1) in
+    W.ligand i (wall i) hs ∷ blocks m g xs ys logs.1 wall extra
+
+-- Check block boundaries as well as flattened order. A different row
+-- split could use the same pair words but write local to the wrong site.
+abbrev pub Layout : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → Wall → J.Extra → List W.Block → Type 0
+Layout m g [] ys logs wall extra [] = Unit
+Layout m g [] ys logs wall extra (b ∷ bs) = ⊥
+Layout m g (i ∷ xs) ys logs wall extra [] = ⊥
+Layout m g (i ∷ xs) ys logs wall extra (W.inner_pair j k out ∷ bs) = ⊥
+Layout m g (i ∷ xs) ys logs wall extra (W.ligand j v hs ∷ bs) =
+    let ps = R.batch m g (I.row i ys) in
+    (j ≡ i) × (v ≡ wall i) × (hs ≡ J.hits extra (J.items ps logs.0.1)) ×
+    Layout m g xs ys logs.1 wall extra bs
+
+pub layout : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) (logs : R.Logs m g xs ys)
+    (wall : Wall) (extra : J.Extra) →
+    Layout m g xs ys logs wall extra (blocks m g xs ys logs wall extra)
+layout m g [] ys logs wall extra = tt
+layout m g (i ∷ xs) ys logs wall extra =
+    let ps = R.batch m g (I.row i ys) in
+    let row = W.ligand i (wall i) (J.hits extra (J.items ps logs.0.1)) in
+    let rest = blocks m g xs ys logs.1 wall extra in
+    let proof : Layout m g (i ∷ xs) ys logs wall extra (row ∷ rest) =
+        (refl, refl, refl, layout m g xs ys logs.1 wall extra) in
+    proof
+
+pub unique : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) (logs : R.Logs m g xs ys)
+    (wall : Wall) (extra : J.Extra) (bs : List W.Block)
+    → Layout m g xs ys logs wall extra bs → bs ≡ blocks m g xs ys logs wall extra
+unique m g [] ys logs wall extra [] ok = refl
+unique m g [] ys logs wall extra (b ∷ bs) ok = absurd ok
+unique m g (i ∷ xs) ys logs wall extra [] ok = absurd ok
+unique m g (i ∷ xs) ys logs wall extra (W.inner_pair j k out ∷ bs) ok = absurd ok
+unique m g (i ∷ xs) ys logs wall extra (W.ligand j v hs ∷ bs) ok =
+    let ps = R.batch m g (I.row i ys) in
+    let expected = J.hits extra (J.items ps logs.0.1) in
+    ap (λ t. W.ligand t v hs ∷ bs) ok.0 ∙
+    ap (λ d. W.ligand i d hs ∷ bs) ok.1 ∙
+    ap (λ zs. W.ligand i (wall i) zs ∷ bs) ok.2 ∙
+    ap (λ tail. W.ligand i (wall i) expected ∷ tail) (unique m g xs ys logs.1 wall extra bs ok.3)
+
+abbrev pub flatten : List W.Block → List B.Hit
+flatten [] = []
+flatten (W.ligand i wall hs ∷ bs) = hs ++ flatten bs
+flatten (W.inner_pair i j out ∷ bs) = flatten bs
+
+abbrev pub inventory : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → List J.Item
+inventory m g [] ys logs = []
+inventory m g (i ∷ xs) ys logs =
+    J.items (R.batch m g (I.row i ys)) logs.0.1 ++ inventory m g xs ys logs.1
+
+abbrev pub terms : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) →
+    R.Logs m g xs ys → List Float
+terms m g [] ys logs = []
+terms m g (i ∷ xs) ys logs =
+    E.terms (T.events (R.batch m g (I.row i ys)) logs.0.1) ++ terms m g xs ys logs.1
+
+join : {A : Type 0} {xs ys us vs : List A}
+    → xs ≡ ys → us ≡ vs → (xs ++ us) ≡ (ys ++ vs)
+join {xs = xs} {ys = ys} {us = us} first later =
+    ap (λ zs. zs ++ us) first ∙ ap (λ zs. ys ++ zs) later
+
+distribute : (extra : J.Extra) (xs ys : List J.Item) →
+    (J.ids (xs ++ ys) ≡ J.ids xs ++ J.ids ys) ×
+    (J.words (xs ++ ys) ≡ J.words xs ++ J.words ys) ×
+    (J.hits extra (xs ++ ys) ≡ J.hits extra xs ++ J.hits extra ys)
+distribute extra [] ys = (refl, refl, refl)
+distribute extra (x ∷ xs) ys =
+    let rest = distribute extra xs ys in
+    (ap (λ ks. x.0 ∷ ks) rest.0, ap (λ es. x.1.0.2.0 ∷ es) rest.1,
+     ap (λ hs. J.make extra x ∷ hs) rest.2)
+
+-- R.Valid supplies the observed displacement, branch and energy calls.
+-- In particular a miss emits no gradient hit and no energy term.
+pub linked : (m : R.Model) (g : R.Grid) (xs ys : List ℕ) (logs : R.Logs m g xs ys)
+    (wall : Wall) (extra : J.Extra) → R.Valid m g xs ys logs →
+    let pairs = inventory m g xs ys logs in
+    (J.ids pairs ≡ R.recorded m g xs ys logs) ×
+    (J.words pairs ≡ terms m g xs ys logs) ×
+    (flatten (blocks m g xs ys logs wall extra) ≡ J.hits extra pairs)
+linked m g [] ys logs wall extra ok = (refl, refl, refl)
+linked m g (i ∷ xs) ys logs wall extra ok =
+    let keys = I.row i ys in
+    let ps = R.batch m g keys in
+    let log = logs.0.1 in
+    let before = J.items ps log in
+    let after = inventory m g xs ys logs.1 in
+    let split = distribute extra before after in
+    let origin = J.batch_origin m g keys log in
+    let energy = (T.derive logs.0.0 ps log ok.0.1).1 in
+    let tail = linked m g xs ys logs.1 wall extra ok.1 in
+    (split.0 ∙ join origin.0 tail.0,
+     split.1 ∙ join (origin.1 ∙ sym energy) tail.1,
+     ap (λ hs. J.hits extra before ++ hs) tail.2 ∙ sym split.2)
+
+abbrev pub Ready : List W.Block → Type 0
+Ready bs = (axis : C.Coordinate) → W.Valid axis W.cleared bs
+
+abbrev pub Projection : List W.Block → Type 0
+Projection bs = (axis : C.Coordinate) (j : ℕ) →
+    W.run axis W.cleared bs j ≡ F.fold zero (F.history j (W.stream axis bs))
+
+pub joint : (m : R.Model) (g : R.Grid) (ls rs : List Bool)
+    (logs : R.Logs m g (I.indices 0 ls) (I.indices 0 rs)) (wall : Wall) (extra : J.Extra)
+    → R.Valid m g (I.indices 0 ls) (I.indices 0 rs) logs
+    → Ready (blocks m g (I.indices 0 ls) (I.indices 0 rs) logs wall extra)
+    → let xs = I.indices 0 ls in
+      let ys = I.indices 0 rs in
+      let pairs = inventory m g xs ys logs in
+      let bs = blocks m g xs ys logs wall extra in
+      let hs = flatten bs in
+      Layout m g xs ys logs wall extra bs ×
+      (J.ids pairs ≡ R.reference m ls rs) × R.Exactly m ls rs (J.ids pairs) ×
+      (hs ≡ J.hits extra pairs) × (J.searches hs ≡ J.outputs pairs) ×
+      (J.energies hs ≡ terms m g xs ys logs) ×
+      (T.length hs ≡ T.length (R.reference m ls rs)) × Projection bs
+joint m g ls rs logs wall extra valid ready =
+    let xs = I.indices 0 ls in
+    let ys = I.indices 0 rs in
+    let bs = blocks m g xs ys logs wall extra in
+    let link = linked m g xs ys logs wall extra valid in
+    let cover = R.coverage m g ls rs logs valid in
+    let order = link.0 ∙ cover.0 in
+    let kept = J.preserved extra (inventory m g xs ys logs) in
+    (layout m g xs ys logs wall extra, order, subst (R.Exactly m ls rs) (sym link.0) cover.1,
+     link.2, ap J.searches link.2 ∙ kept.0, ap J.energies link.2 ∙ kept.1 ∙ link.1,
+     ap T.length link.2 ∙ kept.2 ∙ ap T.length order, W.all_axes bs ready)

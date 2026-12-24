@@ -1,0 +1,87 @@
+-- All energy and share conclusions use one generated postcondition.
+-- Sum and count provenance are obligations of the ordered heavy-site fold.
+from Prim.Native.Nat use ◌^◌
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianWallArithmetic as A
+use DockRoundoff.CartesianWallBox as B
+use DockRoundoff.CartesianWallOperand as O
+use DockRoundoff.CentroidScale as C
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from Physics use accumulate, product, same
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use val
+use RattleFloats.Solve.Rat as S
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, ◌+◌
+from reals.Rational.Rat use nat, ℚ, ◌*◌
+from std.Path use ◌≡◌
+
+abbrev pub Receipt : Float → O.Triple → O.Triple → O.Triple → Float → N.centroid_step_result → Type 0
+Receipt count sum lo hi prior out =
+    N.centroid_step count sum.0 sum.1 sum.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2 A.slope prior out
+
+abbrev pub Domain : O.Triple → O.Triple → O.Triple → O.Triple → Type 0
+Domain sum p lo hi =
+    ((axis : G.Coordinate) → Bounded (O.at_axis sum axis) (nat (2 ^ 1019))) ×
+    B.Domain p.0 p.1 p.2 lo.0 lo.1 lo.2 hi.0 hi.1 hi.2
+
+abbrev pub Scaled : Float → Float → Float → Type 0
+Scaled count x y = E.Estimate y (rat (C.ideal count * val x)) (rat (C.radius x))
+
+abbrev pub Means : Float → O.Triple → O.Triple → Type 0
+Means count sum p = (axis : G.Coordinate) → Scaled count (O.at_axis sum axis) (O.at_axis p axis)
+
+abbrev pub Shares : Float → N.box_wall_result → O.Triple → Type 0
+Shares count wall shares =
+    (axis : G.Coordinate) → Scaled count (O.gradient wall axis) (O.at_axis shares axis)
+
+pub component : (count i x y : Float) → C.Inverse count i → Bounded x (nat (2 ^ 1019)) →
+    same y (product i x) → Scaled count x y
+component count i x y inv bounded post =
+    let step = C.scale count i x y inv bounded post in
+    (step.0, E.lift y _ _ step.1)
+
+pub share : (count i x y : Float) → C.Inverse count i → Bounded x (nat 10) →
+    same y (product i x) → Scaled count x y
+share count i x y inv bounded post =
+    component count i x y inv (bounded.0, S.lin bounded.1 (reify S.atom) unfold S.follows in tt) post
+
+pub axes : (count : Float) (x y : O.Triple) →
+    Scaled count x.0 y.0 → Scaled count x.1 y.1 → Scaled count x.2 y.2 → Means count x y
+axes count x y a b c G.first = a
+axes count x y a b c G.second = b
+axes count x y a b c G.third = c
+
+pub shares : (count : Float) (w : N.box_wall_result) (y : O.Triple) →
+    Scaled count w.1 y.0 → Scaled count w.2 y.1 → Scaled count w.3 y.2 → Shares count w y
+shares count w y a b c G.first = a
+shares count w y a b c G.second = b
+shares count w y a b c G.third = c
+
+pub joint : (count : Float) (sum lo hi : O.Triple) (prior : Float) (out : N.centroid_step_result)
+    (m : ℚ) (t err : ℝ) →
+    C.Count count → Domain sum out.1 lo hi → E.State prior m t err →
+    E.Room m out.2.0 → Receipt count sum lo hi prior out →
+    let op = O.operand out.1 lo hi out.2 in
+    C.Inverse count out.0 × Means count sum out.1 ×
+    O.Subgradient out.1 lo hi op.target (O.gradient out.2) ×
+    O.Components out.1 lo hi (O.gradient out.2) × Shares count out.2 out.4 ×
+    (out.3 ≡ accumulate prior out.2.0) ×
+    E.State out.3 (E.advance m out.2.0) (t + op.target) (err + op.cost + rat (E.loss m out.2.0))
+joint count sum lo hi prior out m t err valid domain incoming room post =
+    let op = O.operand out.1 lo hi out.2 in
+    let inv = C.reciprocal count out.0 valid post.0 in
+    let mean = axes count sum out.1
+        (component count out.0 sum.0 out.1.0 inv (domain.0 G.first) post.1)
+        (component count out.0 sum.1 out.1.1 inv (domain.0 G.second) post.2)
+        (component count out.0 sum.2 out.1.2 inv (domain.0 G.third) post.3) in
+    let wall = O.verified out.1 lo hi out.2 (domain.1, (post.4, post.5, post.6, post.7)) in
+    let gradients = shares count out.2 out.4
+        (share count out.0 out.2.1 out.4.0 inv (wall.2 G.first).0 post.9)
+        (share count out.0 out.2.2 out.4.1 inv (wall.2 G.second).0 post.10)
+        (share count out.0 out.2.3 out.4.2 inv (wall.2 G.third).0 post.11) in
+    let score = E.preserve prior out.2.0 out.3 m t err op.target op.cost incoming wall.0 room post.8 in
+    (inv, mean, wall.1, wall.2, gradients, score.0, score.1)

@@ -1,0 +1,1278 @@
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+ghost { use Rattle.core.specs.Numbers.Elementary as Elementary };
+ghost { use Rattle.gaussian.specs as Gauss };
+ghost { use Rattle.core.specs.Numbers.Int.Conversions as Conversion };
+
+pub mod geometry;
+pub mod cutoff;
+pub mod grid;
+pub mod hydrogen;
+pub use contact::{cell_separation, chain_origin, fine_window, clipped_window, grid_address, grid_cell, negative_bins, raster};
+pub mod fixed;
+pub mod forcefield;
+pub mod input;
+pub mod minimize;
+pub mod objective;
+pub mod pose;
+pub mod rmsd;
+pub mod pipeline;
+pub mod score;
+pub mod search;
+pub mod topology;
+pub mod torsion;
+pub mod vina;
+
+/// At breakpoints use the derivative on the flat side.
+#[inline]
+#[total]
+pub fn descending(x: f64, lo: f64, hi: f64) -> (f64, f64)
+    ensures value { specs.same result.0 (specs.response x lo hi) }
+    ensures derivative { specs.same result.1 (specs.slope x lo hi) }
+{
+    if x <= lo {
+        (1.0, 0.0)
+    } else if hi <= x {
+        (0.0, 0.0)
+    } else {
+        let width = hi - lo;
+        ((hi - x) / width, -1.0 / width)
+    }
+}
+
+/// Two stored points, their squared separation, radius and normalized displacement.
+/// Retain the rounded inverse so its effect on the three axes can be checked.
+#[inline]
+#[total]
+pub fn direction_ray(a: f64, b: f64, c: f64, u: f64, v: f64, w: f64)
+    -> ((f64, f64, f64, f64), f64, (f64, f64, f64, f64))
+    ensures dx { specs.same result.0.0 (specs.diff a u) }
+    ensures dy { specs.same result.0.1 (specs.diff b v) }
+    ensures dz { specs.same result.0.2 (specs.diff c w) }
+    ensures squared { specs.same result.0.3 (specs.distance2 a b c u v w) }
+    ensures length { specs.same result.1 (specs.radius result.0.3) }
+    ensures inverse { specs.same result.2.0 (specs.radial_factor result.1 specs.unit) }
+    ensures ux { specs.same result.2.1 (specs.radial_axis result.1 result.2.0 result.0.0) }
+    ensures uy { specs.same result.2.2 (specs.radial_axis result.1 result.2.0 result.0.1) }
+    ensures uz { specs.same result.2.3 (specs.radial_axis result.1 result.2.0 result.0.2) }
+{
+    let delta = displacement2(a, b, c, u, v, w);
+    let r = radius(delta.3);
+    let normalized = radial_projection(r, 1.0, delta.0, delta.1, delta.2);
+    (delta, r, normalized)
+}
+
+/// Three rounded products, then two additions in coordinate order.
+#[inline]
+#[total]
+pub fn dot3(a: f64, b: f64, c: f64, x: f64, y: f64, z: f64) -> f64
+    ensures ordered { specs.same result (specs.dot3 a b c x y z) }
+{
+    (a * x + b * y) + c * z
+}
+
+/// Direction weight and partial with respect to the represented D-H-A cosine.
+#[inline]
+#[total]
+pub fn explicit_angle(c: f64) -> (f64, f64)
+    ensures weight { specs.same result.0 (specs.response c specs.explicit_lo specs.zero) }
+    ensures partial { specs.same result.1 (specs.slope c specs.explicit_lo specs.zero) }
+{
+    let (weight, partial) = descending(c, -0.76604444, 0.0);
+    (weight, partial)
+}
+
+/// Compose the represented direction vectors with both branches of the switch.
+#[inline]
+#[total]
+pub fn explicit_direction(a: f64, b: f64, c: f64, x: f64, y: f64, z: f64) -> (f64, f64, f64)
+    ensures cosine { specs.same result.0 (specs.dot3 a b c x y z) }
+    ensures weight { specs.same result.1 (specs.response result.0 specs.explicit_lo specs.zero) }
+    ensures partial { specs.same result.2 (specs.slope result.0 specs.explicit_lo specs.zero) }
+{
+    let cosine = dot3(a, b, c, x, y, z);
+    let (weight, partial) = explicit_angle(cosine);
+    (cosine, weight, partial)
+}
+
+/// Open ramp of an explicit D-H-A contact. Keep both rounded gains and
+/// return the three Cartesian rows in donor, hydrogen, acceptor order.
+#[inline]
+#[total]
+pub fn explicit_tangent(l: f64, r: f64, c: f64, a: f64, b: f64, d: f64, x: f64, y: f64, z: f64)
+    -> (f64, f64, (f64, f64, f64), (f64, f64, f64), (f64, f64, f64))
+    ensures donor_gain { specs.same result.0 (specs.tangent_gain l) }
+    ensures acceptor_gain { specs.same result.1 (specs.tangent_gain r) }
+    ensures donor_x { specs.same result.2.0 (specs.tangent result.0 c a x) }
+    ensures donor_y { specs.same result.2.1 (specs.tangent result.0 c b y) }
+    ensures donor_z { specs.same result.2.2 (specs.tangent result.0 c d z) }
+    ensures hydrogen_x { specs.same result.3.0 (specs.balanced result.2.0 result.4.0) }
+    ensures hydrogen_y { specs.same result.3.1 (specs.balanced result.2.1 result.4.1) }
+    ensures hydrogen_z { specs.same result.3.2 (specs.balanced result.2.2 result.4.2) }
+    ensures acceptor_x { specs.same result.4.0 (specs.tangent result.1 c x a) }
+    ensures acceptor_y { specs.same result.4.1 (specs.tangent result.1 c y b) }
+    ensures acceptor_z { specs.same result.4.2 (specs.tangent result.1 c z d) }
+{
+    let p = -1.0 / (0.76604444 * l);
+    let q = -1.0 / (0.76604444 * r);
+    let donor = (p * (x - c * a), p * (y - c * b), p * (z - c * d));
+    let acceptor = (q * (a - c * x), q * (b - c * y), q * (d - c * z));
+    let hydrogen = (-1.0 * (donor.0 + acceptor.0), -1.0 * (donor.1 + acceptor.1), -1.0 * (donor.2 + acceptor.2));
+    (p, q, donor, hydrogen, acceptor)
+}
+
+/// Both rays originate at H. A short ray suppresses the response and
+/// a flat response never evaluates either reciprocal tangent gain.
+#[inline]
+#[total]
+pub fn explicit_sample(dx: f64, dy: f64, dz: f64, hx: f64, hy: f64, hz: f64, ax: f64, ay: f64, az: f64)
+    -> (((f64, f64, f64, f64), f64, (f64, f64, f64, f64)), ((f64, f64, f64, f64), f64, (f64, f64, f64, f64)), (f64, f64, f64), (f64, f64, (f64, f64, f64), (f64, f64, f64), (f64, f64, f64)))
+    ensures left_x { specs.same result.0.0.0 (specs.diff dx hx) }
+    ensures left_y { specs.same result.0.0.1 (specs.diff dy hy) }
+    ensures left_z { specs.same result.0.0.2 (specs.diff dz hz) }
+    ensures left_square { specs.same result.0.0.3 (specs.distance2 dx dy dz hx hy hz) }
+    ensures left_length { specs.same result.0.1 (specs.radius result.0.0.3) }
+    ensures left_inverse { specs.same result.0.2.0 (specs.radial_factor result.0.1 specs.unit) }
+    ensures left_ux { specs.same result.0.2.1 (specs.radial_axis result.0.1 result.0.2.0 result.0.0.0) }
+    ensures left_uy { specs.same result.0.2.2 (specs.radial_axis result.0.1 result.0.2.0 result.0.0.1) }
+    ensures left_uz { specs.same result.0.2.3 (specs.radial_axis result.0.1 result.0.2.0 result.0.0.2) }
+    ensures right_x { specs.same result.1.0.0 (specs.diff ax hx) }
+    ensures right_y { specs.same result.1.0.1 (specs.diff ay hy) }
+    ensures right_z { specs.same result.1.0.2 (specs.diff az hz) }
+    ensures right_square { specs.same result.1.0.3 (specs.distance2 ax ay az hx hy hz) }
+    ensures right_length { specs.same result.1.1 (specs.radius result.1.0.3) }
+    ensures right_inverse { specs.same result.1.2.0 (specs.radial_factor result.1.1 specs.unit) }
+    ensures right_ux { specs.same result.1.2.1 (specs.radial_axis result.1.1 result.1.2.0 result.1.0.0) }
+    ensures right_uy { specs.same result.1.2.2 (specs.radial_axis result.1.1 result.1.2.0 result.1.0.1) }
+    ensures right_uz { specs.same result.1.2.3 (specs.radial_axis result.1.1 result.1.2.0 result.1.0.2) }
+    ensures cosine { specs.same result.2.0 (specs.choose (specs.ray_short result.0.1 result.1.1) specs.zero (specs.dot3 result.0.2.1 result.0.2.2 result.0.2.3 result.1.2.1 result.1.2.2 result.1.2.3)) }
+    ensures weight { specs.same result.2.1 (specs.choose (specs.ray_short result.0.1 result.1.1) specs.zero (specs.response result.2.0 specs.explicit_lo specs.zero)) }
+    ensures partial { specs.same result.2.2 (specs.choose (specs.ray_short result.0.1 result.1.1) specs.zero (specs.slope result.2.0 specs.explicit_lo specs.zero)) }
+    ensures donor_gain { specs.same result.3.0 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent_gain result.0.1)) }
+    ensures acceptor_gain { specs.same result.3.1 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent_gain result.1.1)) }
+    ensures donor_x { specs.same result.3.2.0 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.0 result.2.0 result.0.2.1 result.1.2.1)) }
+    ensures donor_y { specs.same result.3.2.1 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.0 result.2.0 result.0.2.2 result.1.2.2)) }
+    ensures donor_z { specs.same result.3.2.2 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.0 result.2.0 result.0.2.3 result.1.2.3)) }
+    ensures hydrogen_x { specs.same result.3.3.0 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.balanced result.3.2.0 result.3.4.0)) }
+    ensures hydrogen_y { specs.same result.3.3.1 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.balanced result.3.2.1 result.3.4.1)) }
+    ensures hydrogen_z { specs.same result.3.3.2 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.balanced result.3.2.2 result.3.4.2)) }
+    ensures acceptor_x { specs.same result.3.4.0 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.1 result.2.0 result.1.2.1 result.0.2.1)) }
+    ensures acceptor_y { specs.same result.3.4.1 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.1 result.2.0 result.1.2.2 result.0.2.2)) }
+    ensures acceptor_z { specs.same result.3.4.2 (specs.choose (specs.angle_flat result.2.2) specs.zero (specs.tangent result.3.1 result.2.0 result.1.2.3 result.0.2.3)) }
+{
+    let l = direction_ray(dx, dy, dz, hx, hy, hz);
+    let r = direction_ray(ax, ay, az, hx, hy, hz);
+    let u = l.2;
+    let v = r.2;
+    let angle = if l.1 < 1.0e-6 || r.1 < 1.0e-6 {
+        (0.0, 0.0, 0.0)
+    } else {
+        explicit_direction(u.1, u.2, u.3, v.1, v.2, v.3)
+    };
+    let g = if angle.2 == 0.0 {
+        (0.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+    } else {
+        explicit_tangent(l.1, r.1, angle.0, u.1, u.2, u.3, v.1, v.2, v.3)
+    };
+    (l, r, angle, g)
+}
+
+/// Hydrophobic and optional aromatic contact terms on the same Vina switch.
+/// Include the switch outputs so the error proof can use the actual rounded values.
+#[inline]
+#[total]
+pub fn add_hydrophobic(d: f64, h: f64, a: f64, aromatic: bool, e: f64, s: f64)
+    -> (f64, f64, f64, f64, f64, f64)
+    ensures value { specs.same result.0 (specs.response d specs.hydro_lo specs.hydro_hi) }
+    ensures slope { specs.same result.1 (specs.slope d specs.hydro_lo specs.hydro_hi) }
+    ensures hydrophobic { specs.same result.2 (specs.hydro_component h result.0) }
+    ensures aromatic_term { specs.same result.3 (specs.aromatic_component aromatic a result.0) }
+    ensures energy { specs.same result.4 (specs.hydro_total aromatic h a e result.0) }
+    ensures radial { specs.same result.5 (specs.hydro_total aromatic h a s result.1) }
+{
+    let (v, g) = descending(d, 0.5, 1.5);
+    let factor = h + if aromatic { a } else { 0.0 };
+    let contact = if aromatic { a * v } else { 0.0 };
+    (v, g, h * v, contact, e + factor * v, s + factor * g)
+}
+
+/// Weight the hydrogen-bond ramp and both partials before the search cap.
+/// The angular result differentiates with respect to the direction weight.
+#[inline]
+#[total]
+pub fn add_hbond(d: f64, w: f64, direction: f64, e: f64, s: f64)
+    -> (f64, f64, f64, f64, f64, f64)
+    ensures value { specs.same result.0 (specs.response d specs.hbond_lo specs.zero) }
+    ensures slope { specs.same result.1 (specs.slope d specs.hbond_lo specs.zero) }
+    ensures angular { specs.same result.2 (specs.hbond_angular w result.0) }
+    ensures component { specs.same result.3 (specs.hbond_component result.2 direction) }
+    ensures energy { specs.same result.4 (specs.hbond_energy e result.3) }
+    ensures radial { specs.same result.5 (specs.hbond_radial s w result.1 direction) }
+{
+    let (v, g) = descending(d, -0.7, 0.0);
+    let angular = w * v;
+    let term = angular * direction;
+    (v, g, angular, term, e + term, s + w * g * direction)
+}
+
+/// The charged class belongs to the first site. Apply its coefficient
+/// only after rounding the two-site charge product.
+#[inline]
+#[total]
+pub fn charge_product(x: f64, y: f64, scale: f64, charged: bool) -> (f64, f64)
+    ensures raw { specs.same result.0 (specs.charge_raw x y) }
+    ensures scaled { specs.same result.1 (specs.charge_scaled charged result.0 scale) }
+{
+    let p = x * y;
+    (p, p * if charged { scale } else { 1.0 })
+}
+
+/// Switched electrostatics, with fixed charge product and supplied totals.
+/// At 1 Å use the right derivative. At 6 Å and 8 Å the switch slope is zero.
+#[inline]
+#[total]
+pub fn add_electrostatic(r: f64, w: f64, q: f64, e: f64, s: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64)
+    ensures value { specs.same result.0 (specs.response r specs.elec_lo specs.elec_hi) }
+    ensures slope { specs.same result.1 (specs.slope r specs.elec_lo specs.elec_hi) }
+    ensures clamped { specs.same result.2 (specs.elec_radius r) }
+    ensures amplitude { specs.same result.3 (specs.elec_amplitude w q result.2) }
+    ensures decay { specs.same result.4 (specs.elec_decay r result.0 result.2) }
+    ensures component { specs.same result.5 (specs.elec_component result.3 result.0) }
+    ensures energy { specs.same result.6 (specs.elec_energy e result.5) }
+    ensures radial { specs.same result.7 (specs.elec_radial s result.3 result.1 result.4) }
+{
+    let (v, g) = descending(r, 6.0, 8.0);
+    let c = if r < 1.0 { 1.0 } else { r };
+    let a = (83.0 * w * q) / (c * c);
+    let z = if r < 1.0 { 0.0 } else { 2.0 * v / c };
+    let term = a * v;
+    (v, g, c, a, z, term, e + term, s + a * (g - z))
+}
+
+/// Pair before the optional electrostatic correction. Keep both skipped
+/// accumulators bit-for-bit, including signed zero.
+#[inline]
+#[total]
+pub fn pair_contacts(d: f64, a: f64, b: f64, w: f64, h: f64, t: f64, k: f64, direction: f64, hydro: bool, aromatic: bool, bond: bool)
+    -> (((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64))
+    ensures base_argument_one { Gauss.same result.0.0.0 (Gauss.first_exponent d) }
+    ensures base_argument_two { Gauss.same result.0.0.1 (Gauss.second_exponent d) }
+    ensures base_first_exp { Elementary.Near64 (Elementary.exp result.0.0.0) result.0.0.2 }
+    ensures base_second_exp { Elementary.Near64 (Elementary.exp result.0.0.1) result.0.0.3 }
+    ensures base_first_component { Gauss.same result.0.0.4 (Gauss.weighted a result.0.0.2) }
+    ensures base_second_component { Gauss.same result.0.0.5 (Gauss.weighted b result.0.0.3) }
+    ensures base_gaussian_energy { Gauss.same result.0.0.6 (Gauss.gauss_sum a b result.0.0.2 result.0.0.3) }
+    ensures base_gaussian_radial { Gauss.same result.0.0.7 (Gauss.gauss_rate d a b result.0.0.2 result.0.0.3) }
+    ensures base_component { specs.same result.0.1.0 (specs.repulsion d w) }
+    ensures base_energy { specs.same result.0.1.1 (specs.rep_energy d w result.0.0.6) }
+    ensures base_radial { specs.same result.0.1.2 (specs.rep_slope d w result.0.0.7) }
+    ensures hydro_value { specs.same result.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures hydro_slope { specs.same result.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures hydro_component { specs.same result.1.2 (specs.choose hydro (specs.hydro_component h result.1.0) specs.zero) }
+    ensures aromatic_component { specs.same result.1.3 (specs.choose hydro (specs.aromatic_component aromatic t result.1.0) specs.zero) }
+    ensures hydro_energy { specs.same result.1.4 (specs.choose hydro (specs.hydro_total aromatic h t result.0.1.1 result.1.0) result.0.1.1) }
+    ensures hydro_radial { specs.same result.1.5 (specs.choose hydro (specs.hydro_total aromatic h t result.0.1.2 result.1.1) result.0.1.2) }
+    ensures bond_value { specs.same result.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures bond_slope { specs.same result.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures angular { specs.same result.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.2.0) specs.zero) }
+    ensures bond_component { specs.same result.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.2.2 direction) specs.zero) }
+    ensures energy { specs.same result.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.1.4 result.2.3) result.1.4) }
+    ensures radial { specs.same result.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.1.5 k result.2.1 direction) result.1.5) }
+{
+    let base = pair_base(d, a, b, w);
+    let contacts = if hydro {
+        add_hydrophobic(d, h, t, aromatic, base.1.1, base.1.2)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, base.1.1, base.1.2)
+    };
+    let bonds = if bond && d < 0.0 {
+        add_hbond(d, k, direction, contacts.4, contacts.5)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, contacts.4, contacts.5)
+    };
+    (base, contacts, bonds)
+}
+
+/// Full uncapped interaction for a pair already admitted by the contact test.
+/// Skip zero weights and zero products without adding a signed zero.
+#[inline(always)]
+#[total]
+pub fn pair_interaction(d: f64, a: f64, b: f64, w: f64, h: f64, t: f64, k: f64, direction: f64, hydro: bool, aromatic: bool, bond: bool, r: f64, f: f64, q: f64)
+    -> ((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64, f64, f64, f64, f64, f64, f64))
+    ensures contact_base_argument_one { Gauss.same result.0.0.0.0 (Gauss.first_exponent d) }
+    ensures contact_base_argument_two { Gauss.same result.0.0.0.1 (Gauss.second_exponent d) }
+    ensures contact_base_first_exp { Elementary.Near64 (Elementary.exp result.0.0.0.0) result.0.0.0.2 }
+    ensures contact_base_second_exp { Elementary.Near64 (Elementary.exp result.0.0.0.1) result.0.0.0.3 }
+    ensures contact_base_first_component { Gauss.same result.0.0.0.4 (Gauss.weighted a result.0.0.0.2) }
+    ensures contact_base_second_component { Gauss.same result.0.0.0.5 (Gauss.weighted b result.0.0.0.3) }
+    ensures contact_base_gaussian_energy { Gauss.same result.0.0.0.6 (Gauss.gauss_sum a b result.0.0.0.2 result.0.0.0.3) }
+    ensures contact_base_gaussian_radial { Gauss.same result.0.0.0.7 (Gauss.gauss_rate d a b result.0.0.0.2 result.0.0.0.3) }
+    ensures contact_base_component { specs.same result.0.0.1.0 (specs.repulsion d w) }
+    ensures contact_base_energy { specs.same result.0.0.1.1 (specs.rep_energy d w result.0.0.0.6) }
+    ensures contact_base_radial { specs.same result.0.0.1.2 (specs.rep_slope d w result.0.0.0.7) }
+    ensures contact_hydro_value { specs.same result.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures contact_hydro_slope { specs.same result.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures contact_hydro_component { specs.same result.0.1.2 (specs.choose hydro (specs.hydro_component h result.0.1.0) specs.zero) }
+    ensures contact_aromatic_component { specs.same result.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic t result.0.1.0) specs.zero) }
+    ensures contact_hydro_energy { specs.same result.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h t result.0.0.1.1 result.0.1.0) result.0.0.1.1) }
+    ensures contact_hydro_radial { specs.same result.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h t result.0.0.1.2 result.0.1.1) result.0.0.1.2) }
+    ensures contact_bond_value { specs.same result.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures contact_bond_slope { specs.same result.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures contact_angular { specs.same result.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.0.2.0) specs.zero) }
+    ensures contact_bond_component { specs.same result.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.0.2.2 direction) specs.zero) }
+    ensures contact_energy { specs.same result.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.0.1.4 result.0.2.3) result.0.1.4) }
+    ensures contact_radial { specs.same result.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.0.1.5 k result.0.2.1 direction) result.0.1.5) }
+    ensures value { specs.same result.1.0 (specs.choose (specs.charge_on f q) (specs.response r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures slope { specs.same result.1.1 (specs.choose (specs.charge_on f q) (specs.slope r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures clamped { specs.same result.1.2 (specs.choose (specs.charge_on f q) (specs.elec_radius r) specs.zero) }
+    ensures amplitude { specs.same result.1.3 (specs.choose (specs.charge_on f q) (specs.elec_amplitude f q result.1.2) specs.zero) }
+    ensures decay { specs.same result.1.4 (specs.choose (specs.charge_on f q) (specs.elec_decay r result.1.0 result.1.2) specs.zero) }
+    ensures component { specs.same result.1.5 (specs.choose (specs.charge_on f q) (specs.elec_component result.1.3 result.1.0) specs.zero) }
+    ensures energy { specs.same result.1.6 (specs.choose (specs.charge_on f q) (specs.elec_energy result.0.2.4 result.1.5) result.0.2.4) }
+    ensures radial { specs.same result.1.7 (specs.choose (specs.charge_on f q) (specs.elec_radial result.0.2.5 result.1.3 result.1.1 result.1.4) result.0.2.5) }
+{
+    let contacts = pair_contacts(d, a, b, w, h, t, k, direction, hydro, aromatic, bond);
+    let charge = if f != 0.0 && q != 0.0 {
+        add_electrostatic(r, f, q, contacts.2.4, contacts.2.5)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contacts.2.4, contacts.2.5)
+    };
+    (contacts, charge)
+}
+
+/// Preserve the rounded sum of the two stored atomic radii. Successive
+/// subtractions can change the sign at a hydrogen-bond boundary.
+#[inline]
+#[total]
+pub fn contact_surface(s: f64, p: f64, q: f64) -> (f64, f64, f64)
+    ensures separation { specs.same result.0 (specs.radius s) }
+    ensures radii { specs.same result.1 (specs.accumulate p q) }
+    ensures gap { specs.same result.2 (specs.diff result.0 result.1) }
+{
+    let r = radius(s);
+    let sum = accumulate(p, q);
+    (r, sum, surface_gap(r, sum))
+}
+
+/// Bond vectors, oriented normals and the strict squared-length guard.
+/// The three dot products use the same ordered summation as the ray kernel.
+#[inline]
+#[total]
+pub fn dihedral_frame(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, cx: f64, cy: f64, cz: f64, dx: f64, dy: f64, dz: f64)
+    -> ((f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64), bool)
+    ensures u_x { specs.same result.0.0 (specs.diff bx ax) }
+    ensures u_y { specs.same result.0.1 (specs.diff by ay) }
+    ensures u_z { specs.same result.0.2 (specs.diff bz az) }
+    ensures v_x { specs.same result.1.0 (specs.diff cx bx) }
+    ensures v_y { specs.same result.1.1 (specs.diff cy by) }
+    ensures v_z { specs.same result.1.2 (specs.diff cz bz) }
+    ensures w_x { specs.same result.2.0 (specs.diff dx cx) }
+    ensures w_y { specs.same result.2.1 (specs.diff dy cy) }
+    ensures w_z { specs.same result.2.2 (specs.diff dz cz) }
+    ensures normal_a_x { specs.same result.3.0 (specs.minor result.0.1 result.0.2 result.1.1 result.1.2) }
+    ensures normal_a_y { specs.same result.3.1 (specs.minor result.0.2 result.0.0 result.1.2 result.1.0) }
+    ensures normal_a_z { specs.same result.3.2 (specs.minor result.0.0 result.0.1 result.1.0 result.1.1) }
+    ensures normal_b_x { specs.same result.4.0 (specs.minor result.1.1 result.1.2 result.2.1 result.2.2) }
+    ensures normal_b_y { specs.same result.4.1 (specs.minor result.1.2 result.1.0 result.2.2 result.2.0) }
+    ensures normal_b_z { specs.same result.4.2 (specs.minor result.1.0 result.1.1 result.2.0 result.2.1) }
+    ensures axis2 { specs.same result.5.0 (specs.dot3 result.1.0 result.1.1 result.1.2 result.1.0 result.1.1 result.1.2) }
+    ensures left2 { specs.same result.5.1 (specs.dot3 result.3.0 result.3.1 result.3.2 result.3.0 result.3.1 result.3.2) }
+    ensures right2 { specs.same result.5.2 (specs.dot3 result.4.0 result.4.1 result.4.2 result.4.0 result.4.1 result.4.2) }
+    ensures skip { result.6 ≡ specs.degenerate result.5.0 result.5.1 result.5.2 }
+{
+    let u = (bx - ax, by - ay, bz - az);
+    let v = (cx - bx, cy - by, cz - bz);
+    let w = (dx - cx, dy - cy, dz - cz);
+    let a = (u.1 * v.2 - u.2 * v.1, u.2 * v.0 - u.0 * v.2, u.0 * v.1 - u.1 * v.0);
+    let b = (v.1 * w.2 - v.2 * w.1, v.2 * w.0 - v.0 * w.2, v.0 * w.1 - v.1 * w.0);
+    let v2 = dot3(v.0, v.1, v.2, v.0, v.1, v.2);
+    let a2 = dot3(a.0, a.1, a.2, a.0, a.1, a.2);
+    let b2 = dot3(b.0, b.1, b.2, b.0, b.1, b.2);
+    let skip = v2 < 1.0e-16 || a2 < 1.0e-16 || b2 < 1.0e-16;
+    (u, v, w, a, b, (v2, a2, b2), skip)
+}
+
+/// Rows A, D, the axial correction, B and C for a nondegenerate frame.
+#[inline]
+#[total]
+pub fn dihedral_jacobian(v2: f64, a2: f64, b2: f64, uv: f64, wv: f64, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64)
+    -> (f64, f64, f64, f64, f64, (f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64))
+    ensures length { specs.same result.0 (specs.radius v2) }
+    ensures head { specs.same result.1 (specs.negative_ratio result.0 a2) }
+    ensures tail { specs.same result.2 (specs.quotient result.0 b2) }
+    ensures alpha { specs.same result.3 (specs.quotient uv v2) }
+    ensures beta { specs.same result.4 (specs.quotient wv v2) }
+    ensures first_x { specs.same result.5.0 (specs.product result.1 ax) }
+    ensures first_y { specs.same result.5.1 (specs.product result.1 ay) }
+    ensures first_z { specs.same result.5.2 (specs.product result.1 az) }
+    ensures last_x { specs.same result.6.0 (specs.product result.2 bx) }
+    ensures last_y { specs.same result.6.1 (specs.product result.2 by) }
+    ensures last_z { specs.same result.6.2 (specs.product result.2 bz) }
+    ensures delta_x { specs.same result.7.0 (specs.diff (specs.product result.3 result.5.0) (specs.product result.4 result.6.0)) }
+    ensures delta_y { specs.same result.7.1 (specs.diff (specs.product result.3 result.5.1) (specs.product result.4 result.6.1)) }
+    ensures delta_z { specs.same result.7.2 (specs.diff (specs.product result.3 result.5.2) (specs.product result.4 result.6.2)) }
+    ensures middle_b_x { specs.same result.8.0 (specs.balanced result.5.0 result.7.0) }
+    ensures middle_b_y { specs.same result.8.1 (specs.balanced result.5.1 result.7.1) }
+    ensures middle_b_z { specs.same result.8.2 (specs.balanced result.5.2 result.7.2) }
+    ensures middle_c_x { specs.same result.9.0 (specs.diff result.7.0 result.6.0) }
+    ensures middle_c_y { specs.same result.9.1 (specs.diff result.7.1 result.6.1) }
+    ensures middle_c_z { specs.same result.9.2 (specs.diff result.7.2 result.6.2) }
+{
+    let length = radius(v2);
+    let head = -length / a2;
+    let tail = length / b2;
+    let alpha = uv / v2;
+    let beta = wv / v2;
+    let first = (head * ax, head * ay, head * az);
+    let last = (tail * bx, tail * by, tail * bz);
+    let delta = (alpha * first.0 - beta * last.0,
+                 alpha * first.1 - beta * last.1,
+                 alpha * first.2 - beta * last.2);
+    let middle_b = (-1.0 * (first.0 + delta.0),
+                    -1.0 * (first.1 + delta.1),
+                    -1.0 * (first.2 + delta.2));
+    let middle_c = (delta.0 - last.0, delta.1 - last.1, delta.2 - last.2);
+    (length, head, tail, alpha, beta, first, last, delta, middle_b, middle_c)
+}
+
+/// Local planar or threefold penalty. The side comes from the input
+/// coordinates and remains meaningful even if the angular offset underflows.
+#[inline]
+#[total]
+pub fn cut_ramp(offset: f64, positive: bool, coplanar: bool, half: f64, tolerance: f64, share: f64) -> (f64, f64, f64, f64)
+    ensures width { specs.same result.0 (specs.diff half tolerance) }
+    ensures height { specs.same result.1 (specs.diff offset tolerance) }
+    ensures energy { specs.same result.2 (specs.cut_energy share result.1 result.0 (specs.cut_flat offset coplanar tolerance)) }
+    ensures rate { specs.same result.3 (specs.cut_rate share positive result.0 (specs.cut_flat offset coplanar tolerance)) }
+{
+    let span = half - tolerance;
+    let rise = offset - tolerance;
+    if coplanar || (0.0 < tolerance && offset <= tolerance) {
+        (span, rise, 0.0, 0.0)
+    } else {
+        let signed_share = if positive { -share } else { share };
+        (span, rise, share * rise / span, signed_share / span)
+    }
+}
+
+/// Piecewise-linear torsional penalties after folding the signed dihedral.
+#[inline]
+#[total]
+pub fn strain_ramp(dist: f64, negative: bool, half: f64, tolerance: f64, share: f64, planar: bool) -> (f64, f64, f64, f64, f64)
+    ensures width { specs.same result.0 (specs.diff half tolerance) }
+    ensures height { specs.same result.1 (specs.strain_height planar dist tolerance result.0) }
+    ensures energy { specs.same result.2 (specs.strain_energy result.1 result.0 share result.4) }
+    ensures rate { specs.same result.3 (specs.strain_rate result.1 result.0 share planar (specs.strain_slope dist negative half)) }
+    ensures guard_word { specs.same result.4 (specs.strain_half share result.1) }
+{
+    let width = half - tolerance;
+    let height = if planar { dist - tolerance } else { width - dist };
+    // For 0 < height < width < 2, halving a share >= 2^1023
+    // is exact. The rounded half product reaches 2^1023 exactly
+    // when the unscaled product would overflow (ties to even).
+    let half_product = (share * 0.5) * height;
+    if height <= 0.0 {
+        (width, height, 0.0, 0.0, half_product)
+    } else if width <= height {
+        (width, height, share, 0.0, half_product)
+    } else {
+        let signed = if planar { share } else { -share };
+        let slope = if dist == 0.0 || half <= dist { 0.0 } else if negative { -1.0 } else { 1.0 };
+        let energy = if 8.98846567431158e307 <= share && 8.98846567431158e307 <= half_product {
+            share * (height / width)
+        } else {
+            share * height / width
+        };
+        (width, height, energy, signed * slope / width, half_product)
+    }
+}
+
+/// Correct a rounded threefold peak only when the signed quotient has room.
+#[inline]
+#[total]
+pub fn recover_peak(dist: f64, positive: bool, width: f64, height: f64, share: f64, prior: f64) -> f64
+    ensures rate { specs.same result (specs.peak_rate dist positive width height share prior) }
+{
+    if height == width && 0.0 < dist && dist < width && width <= 1.75
+        && 0.0 < share && share <= 1.1235582092889474e307 * width
+    {
+        let numerator = if positive { -share } else { share };
+        numerator / width
+    } else {
+        prior
+    }
+}
+
+/// One cyclic component of the ring pullback. Apply the incoming field last.
+#[inline]
+#[total]
+pub fn ring_write(old: f64, shared: f64, u: f64, v: f64, p: f64, q: f64) -> (f64, f64, f64)
+    ensures tilt { specs.same result.0 (specs.minor u v p q) }
+    ensures delta { specs.same result.1 (specs.accumulate shared result.0) }
+    ensures value { specs.same result.2 (specs.accumulate old result.1) }
+{
+    let tilt = u * q - v * p;
+    let delta = shared + tilt;
+    (tilt, delta, old + delta)
+}
+
+/// One dihedral row acts on a single atom, preserving its incoming field.
+#[inline]
+#[total]
+pub fn strain_write(weight: f64, rate: f64, jx: f64, jy: f64, jz: f64, gx: f64, gy: f64, gz: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64)
+    ensures factor { specs.same result.0 (specs.product weight rate) }
+    ensures dx { specs.same result.1 (specs.product result.0 jx) }
+    ensures dy { specs.same result.2 (specs.product result.0 jy) }
+    ensures dz { specs.same result.3 (specs.product result.0 jz) }
+    ensures x { specs.same result.4 (specs.accumulate gx result.1) }
+    ensures y { specs.same result.5 (specs.accumulate gy result.2) }
+    ensures z { specs.same result.6 (specs.accumulate gz result.3) }
+{
+    let factor = weight * rate;
+    let dx = factor * jx;
+    let dy = factor * jy;
+    let dz = factor * jz;
+    (factor, dx, dy, dz, gx + dx, gy + dy, gz + dz)
+}
+
+/// The search objective adds one weighted subtotal after all strain rows.
+#[inline]
+#[total]
+pub fn strain_finish(prior: f64, weight: f64, subtotal: f64) -> (f64, f64)
+    ensures term { specs.same result.0 (specs.product weight subtotal) }
+    ensures score { specs.same result.1 (specs.accumulate prior result.0) }
+{
+    let weighted = weight * subtotal;
+    (weighted, prior + weighted)
+}
+
+/// Evaluate a nonempty heavy-site centroid and its per-site wall pullback.
+/// Reuse the rounded reciprocal for every component and gradient share.
+#[inline]
+#[total]
+pub fn centroid_step(count: f64, sx: f64, sy: f64, sz: f64, lx: f64, ly: f64, lz: f64, hx: f64, hy: f64, hz: f64, slope: f64, prior: f64)
+    -> (f64, (f64, f64, f64), (f64, f64, f64, f64), f64, (f64, f64, f64))
+    ensures inverse { specs.same result.0 (specs.quotient specs.unit count) }
+    ensures mean_x { specs.same result.1.0 (specs.product result.0 sx) }
+    ensures mean_y { specs.same result.1.1 (specs.product result.0 sy) }
+    ensures mean_z { specs.same result.1.2 (specs.product result.0 sz) }
+    ensures wall { specs.same result.2.0 (specs.wall_total result.1.0 result.1.1 result.1.2 lx ly lz hx hy hz slope) }
+    ensures wall_x { specs.same result.2.1 (specs.wall_derivative result.1.0 lx hx slope) }
+    ensures wall_y { specs.same result.2.2 (specs.wall_derivative result.1.1 ly hy slope) }
+    ensures wall_z { specs.same result.2.3 (specs.wall_derivative result.1.2 lz hz slope) }
+    ensures score { specs.same result.3 (specs.accumulate prior result.2.0) }
+    ensures share_x { specs.same result.4.0 (specs.product result.0 result.2.1) }
+    ensures share_y { specs.same result.4.1 (specs.product result.0 result.2.2) }
+    ensures share_z { specs.same result.4.2 (specs.product result.0 result.2.3) }
+{
+    let inv = 1.0 / count;
+    let mean = (inv * sx, inv * sy, inv * sz);
+    let wall = box_wall(mean.0, mean.1, mean.2, lx, ly, lz, hx, hy, hz, slope);
+    let score = accumulate(prior, wall.0);
+    let share = (inv * wall.1, inv * wall.2, inv * wall.3);
+    (inv, mean, wall, score, share)
+}
+
+/// Preserve the transverse derivative when x / sigma underflows.
+#[inline]
+#[total]
+pub fn anchor_product(u: f64, p: f64, x: f64, sigma: f64) -> f64
+    ensures { specs.same result (specs.anchor_product u p x sigma) }
+{
+    // At |p| >= 2^52 even the smallest nonzero x gives a normal x * p.
+    if -1.0 <= x && x <= 1.0 && (1.0 <= sigma || p <= -4503599627370496.0 || 4503599627370496.0 <= p) {
+        x * p / sigma
+    } else {
+        u * p
+    }
+}
+
+/// For |b| <= 2^485 and q <= 2^537, the first two products fit.
+#[inline]
+#[total]
+pub fn anchor_scale(b: f64, q: f64, t: f64) -> f64
+    ensures { specs.same result (specs.anchor_scale b q t) }
+{
+    if -9.989595361011175e145 <= b && b <= 9.989595361011175e145 {
+        -2.0 * b * q * t * t
+    } else {
+        b * t * t * (-2.0 * q)
+    }
+}
+
+#[inline]
+#[total]
+pub fn gaussian_axis(u: f64, q: f64, p: f64, t: f64, a: f64, x: f64, sigma: f64) -> f64
+    ensures { specs.same result (specs.gaussian_axis u q p t a x sigma) }
+{
+    if q == 0.0 { return 0.0; }
+    if -1.0 <= a && a <= 1.0 { return -2.0 * u * q * t * t * t * a; }
+    anchor_scale(anchor_product(u, p, x, sigma), q, t)
+}
+
+/// Normalize before squaring. Four exponential factors keep the derivative
+/// in range when even the unweighted half exponential rounds to zero.
+#[inline]
+#[total]
+pub fn narrow_gaussian(x: f64, y: f64, z: f64, variance: f64, amplitude: f64)
+    -> (f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64, f64)
+    ensures sigma { specs.same result.0 (specs.radius variance) }
+    ensures ux { specs.same result.1 (specs.quotient x result.0) }
+    ensures uy { specs.same result.2 (specs.quotient y result.0) }
+    ensures uz { specs.same result.3 (specs.quotient z result.0) }
+    ensures quarter { specs.same result.4 (specs.quarter_exponent result.1 result.2 result.3) }
+    ensures exponential { Elementary.Near64 (Elementary.exp result.4) result.5 }
+    ensures weighted { specs.same result.6 (specs.intra_product amplitude result.5) }
+    ensures factor { specs.same result.7 (specs.quotient result.5 result.0) }
+    ensures value { specs.same result.8 (specs.gaussian_value result.6 result.5) }
+    ensures gx { specs.same result.9 (specs.gaussian_axis result.1 result.7 result.6 result.5 amplitude x result.0) }
+    ensures gy { specs.same result.10 (specs.gaussian_axis result.2 result.7 result.6 result.5 amplitude y result.0) }
+    ensures gz { specs.same result.11 (specs.gaussian_axis result.3 result.7 result.6 result.5 amplitude z result.0) }
+{
+    let sigma = radius(variance);
+    let u = x / sigma;
+    let v = y / sigma;
+    let w = z / sigma;
+    let quarter = -0.25 * ((u * u + v * v) + w * w);
+    let t = near_exp(quarter);
+    let p = amplitude * t;
+    let q = t / sigma;
+    let gx = gaussian_axis(u, q, p, t, amplitude, x, sigma);
+    let gy = gaussian_axis(v, q, p, t, amplitude, y, sigma);
+    let gz = gaussian_axis(w, q, p, t, amplitude, z, sigma);
+    (sigma, u, v, w, quarter, t, p, q, p * t * t * t, gx, gy, gz)
+}
+
+#[inline]
+#[total]
+pub fn wall_axis(x: f64, lo: f64, hi: f64, slope: f64, prior: f64) -> (f64, f64)
+    ensures subtotal { specs.same result.0 (specs.wall_step x lo hi prior) }
+    ensures derivative { specs.same result.1 (specs.wall_derivative x lo hi slope) }
+{
+    if x < lo { (prior + (lo - x), -slope) }
+    else if hi < x { (prior + (x - hi), slope) }
+    else { (prior, 0.0) }
+}
+
+/// L1 distance to a closed box. Choose zero at a face and scale the sum once.
+#[inline]
+#[total]
+pub fn box_wall(x: f64, y: f64, z: f64, lo_x: f64, lo_y: f64, lo_z: f64, hi_x: f64, hi_y: f64, hi_z: f64, slope: f64)
+    -> (f64, f64, f64, f64)
+    ensures energy { specs.same result.0 (specs.wall_total x y z lo_x lo_y lo_z hi_x hi_y hi_z slope) }
+    ensures gx { specs.same result.1 (specs.wall_derivative x lo_x hi_x slope) }
+    ensures gy { specs.same result.2 (specs.wall_derivative y lo_y hi_y slope) }
+    ensures gz { specs.same result.3 (specs.wall_derivative z lo_z hi_z slope) }
+{
+    let (first, gx) = wall_axis(x, lo_x, hi_x, slope, 0.0);
+    let (second, gy) = wall_axis(y, lo_y, hi_y, slope, first);
+    let (third, gz) = wall_axis(z, lo_z, hi_z, slope, second);
+    (slope * third, gx, gy, gz)
+}
+
+#[inline]
+#[total]
+pub fn accumulate(s: f64, term: f64) -> f64
+    ensures { specs.same result (specs.accumulate s term) }
+{
+    s + term
+}
+
+#[inline]
+#[total]
+pub fn rmsd_limit(r: f64, n: f64) -> (f64, f64)
+    ensures squared { specs.same result.0 (specs.square r) }
+    ensures limit { specs.same result.1 (specs.limit2 r n) }
+{
+    let s = r*r;
+    (s, s*n)
+}
+
+#[inline]
+#[total]
+pub fn rmsd_edges(t: f64, n: f64) -> (f64, f64)
+    ensures lower { specs.same result.0 (specs.rmsd_lo t n) }
+    ensures upper { specs.same result.1 (specs.rmsd_hi t n) }
+{
+    let slack = 0.000030517578125 * n;
+    (t - slack, t + slack)
+}
+
+#[inline]
+#[total]
+pub fn below(sum: f64, threshold: f64) -> bool
+    ensures { result ≡ specs.below sum threshold }
+{
+    sum < threshold
+}
+
+/// Return (certain contact, certain exclusion). Resolve both edges exactly.
+#[inline]
+#[total]
+pub fn contact_edges(squared: f64) -> (bool, bool)
+    ensures inner { result.0 ≡ specs.definite squared }
+    ensures outer { result.1 ≡ specs.excluded squared }
+{
+    // Nearest decimal round-trips of 64 ± 2⁻⁴⁰.
+    (squared < 63.99999999999909, 64.00000000000091 < squared)
+}
+
+/// The 3.5 Å cavity exclusion sphere uses the same 2^-40 Å² slack.
+#[inline]
+#[total]
+pub fn cavity_edges(squared: f64) -> (bool, bool)
+    ensures inner { result.0 ≡ specs.inner_yes squared }
+    ensures outer { result.1 ≡ specs.inner_no squared }
+{
+    (squared < 12.24999999999909, 12.25000000000091 < squared)
+}
+
+pub use gaussian::gaussian_pair;
+
+/// Add the overlap penalty to the Gaussian energy and radial derivative.
+/// At contact the quadratic penalty and its first derivative vanish.
+#[inline]
+#[total]
+pub fn add_repulsion(d: f64, w: f64, e: f64, s: f64) -> (f64, f64, f64)
+    ensures component { specs.same result.0 (specs.repulsion d w) }
+    ensures energy { specs.same result.1 (specs.rep_energy d w e) }
+    ensures radial { specs.same result.2 (specs.rep_slope d w s) }
+{
+    let gap = if d <= 0.0 { d } else { 0.0 };
+    let penalty = w * gap * gap;
+    (penalty, e + penalty, s + 2.0 * w * gap)
+}
+
+/// Keep both witnesses so the overlap contract uses the actual Gaussian
+/// result, including its rounding. The scoring loop consumes five fields.
+#[inline]
+#[total]
+pub fn pair_base(d: f64, a: f64, b: f64, w: f64)
+    -> ((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64))
+    ensures argument_one { Gauss.same result.0.0 (Gauss.first_exponent d) }
+    ensures argument_two { Gauss.same result.0.1 (Gauss.second_exponent d) }
+    ensures first_exp { Elementary.Near64 (Elementary.exp result.0.0) result.0.2 }
+    ensures second_exp { Elementary.Near64 (Elementary.exp result.0.1) result.0.3 }
+    ensures first_component { Gauss.same result.0.4 (Gauss.weighted a result.0.2) }
+    ensures second_component { Gauss.same result.0.5 (Gauss.weighted b result.0.3) }
+    ensures gaussian_energy { Gauss.same result.0.6 (Gauss.gauss_sum a b result.0.2 result.0.3) }
+    ensures gaussian_radial { Gauss.same result.0.7 (Gauss.gauss_rate d a b result.0.2 result.0.3) }
+    ensures component { specs.same result.1.0 (specs.repulsion d w) }
+    ensures energy { specs.same result.1.1 (specs.rep_energy d w result.0.6) }
+    ensures radial { specs.same result.1.2 (specs.rep_slope d w result.0.7) }
+{
+    let g = gaussian_pair(d, a, b);
+    let base = add_repulsion(d, w, g.6, g.7);
+    (g, base)
+}
+
+#[inline]
+#[total]
+pub fn near_exp(x: f64) -> f64
+    ensures { Elementary.Near64 (Elementary.exp x) result }
+{
+    x.exp()
+}
+
+#[inline]
+#[total]
+pub fn radius(squared: f64) -> f64
+    ensures { specs.same result (specs.radius squared) }
+{
+    squared.sqrt()
+}
+
+#[inline]
+#[total]
+pub fn surface_gap(r: f64, radii: f64) -> f64
+    ensures { specs.same result (specs.diff r radii) }
+{
+    r - radii
+}
+
+#[inline]
+#[total]
+pub fn alignment_argument(r: f64) -> f64
+    ensures { specs.same result (specs.alignment_argument r) }
+{
+    3.0 * (1.0 - r)
+}
+
+#[inline]
+#[total]
+pub fn alignment_energy(amplitude: f64, t: f64) -> f64
+    ensures { specs.same result (specs.alignment_energy amplitude t) }
+{
+    amplitude / (1.0 + t)
+}
+
+#[inline]
+#[total]
+pub fn alignment_at(squared: f64, amplitude: f64) -> (f64, f64, f64, f64)
+    ensures distance { specs.same result.0 (specs.radius squared) }
+    ensures argument { specs.same result.1 (specs.alignment_argument result.0) }
+    ensures exponential { Elementary.Near64 (Elementary.exp result.1) result.2 }
+    ensures contribution { specs.same result.3 (specs.alignment_energy amplitude result.2) }
+{
+    let r = radius(squared);
+    let x = alignment_argument(r);
+    let t = near_exp(x);
+    (r, x, t, alignment_energy(amplitude, t))
+}
+
+#[inline]
+#[total]
+pub fn mc_step(current: f64, best: f64, trial: f64, draw: bool) -> (bool, bool)
+    ensures accepted { result.0 ≡ specs.move current trial draw }
+    ensures improved { result.1 ≡ specs.improve best trial }
+{
+    (trial <= current || draw, trial < best)
+}
+
+#[inline]
+#[total]
+pub fn armijo(current: f64, next: f64, predicted: f64) -> bool
+    ensures { result ≡ specs.accept current next predicted }
+{
+    next < current && next <= current + 0.0001 * predicted
+}
+
+#[inline]
+#[total]
+pub fn bfgs_entry(h: f64, factor: f64, rho: f64, s: f64, t: f64, a: f64, b: f64) -> f64
+    ensures { specs.same result (specs.entry h factor rho s t a b) }
+{
+    h + factor*s*t - rho*(s*b + t*a)
+}
+
+/// Radial contribution to the Cartesian gradient. At coincidence use
+/// the zero vector, including when the squared displacement underflows.
+#[inline]
+#[total]
+pub fn radial_projection(r: f64, g: f64, x: f64, y: f64, z: f64) -> (f64, f64, f64, f64)
+    ensures factor { specs.same result.0 (specs.radial_factor r g) }
+    ensures x { specs.same result.1 (specs.radial_axis r result.0 x) }
+    ensures y { specs.same result.2 (specs.radial_axis r result.0 y) }
+    ensures z { specs.same result.3 (specs.radial_axis r result.0 z) }
+{
+    if r == 0.0 {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        let k = g / r;
+        (k, k * x, k * y, k * z)
+    }
+}
+
+/// The specifications here also appear directly in the roundoff theorems.
+#[inline]
+#[total]
+pub fn displacement2(a: f64, b: f64, c: f64, u: f64, v: f64, w: f64) -> (f64, f64, f64, f64)
+    ensures x_value { specs.same result.0 (specs.diff a u) }
+    ensures y_value { specs.same result.1 (specs.diff b v) }
+    ensures z_value { specs.same result.2 (specs.diff c w) }
+    ensures d2_value { specs.same result.3 (specs.distance2 a b c u v w) }
+{
+    let x = a - u;
+    let y = b - v;
+    let z = c - w;
+    (x, y, z, x*x + y*y + z*z)
+}
+
+/// Preserve the incumbent and its derivative payload on equality.
+#[inline]
+#[total]
+pub fn prefer_direction(best: f64, candidate: f64) -> bool
+    ensures replace { result ≡ specs.below best candidate }
+{
+    best < candidate
+}
+
+#[inline]
+#[total]
+pub fn forward_donor(donor: bool, acceptor: bool) -> bool
+    ensures eligible { result ≡ specs.both_marked donor acceptor }
+{
+    donor && acceptor
+}
+
+/// A saturated incumbent cannot be improved by a bounded reverse response.
+#[inline]
+#[total]
+pub fn reverse_donor(donor: bool, acceptor: bool, best: f64) -> bool
+    ensures evaluate { result ≡ specs.reverse_enabled donor acceptor best }
+{
+    (donor && acceptor) && best < 1.0
+}
+
+/// Branch on the two returned surface words. Equality uses the unit fallback.
+#[inline]
+#[total]
+pub fn angle_gate(enabled: bool, bond: bool, r: f64, radii: f64) -> bool
+    ensures active { result ≡ specs.angle_enabled enabled bond r radii }
+{
+    (enabled && bond) && r < radii
+}
+
+/// Eligibility before distance or angular weighting. Two compatible
+/// donor directions still enable only one hydrogen-bond term.
+#[inline]
+#[total]
+pub fn contact_flags(left_hydro: bool, left_aromatic: bool, left_donor: bool, left_acceptor: bool, right_hydro: bool, right_aromatic: bool, right_donor: bool, right_acceptor: bool) -> (bool, bool, bool)
+    ensures hydro { result.0 ≡ specs.both_marked left_hydro right_hydro }
+    ensures aromatic { result.1 ≡ specs.both_marked left_aromatic right_aromatic }
+    ensures bond { result.2 ≡ specs.complementary left_donor left_acceptor right_donor right_acceptor }
+{
+    (left_hydro && right_hydro,
+     left_aromatic && right_aromatic,
+     (left_donor && right_acceptor) || (left_acceptor && right_donor))
+}
+
+/// A site is free here when it lies off the current rotation axis.
+#[inline]
+#[total]
+pub fn rotor_split(left_free: bool, right_free: bool, left_mobile: bool, right_mobile: bool) -> bool
+    ensures separated { result ≡ specs.rotor_split left_free right_free left_mobile right_mobile }
+{
+    (left_free && right_free) && if left_mobile { !right_mobile } else { right_mobile }
+}
+
+/// Compare against the rounded, padded pocket planes before building the grid.
+#[inline]
+#[total]
+pub fn pocket_axis(low: f64, high: f64, x: f64) -> bool
+    ensures inside { result ≡ specs.pocket_axis low high x }
+{
+    low - 8.0 <= x && x <= high + 8.0
+}
+
+#[inline]
+#[total]
+pub fn shifted_tick(a: f64, origin: f64) -> (f64, f64)
+    ensures scale_value { specs.same result.0 (specs.scaled a origin) }
+    ensures shift_value { specs.same result.1 (specs.shifted a origin) }
+{
+    let scaled = (a - origin) * 1000000.0;
+    (scaled, scaled + 0.5)
+}
+
+/// Check the unshifted word. The conversion uses the separately rounded shift.
+#[inline]
+#[total]
+pub fn grid_index(scaled: f64, shifted: f64) -> (bool, u32)
+    ensures allowed { result.0 ≡ specs.permitted scaled }
+    ensures tick { result.1 ≡ Conversion.float_as_unsigned 32 shifted }
+{
+    (0.0 <= scaled && scaled <= 4294967295.0, shifted as u32)
+}
+
+/// Apply the radial contribution first, then the angular chain rule on one axis.
+/// An attached atom has no radial contribution. Skip inactive additions to
+/// preserve signed zero and the evaluation order of the Cartesian objective.
+#[inline]
+#[total]
+pub fn gradient_update(old: f64, radial: f64, angular: f64, derivative: f64, has_radial: bool) -> (f64, f64, f64)
+    ensures base { specs.same result.0 (specs.step_radial has_radial old radial) }
+    ensures term { specs.same result.1 (specs.step_direction angular derivative) }
+    ensures total { specs.same result.2 (specs.step_sum angular result.0 result.1) }
+{
+    let base = if has_radial { old + radial } else { old };
+    if angular != 0.0 {
+        let term = angular * derivative;
+        (base, term, base + term)
+    } else {
+        (base, 0.0, base)
+    }
+}
+
+/// Map an intermolecular pair to its search energy and both partial derivatives.
+/// The angular variable is the hydrogen bond weight, independent of radius.
+#[inline]
+#[total]
+pub fn curl(energy: f64, radial: f64, angular: f64) -> (f64, f64, f64)
+    ensures energy_value { specs.same result.0 (specs.energy energy) }
+    ensures radial_value { specs.same result.1 (specs.partial energy radial) }
+    ensures angular_value { specs.same result.2 (specs.partial energy angular) }
+{
+    if energy > 0.0 {
+        let t = 10.0 / (10.0 + energy);
+        let derivative = t * t;
+        (energy * t, radial * derivative, angular * derivative)
+    } else {
+        (energy, radial, angular)
+    }
+}
+
+/// Scale intramolecular energy and slope before applying the cap.
+/// Internal pairs have no electrostatic, aromatic or direction correction.
+#[inline]
+#[total]
+pub fn internal_gradient(d: f64, a: f64, b: f64, w: f64, h: f64, k: f64, hydro: bool, aromatic: bool, bond: bool, intra: f64, r: f64, dx: f64, dy: f64, dz: f64)
+    -> ((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64), (f64, f64, f64), (f64, f64, f64, f64))
+    ensures base_argument_one { Gauss.same result.0.0.0.0 (Gauss.first_exponent d) }
+    ensures base_argument_two { Gauss.same result.0.0.0.1 (Gauss.second_exponent d) }
+    ensures base_first_exp { Elementary.Near64 (Elementary.exp result.0.0.0.0) result.0.0.0.2 }
+    ensures base_second_exp { Elementary.Near64 (Elementary.exp result.0.0.0.1) result.0.0.0.3 }
+    ensures base_first_component { Gauss.same result.0.0.0.4 (Gauss.weighted a result.0.0.0.2) }
+    ensures base_second_component { Gauss.same result.0.0.0.5 (Gauss.weighted b result.0.0.0.3) }
+    ensures base_gaussian_energy { Gauss.same result.0.0.0.6 (Gauss.gauss_sum a b result.0.0.0.2 result.0.0.0.3) }
+    ensures base_gaussian_radial { Gauss.same result.0.0.0.7 (Gauss.gauss_rate d a b result.0.0.0.2 result.0.0.0.3) }
+    ensures base_component { specs.same result.0.0.1.0 (specs.repulsion d w) }
+    ensures base_energy { specs.same result.0.0.1.1 (specs.rep_energy d w result.0.0.0.6) }
+    ensures base_radial { specs.same result.0.0.1.2 (specs.rep_slope d w result.0.0.0.7) }
+    ensures hydro_value { specs.same result.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures hydro_slope { specs.same result.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures hydro_component { specs.same result.0.1.2 (specs.choose hydro (specs.hydro_component h result.0.1.0) specs.zero) }
+    ensures aromatic_component { specs.same result.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic specs.zero result.0.1.0) specs.zero) }
+    ensures hydro_energy { specs.same result.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h specs.zero result.0.0.1.1 result.0.1.0) result.0.0.1.1) }
+    ensures hydro_radial { specs.same result.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h specs.zero result.0.0.1.2 result.0.1.1) result.0.0.1.2) }
+    ensures bond_value { specs.same result.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures bond_slope { specs.same result.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures angular { specs.same result.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.0.2.0) specs.zero) }
+    ensures bond_component { specs.same result.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.0.2.2 specs.unit) specs.zero) }
+    ensures energy { specs.same result.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.0.1.4 result.0.2.3) result.0.1.4) }
+    ensures radial { specs.same result.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.0.1.5 k result.0.2.1 specs.unit) result.0.1.5) }
+    ensures scaled_energy { specs.same result.1.0 (specs.intra_product intra result.0.2.4) }
+    ensures scaled_rate { specs.same result.1.1 (specs.intra_product intra result.0.2.5) }
+    ensures capped_energy { specs.same result.2.0 (specs.energy result.1.0) }
+    ensures capped_rate { specs.same result.2.1 (specs.partial result.1.0 result.1.1) }
+    ensures capped_angular { specs.same result.2.2 (specs.partial result.1.0 specs.zero) }
+    ensures projection { specs.same result.3.0 (specs.radial_factor r result.2.1) }
+    ensures x { specs.same result.3.1 (specs.radial_axis r result.3.0 dx) }
+    ensures y { specs.same result.3.2 (specs.radial_axis r result.3.0 dy) }
+    ensures z { specs.same result.3.3 (specs.radial_axis r result.3.0 dz) }
+{
+    let contacts = pair_contacts(d, a, b, w, h, 0.0, k, 1.0, hydro, aromatic, bond);
+    let energy = intra * contacts.2.4;
+    let rate = intra * contacts.2.5;
+    let capped = curl(energy, rate, 0.0);
+    let axes = radial_projection(r, capped.1, dx, dy, dz);
+    (contacts, (energy, rate), capped, axes)
+}
+
+/// Intermolecular search after contact admission. Keep intermediate values
+/// for the charge, pair and cap contracts and return the optimizer triple last.
+#[inline]
+#[total]
+pub fn search_pair(d: f64, a: f64, b: f64, w: f64, h: f64, t: f64, k: f64, direction: f64, hydro: bool, aromatic: bool, bond: bool, r: f64, f: f64, x: f64, y: f64, scale: f64, charged: bool)
+    -> ((f64, f64), ((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64, f64, f64, f64, f64, f64, f64)), (f64, f64, f64))
+    ensures site_raw { specs.same result.0.0 (specs.charge_raw x y) }
+    ensures site_scaled { specs.same result.0.1 (specs.charge_scaled charged result.0.0 scale) }
+    ensures pair_contact_base_argument_one { Gauss.same result.1.0.0.0.0 (Gauss.first_exponent d) }
+    ensures pair_contact_base_argument_two { Gauss.same result.1.0.0.0.1 (Gauss.second_exponent d) }
+    ensures pair_contact_base_first_exp { Elementary.Near64 (Elementary.exp result.1.0.0.0.0) result.1.0.0.0.2 }
+    ensures pair_contact_base_second_exp { Elementary.Near64 (Elementary.exp result.1.0.0.0.1) result.1.0.0.0.3 }
+    ensures pair_contact_base_first_component { Gauss.same result.1.0.0.0.4 (Gauss.weighted a result.1.0.0.0.2) }
+    ensures pair_contact_base_second_component { Gauss.same result.1.0.0.0.5 (Gauss.weighted b result.1.0.0.0.3) }
+    ensures pair_contact_base_gaussian_energy { Gauss.same result.1.0.0.0.6 (Gauss.gauss_sum a b result.1.0.0.0.2 result.1.0.0.0.3) }
+    ensures pair_contact_base_gaussian_radial { Gauss.same result.1.0.0.0.7 (Gauss.gauss_rate d a b result.1.0.0.0.2 result.1.0.0.0.3) }
+    ensures pair_contact_base_component { specs.same result.1.0.0.1.0 (specs.repulsion d w) }
+    ensures pair_contact_base_energy { specs.same result.1.0.0.1.1 (specs.rep_energy d w result.1.0.0.0.6) }
+    ensures pair_contact_base_radial { specs.same result.1.0.0.1.2 (specs.rep_slope d w result.1.0.0.0.7) }
+    ensures pair_contact_hydro_value { specs.same result.1.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures pair_contact_hydro_slope { specs.same result.1.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures pair_contact_hydro_component { specs.same result.1.0.1.2 (specs.choose hydro (specs.hydro_component h result.1.0.1.0) specs.zero) }
+    ensures pair_contact_aromatic_component { specs.same result.1.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic t result.1.0.1.0) specs.zero) }
+    ensures pair_contact_hydro_energy { specs.same result.1.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h t result.1.0.0.1.1 result.1.0.1.0) result.1.0.0.1.1) }
+    ensures pair_contact_hydro_radial { specs.same result.1.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h t result.1.0.0.1.2 result.1.0.1.1) result.1.0.0.1.2) }
+    ensures pair_contact_bond_value { specs.same result.1.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures pair_contact_bond_slope { specs.same result.1.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures pair_contact_angular { specs.same result.1.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.1.0.2.0) specs.zero) }
+    ensures pair_contact_bond_component { specs.same result.1.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.1.0.2.2 direction) specs.zero) }
+    ensures pair_contact_energy { specs.same result.1.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.1.0.1.4 result.1.0.2.3) result.1.0.1.4) }
+    ensures pair_contact_radial { specs.same result.1.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.1.0.1.5 k result.1.0.2.1 direction) result.1.0.1.5) }
+    ensures pair_value { specs.same result.1.1.0 (specs.choose (specs.charge_on f result.0.1) (specs.response r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures pair_slope { specs.same result.1.1.1 (specs.choose (specs.charge_on f result.0.1) (specs.slope r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures pair_clamped { specs.same result.1.1.2 (specs.choose (specs.charge_on f result.0.1) (specs.elec_radius r) specs.zero) }
+    ensures pair_amplitude { specs.same result.1.1.3 (specs.choose (specs.charge_on f result.0.1) (specs.elec_amplitude f result.0.1 result.1.1.2) specs.zero) }
+    ensures pair_decay { specs.same result.1.1.4 (specs.choose (specs.charge_on f result.0.1) (specs.elec_decay r result.1.1.0 result.1.1.2) specs.zero) }
+    ensures pair_component { specs.same result.1.1.5 (specs.choose (specs.charge_on f result.0.1) (specs.elec_component result.1.1.3 result.1.1.0) specs.zero) }
+    ensures pair_energy { specs.same result.1.1.6 (specs.choose (specs.charge_on f result.0.1) (specs.elec_energy result.1.0.2.4 result.1.1.5) result.1.0.2.4) }
+    ensures pair_radial { specs.same result.1.1.7 (specs.choose (specs.charge_on f result.0.1) (specs.elec_radial result.1.0.2.5 result.1.1.3 result.1.1.1 result.1.1.4) result.1.0.2.5) }
+    ensures capped_energy { specs.same result.2.0 (specs.energy result.1.1.6) }
+    ensures capped_radial { specs.same result.2.1 (specs.partial result.1.1.6 result.1.1.7) }
+    ensures capped_angular { specs.same result.2.2 (specs.partial result.1.1.6 result.1.0.2.2) }
+{
+    let p = charge_product(x, y, scale, charged);
+    let z = pair_interaction(d, a, b, w, h, t, k, direction, hydro, aromatic, bond, r, f, p.1);
+    let out = curl(z.1.6, z.1.7, z.0.2.2);
+    (p, z, out)
+}
+
+/// The projection requires a regular radius or coincidence. Energy-only
+/// probes can call search_pair without forming a quotient.
+#[inline]
+#[total]
+pub fn search_gradient(d: f64, a: f64, b: f64, w: f64, h: f64, t: f64, k: f64, direction: f64, hydro: bool, aromatic: bool, bond: bool, r: f64, f: f64, x: f64, y: f64, scale: f64, charged: bool, dx: f64, dy: f64, dz: f64)
+    -> (((f64, f64), ((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64, f64, f64, f64, f64, f64, f64)), (f64, f64, f64)), (f64, f64, f64, f64))
+    ensures search_site_raw { specs.same result.0.0.0 (specs.charge_raw x y) }
+    ensures search_site_scaled { specs.same result.0.0.1 (specs.charge_scaled charged result.0.0.0 scale) }
+    ensures search_pair_contact_base_argument_one { Gauss.same result.0.1.0.0.0.0 (Gauss.first_exponent d) }
+    ensures search_pair_contact_base_argument_two { Gauss.same result.0.1.0.0.0.1 (Gauss.second_exponent d) }
+    ensures search_pair_contact_base_first_exp { Elementary.Near64 (Elementary.exp result.0.1.0.0.0.0) result.0.1.0.0.0.2 }
+    ensures search_pair_contact_base_second_exp { Elementary.Near64 (Elementary.exp result.0.1.0.0.0.1) result.0.1.0.0.0.3 }
+    ensures search_pair_contact_base_first_component { Gauss.same result.0.1.0.0.0.4 (Gauss.weighted a result.0.1.0.0.0.2) }
+    ensures search_pair_contact_base_second_component { Gauss.same result.0.1.0.0.0.5 (Gauss.weighted b result.0.1.0.0.0.3) }
+    ensures search_pair_contact_base_gaussian_energy { Gauss.same result.0.1.0.0.0.6 (Gauss.gauss_sum a b result.0.1.0.0.0.2 result.0.1.0.0.0.3) }
+    ensures search_pair_contact_base_gaussian_radial { Gauss.same result.0.1.0.0.0.7 (Gauss.gauss_rate d a b result.0.1.0.0.0.2 result.0.1.0.0.0.3) }
+    ensures search_pair_contact_base_component { specs.same result.0.1.0.0.1.0 (specs.repulsion d w) }
+    ensures search_pair_contact_base_energy { specs.same result.0.1.0.0.1.1 (specs.rep_energy d w result.0.1.0.0.0.6) }
+    ensures search_pair_contact_base_radial { specs.same result.0.1.0.0.1.2 (specs.rep_slope d w result.0.1.0.0.0.7) }
+    ensures search_pair_contact_hydro_value { specs.same result.0.1.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures search_pair_contact_hydro_slope { specs.same result.0.1.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures search_pair_contact_hydro_component { specs.same result.0.1.0.1.2 (specs.choose hydro (specs.hydro_component h result.0.1.0.1.0) specs.zero) }
+    ensures search_pair_contact_aromatic_component { specs.same result.0.1.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic t result.0.1.0.1.0) specs.zero) }
+    ensures search_pair_contact_hydro_energy { specs.same result.0.1.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h t result.0.1.0.0.1.1 result.0.1.0.1.0) result.0.1.0.0.1.1) }
+    ensures search_pair_contact_hydro_radial { specs.same result.0.1.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h t result.0.1.0.0.1.2 result.0.1.0.1.1) result.0.1.0.0.1.2) }
+    ensures search_pair_contact_bond_value { specs.same result.0.1.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures search_pair_contact_bond_slope { specs.same result.0.1.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures search_pair_contact_angular { specs.same result.0.1.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.0.1.0.2.0) specs.zero) }
+    ensures search_pair_contact_bond_component { specs.same result.0.1.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.0.1.0.2.2 direction) specs.zero) }
+    ensures search_pair_contact_energy { specs.same result.0.1.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.0.1.0.1.4 result.0.1.0.2.3) result.0.1.0.1.4) }
+    ensures search_pair_contact_radial { specs.same result.0.1.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.0.1.0.1.5 k result.0.1.0.2.1 direction) result.0.1.0.1.5) }
+    ensures search_pair_value { specs.same result.0.1.1.0 (specs.choose (specs.charge_on f result.0.0.1) (specs.response r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures search_pair_slope { specs.same result.0.1.1.1 (specs.choose (specs.charge_on f result.0.0.1) (specs.slope r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures search_pair_clamped { specs.same result.0.1.1.2 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_radius r) specs.zero) }
+    ensures search_pair_amplitude { specs.same result.0.1.1.3 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_amplitude f result.0.0.1 result.0.1.1.2) specs.zero) }
+    ensures search_pair_decay { specs.same result.0.1.1.4 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_decay r result.0.1.1.0 result.0.1.1.2) specs.zero) }
+    ensures search_pair_component { specs.same result.0.1.1.5 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_component result.0.1.1.3 result.0.1.1.0) specs.zero) }
+    ensures search_pair_energy { specs.same result.0.1.1.6 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_energy result.0.1.0.2.4 result.0.1.1.5) result.0.1.0.2.4) }
+    ensures search_pair_radial { specs.same result.0.1.1.7 (specs.choose (specs.charge_on f result.0.0.1) (specs.elec_radial result.0.1.0.2.5 result.0.1.1.3 result.0.1.1.1 result.0.1.1.4) result.0.1.0.2.5) }
+    ensures search_capped_energy { specs.same result.0.2.0 (specs.energy result.0.1.1.6) }
+    ensures search_capped_radial { specs.same result.0.2.1 (specs.partial result.0.1.1.6 result.0.1.1.7) }
+    ensures search_capped_angular { specs.same result.0.2.2 (specs.partial result.0.1.1.6 result.0.1.0.2.2) }
+    ensures axis_factor { specs.same result.1.0 (specs.radial_factor r result.0.2.1) }
+    ensures axis_x { specs.same result.1.1 (specs.radial_axis r result.1.0 dx) }
+    ensures axis_y { specs.same result.1.2 (specs.radial_axis r result.1.0 dy) }
+    ensures axis_z { specs.same result.1.3 (specs.radial_axis r result.1.0 dz) }
+{
+    let search = search_pair(d, a, b, w, h, t, k, direction, hydro, aromatic, bond,
+                             r, f, x, y, scale, charged);
+    let axes = radial_projection(r, search.2.1, dx, dy, dz);
+    (search, axes)
+}
+
+/// Project one capped contact into the running ligand gradient. Return the
+/// search and update intermediates so the caller cannot substitute a radial input.
+#[inline]
+#[total]
+pub fn cartesian_step(d: f64, a: f64, b: f64, w: f64, h: f64, t: f64, k: f64, direction: f64, hydro: bool, aromatic: bool, bond: bool, r: f64, f: f64, x: f64, y: f64, scale: f64, charged: bool, lx: f64, ly: f64, lz: f64, rx: f64, ry: f64, rz: f64, old_x: f64, old_y: f64, old_z: f64, tangent_x: f64, tangent_y: f64, tangent_z: f64)
+    -> ((((f64, f64), ((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64, f64, f64, f64, f64, f64, f64)), (f64, f64, f64)), (f64, f64, f64, f64)), (f64, f64, f64), (f64, f64, f64), (f64, f64, f64))
+    ensures step_search_site_raw { specs.same result.0.0.0.0 (specs.charge_raw x y) }
+    ensures step_search_site_scaled { specs.same result.0.0.0.1 (specs.charge_scaled charged result.0.0.0.0 scale) }
+    ensures step_search_pair_contact_base_argument_one { Gauss.same result.0.0.1.0.0.0.0 (Gauss.first_exponent d) }
+    ensures step_search_pair_contact_base_argument_two { Gauss.same result.0.0.1.0.0.0.1 (Gauss.second_exponent d) }
+    ensures step_search_pair_contact_base_first_exp { Elementary.Near64 (Elementary.exp result.0.0.1.0.0.0.0) result.0.0.1.0.0.0.2 }
+    ensures step_search_pair_contact_base_second_exp { Elementary.Near64 (Elementary.exp result.0.0.1.0.0.0.1) result.0.0.1.0.0.0.3 }
+    ensures step_search_pair_contact_base_first_component { Gauss.same result.0.0.1.0.0.0.4 (Gauss.weighted a result.0.0.1.0.0.0.2) }
+    ensures step_search_pair_contact_base_second_component { Gauss.same result.0.0.1.0.0.0.5 (Gauss.weighted b result.0.0.1.0.0.0.3) }
+    ensures step_search_pair_contact_base_gaussian_energy { Gauss.same result.0.0.1.0.0.0.6 (Gauss.gauss_sum a b result.0.0.1.0.0.0.2 result.0.0.1.0.0.0.3) }
+    ensures step_search_pair_contact_base_gaussian_radial { Gauss.same result.0.0.1.0.0.0.7 (Gauss.gauss_rate d a b result.0.0.1.0.0.0.2 result.0.0.1.0.0.0.3) }
+    ensures step_search_pair_contact_base_component { specs.same result.0.0.1.0.0.1.0 (specs.repulsion d w) }
+    ensures step_search_pair_contact_base_energy { specs.same result.0.0.1.0.0.1.1 (specs.rep_energy d w result.0.0.1.0.0.0.6) }
+    ensures step_search_pair_contact_base_radial { specs.same result.0.0.1.0.0.1.2 (specs.rep_slope d w result.0.0.1.0.0.0.7) }
+    ensures step_search_pair_contact_hydro_value { specs.same result.0.0.1.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures step_search_pair_contact_hydro_slope { specs.same result.0.0.1.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures step_search_pair_contact_hydro_component { specs.same result.0.0.1.0.1.2 (specs.choose hydro (specs.hydro_component h result.0.0.1.0.1.0) specs.zero) }
+    ensures step_search_pair_contact_aromatic_component { specs.same result.0.0.1.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic t result.0.0.1.0.1.0) specs.zero) }
+    ensures step_search_pair_contact_hydro_energy { specs.same result.0.0.1.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h t result.0.0.1.0.0.1.1 result.0.0.1.0.1.0) result.0.0.1.0.0.1.1) }
+    ensures step_search_pair_contact_hydro_radial { specs.same result.0.0.1.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h t result.0.0.1.0.0.1.2 result.0.0.1.0.1.1) result.0.0.1.0.0.1.2) }
+    ensures step_search_pair_contact_bond_value { specs.same result.0.0.1.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures step_search_pair_contact_bond_slope { specs.same result.0.0.1.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures step_search_pair_contact_angular { specs.same result.0.0.1.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.0.0.1.0.2.0) specs.zero) }
+    ensures step_search_pair_contact_bond_component { specs.same result.0.0.1.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.0.0.1.0.2.2 direction) specs.zero) }
+    ensures step_search_pair_contact_energy { specs.same result.0.0.1.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.0.0.1.0.1.4 result.0.0.1.0.2.3) result.0.0.1.0.1.4) }
+    ensures step_search_pair_contact_radial { specs.same result.0.0.1.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.0.0.1.0.1.5 k result.0.0.1.0.2.1 direction) result.0.0.1.0.1.5) }
+    ensures step_search_pair_value { specs.same result.0.0.1.1.0 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.response r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures step_search_pair_slope { specs.same result.0.0.1.1.1 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.slope r specs.elec_lo specs.elec_hi) specs.zero) }
+    ensures step_search_pair_clamped { specs.same result.0.0.1.1.2 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_radius r) specs.zero) }
+    ensures step_search_pair_amplitude { specs.same result.0.0.1.1.3 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_amplitude f result.0.0.0.1 result.0.0.1.1.2) specs.zero) }
+    ensures step_search_pair_decay { specs.same result.0.0.1.1.4 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_decay r result.0.0.1.1.0 result.0.0.1.1.2) specs.zero) }
+    ensures step_search_pair_component { specs.same result.0.0.1.1.5 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_component result.0.0.1.1.3 result.0.0.1.1.0) specs.zero) }
+    ensures step_search_pair_energy { specs.same result.0.0.1.1.6 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_energy result.0.0.1.0.2.4 result.0.0.1.1.5) result.0.0.1.0.2.4) }
+    ensures step_search_pair_radial { specs.same result.0.0.1.1.7 (specs.choose (specs.charge_on f result.0.0.0.1) (specs.elec_radial result.0.0.1.0.2.5 result.0.0.1.1.3 result.0.0.1.1.1 result.0.0.1.1.4) result.0.0.1.0.2.5) }
+    ensures step_search_capped_energy { specs.same result.0.0.2.0 (specs.energy result.0.0.1.1.6) }
+    ensures step_search_capped_radial { specs.same result.0.0.2.1 (specs.partial result.0.0.1.1.6 result.0.0.1.1.7) }
+    ensures step_search_capped_angular { specs.same result.0.0.2.2 (specs.partial result.0.0.1.1.6 result.0.0.1.0.2.2) }
+    ensures step_axis_factor { specs.same result.0.1.0 (specs.radial_factor r result.0.0.2.1) }
+    ensures step_axis_x { specs.same result.0.1.1 (specs.radial_axis r result.0.1.0 (specs.diff lx rx)) }
+    ensures step_axis_y { specs.same result.0.1.2 (specs.radial_axis r result.0.1.0 (specs.diff ly ry)) }
+    ensures step_axis_z { specs.same result.0.1.3 (specs.radial_axis r result.0.1.0 (specs.diff lz rz)) }
+    ensures x_base { specs.same result.1.0 (specs.accumulate old_x result.0.1.1) }
+    ensures x_term { specs.same result.1.1 (specs.step_direction result.0.0.2.2 tangent_x) }
+    ensures x_sum { specs.same result.1.2 (specs.step_sum result.0.0.2.2 result.1.0 result.1.1) }
+    ensures y_base { specs.same result.2.0 (specs.accumulate old_y result.0.1.2) }
+    ensures y_term { specs.same result.2.1 (specs.step_direction result.0.0.2.2 tangent_y) }
+    ensures y_sum { specs.same result.2.2 (specs.step_sum result.0.0.2.2 result.2.0 result.2.1) }
+    ensures z_base { specs.same result.3.0 (specs.accumulate old_z result.0.1.3) }
+    ensures z_term { specs.same result.3.1 (specs.step_direction result.0.0.2.2 tangent_z) }
+    ensures z_sum { specs.same result.3.2 (specs.step_sum result.0.0.2.2 result.3.0 result.3.1) }
+{
+    let dx = lx - rx;
+    let dy = ly - ry;
+    let dz = lz - rz;
+    let hit = search_gradient(d, a, b, w, h, t, k, direction, hydro, aromatic, bond, r, f, x, y, scale, charged, dx, dy, dz);
+    let sx = gradient_update(old_x, hit.1.1, hit.0.2.2, tangent_x, true);
+    let sy = gradient_update(old_y, hit.1.2, hit.0.2.2, tangent_y, true);
+    let sz = gradient_update(old_z, hit.1.3, hit.0.2.2, tangent_z, true);
+    (hit, sx, sy, sz)
+}
+
+/// Score one admitted internal pair, then update its two sites in order.
+/// A shared destination reads the first write before the subtraction.
+#[inline]
+#[total]
+pub fn internal_step(d: f64, a: f64, b: f64, w: f64, h: f64, k: f64, hydro: bool, aromatic: bool, bond: bool, intra: f64, r: f64, lx: f64, ly: f64, lz: f64, rx: f64, ry: f64, rz: f64, prior: f64, ix: f64, iy: f64, iz: f64, jx: f64, jy: f64, jz: f64, same_site: bool)
+    -> (((((f64, f64, f64, f64, f64, f64, f64, f64), (f64, f64, f64)), (f64, f64, f64, f64, f64, f64), (f64, f64, f64, f64, f64, f64)), (f64, f64), (f64, f64, f64), (f64, f64, f64, f64)), f64, (f64, f64, f64), (f64, f64, f64))
+    ensures pair_base_argument_one { Gauss.same result.0.0.0.0.0 (Gauss.first_exponent d) }
+    ensures pair_base_argument_two { Gauss.same result.0.0.0.0.1 (Gauss.second_exponent d) }
+    ensures pair_base_first_exp { Elementary.Near64 (Elementary.exp result.0.0.0.0.0) result.0.0.0.0.2 }
+    ensures pair_base_second_exp { Elementary.Near64 (Elementary.exp result.0.0.0.0.1) result.0.0.0.0.3 }
+    ensures pair_base_first_component { Gauss.same result.0.0.0.0.4 (Gauss.weighted a result.0.0.0.0.2) }
+    ensures pair_base_second_component { Gauss.same result.0.0.0.0.5 (Gauss.weighted b result.0.0.0.0.3) }
+    ensures pair_base_gaussian_energy { Gauss.same result.0.0.0.0.6 (Gauss.gauss_sum a b result.0.0.0.0.2 result.0.0.0.0.3) }
+    ensures pair_base_gaussian_radial { Gauss.same result.0.0.0.0.7 (Gauss.gauss_rate d a b result.0.0.0.0.2 result.0.0.0.0.3) }
+    ensures pair_base_component { specs.same result.0.0.0.1.0 (specs.repulsion d w) }
+    ensures pair_base_energy { specs.same result.0.0.0.1.1 (specs.rep_energy d w result.0.0.0.0.6) }
+    ensures pair_base_radial { specs.same result.0.0.0.1.2 (specs.rep_slope d w result.0.0.0.0.7) }
+    ensures pair_hydro_value { specs.same result.0.0.1.0 (specs.choose hydro (specs.response d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures pair_hydro_slope { specs.same result.0.0.1.1 (specs.choose hydro (specs.slope d specs.hydro_lo specs.hydro_hi) specs.zero) }
+    ensures pair_hydro_component { specs.same result.0.0.1.2 (specs.choose hydro (specs.hydro_component h result.0.0.1.0) specs.zero) }
+    ensures pair_aromatic_component { specs.same result.0.0.1.3 (specs.choose hydro (specs.aromatic_component aromatic specs.zero result.0.0.1.0) specs.zero) }
+    ensures pair_hydro_energy { specs.same result.0.0.1.4 (specs.choose hydro (specs.hydro_total aromatic h specs.zero result.0.0.0.1.1 result.0.0.1.0) result.0.0.0.1.1) }
+    ensures pair_hydro_radial { specs.same result.0.0.1.5 (specs.choose hydro (specs.hydro_total aromatic h specs.zero result.0.0.0.1.2 result.0.0.1.1) result.0.0.0.1.2) }
+    ensures pair_bond_value { specs.same result.0.0.2.0 (specs.choose (specs.bond_on bond d) (specs.response d specs.hbond_lo specs.zero) specs.zero) }
+    ensures pair_bond_slope { specs.same result.0.0.2.1 (specs.choose (specs.bond_on bond d) (specs.slope d specs.hbond_lo specs.zero) specs.zero) }
+    ensures pair_angular { specs.same result.0.0.2.2 (specs.choose (specs.bond_on bond d) (specs.hbond_angular k result.0.0.2.0) specs.zero) }
+    ensures pair_bond_component { specs.same result.0.0.2.3 (specs.choose (specs.bond_on bond d) (specs.hbond_component result.0.0.2.2 specs.unit) specs.zero) }
+    ensures pair_energy { specs.same result.0.0.2.4 (specs.choose (specs.bond_on bond d) (specs.hbond_energy result.0.0.1.4 result.0.0.2.3) result.0.0.1.4) }
+    ensures pair_radial { specs.same result.0.0.2.5 (specs.choose (specs.bond_on bond d) (specs.hbond_radial result.0.0.1.5 k result.0.0.2.1 specs.unit) result.0.0.1.5) }
+    ensures pair_scaled_energy { specs.same result.0.1.0 (specs.intra_product intra result.0.0.2.4) }
+    ensures pair_scaled_rate { specs.same result.0.1.1 (specs.intra_product intra result.0.0.2.5) }
+    ensures pair_capped_energy { specs.same result.0.2.0 (specs.energy result.0.1.0) }
+    ensures pair_capped_rate { specs.same result.0.2.1 (specs.partial result.0.1.0 result.0.1.1) }
+    ensures pair_capped_angular { specs.same result.0.2.2 (specs.partial result.0.1.0 specs.zero) }
+    ensures pair_projection { specs.same result.0.3.0 (specs.radial_factor r result.0.2.1) }
+    ensures pair_x { specs.same result.0.3.1 (specs.radial_axis r result.0.3.0 (specs.diff lx rx)) }
+    ensures pair_y { specs.same result.0.3.2 (specs.radial_axis r result.0.3.0 (specs.diff ly ry)) }
+    ensures pair_z { specs.same result.0.3.3 (specs.radial_axis r result.0.3.0 (specs.diff lz rz)) }
+    ensures score { specs.same result.1 (specs.accumulate prior result.0.2.0) }
+    ensures left_x { specs.same result.2.0 (specs.accumulate ix result.0.3.1) }
+    ensures left_y { specs.same result.2.1 (specs.accumulate iy result.0.3.2) }
+    ensures left_z { specs.same result.2.2 (specs.accumulate iz result.0.3.3) }
+    ensures right_x { specs.same result.3.0 (specs.diff (specs.choose same_site result.2.0 jx) result.0.3.1) }
+    ensures right_y { specs.same result.3.1 (specs.diff (specs.choose same_site result.2.1 jy) result.0.3.2) }
+    ensures right_z { specs.same result.3.2 (specs.diff (specs.choose same_site result.2.2 jz) result.0.3.3) }
+{
+    let vx = lx - rx;
+    let vy = ly - ry;
+    let vz = lz - rz;
+    let pair = internal_gradient(d, a, b, w, h, k, hydro, aromatic, bond, intra, r, vx, vy, vz);
+    let score = prior + pair.2.0;
+    let left = (ix + pair.3.1, iy + pair.3.2, iz + pair.3.3);
+    let base = if same_site { left } else { (jx, jy, jz) };
+    let right = (base.0 - pair.3.1, base.1 - pair.3.2, base.2 - pair.3.3);
+    (pair, score, left, right)
+}

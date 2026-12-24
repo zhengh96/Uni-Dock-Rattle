@@ -1,0 +1,273 @@
+-- Track topology indices independently of the numerical ordering of scores.
+from Prim.Native.Nat use ℕ, ◌<◌
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as Ligs
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStepOuter as Q
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallRows as Wall
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.CartesianWriteback as V
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionRoles as L
+from Physics use unit
+from native.Bool use eqb, ltb, ltb-eq-true_iff
+from std.Bool use Bool, So, false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev pub Graph : Type 0
+Graph = ℕ → List ℕ
+
+abbrev pub Checked : ℕ → Graph → Type 0
+Checked n nb = (i j : ℕ) → I.Has j (nb i) → ltb j n ≡ true
+
+abbrev From : List ℕ → Option ℕ → Type 0
+From ns none = Unit
+From ns (some j) = I.Has j ns
+
+-- Sorting, ties and repeated neighbours may change the selected site,
+-- but no sequence of comparison replies can introduce a new index.
+abbrev pub Offered : List ℕ → List F.Candidate → Type 0
+Offered ns [] = Unit
+Offered ns (p ∷ ps) = I.Has p.1 ns × Offered ns ps
+
+offer : (ns : List ℕ) (best : F.Result) (p : F.Candidate) (b : Bool) →
+    From ns best.1 → I.Has p.1 ns → From ns (F.next best p b).1
+offer ns best p true prior site = site
+offer ns best p false prior site = prior
+
+pub explicit : (ns : List ℕ) (best : F.Result) (ps : List F.Candidate) (answers : F.Replies ps) →
+    From ns best.1 → Offered ns ps → From ns (F.winner best ps answers).1
+explicit ns best [] answers prior src = prior
+explicit ns best (p ∷ ps) answers prior src =
+    explicit ns (F.next best p answers.0) ps answers.1
+        (offer ns best p answers.0 prior src.0) src.1
+
+-- Allow any retained heavy neighbour for a cone, irrespective of the
+-- shortest-distance test. This only specifies its address provenance.
+abbrev choose : Bool → ℕ → Option ℕ → Option ℕ
+choose true j rest = some j
+choose false j rest = rest
+
+abbrev pub pick : List ℕ → (ℕ → Bool) → Option ℕ
+pick [] take = none
+pick (j ∷ js) take = choose (take j) j (pick js take)
+
+lift : (j : ℕ) (js : List ℕ) (x : Option ℕ) (b : Bool) →
+    From js x → From (j ∷ js) (choose b j x)
+lift j js x true ok = inl refl
+lift j js none false ok = tt
+lift j js (some k) false ok = inr ok
+
+pub cone : (ns : List ℕ) (take : ℕ → Bool) → From ns (pick ns take)
+cone [] take = tt
+cone (j ∷ js) take = lift j js (pick js take) (take j) (cone js take)
+
+abbrev pub Donor : List ℕ → F.Result → Type 0
+Donor ns z =
+    (z.1 ≡ none) ⊎
+    ((take : ℕ → Bool) × (z.1 ≡ pick ns take)) ⊎
+    ((ps : List F.Candidate) × (answers : F.Replies ps) × Offered ns ps ×
+        (z ≡ F.winner F.seed ps answers))
+
+origin : (ns : List ℕ) (z : F.Result) → Donor ns z → From ns z.1
+origin ns z (inl empty) = subst (From ns) (sym empty) tt
+origin ns z (inr (inl (take, eq))) = subst (From ns) (sym eq) (cone ns take)
+origin ns z (inr (inr (ps, answers, src, eq))) =
+    subst (λ r. From ns r.1) (sym eq) (explicit ns F.seed ps answers tt src)
+
+abbrev pub Target : ℕ → List ℕ → Option (ℕ × V.Point) → Type 0
+Target n ns none = Unit
+Target n ns (some p) = I.Has p.0 ns × (p.0 < n)
+
+forward : (n : ℕ) (ns : List ℕ) (z : F.Result) →
+    ((j : ℕ) → I.Has j ns → ltb j n ≡ true) →
+    From ns z.1 → Target n ns (L.ligand z).2
+forward n ns (d, none) checked src = tt
+forward n ns (d, some j) checked src = (src, (ltb-eq-true_iff j n).0 (checked j src))
+
+start : (ns : List ℕ) (b : Bool) (z : F.Result) →
+    (So b → Donor ns z) → From ns (L.start b z).1
+start ns true z src = origin ns z (src refl)
+start ns false z src = tt
+
+pub contact : (n : ℕ) (ns : List ℕ) (p y : F.Result) (path : L.Route) →
+    ((j : ℕ) → I.Has j ns → ltb j n ≡ true) →
+    From ns p.1 → Target n ns (L.output p y path).2
+contact n ns p y L.stop checked src = forward n ns p checked src
+contact n ns p y (L.compare false) checked src = forward n ns p checked src
+contact n ns p y (L.compare true) checked src = tt
+
+pub reply : (n : ℕ) (ns : List ℕ) (q : X.Attempt) (r : A.Reply) →
+    ((j : ℕ) → I.Has j ns → ltb j n ≡ true) →
+    (So (A.called r) → So q.first → Donor ns q.forward) →
+    (So (A.called r) → L.packet (A.selected r) ≡ L.output (L.start q.first q.forward) q.reverse q.path) →
+    Target n ns (L.side (A.selected r).2)
+reply n ns q A.idle checked src link = tt
+reply n ns q (A.evaluated p) checked src link =
+    let safe = start ns q.first q.forward (src refl) in
+    let ok = contact n ns (L.start q.first q.forward) q.reverse q.path checked safe in
+    subst (λ result. Target n ns result.2) (sym (link refl)) ok
+
+-- Require provenance only for a donor actually reached at this hit.
+abbrev RowSources : (m : R.Model) → Graph → A.Replies → X.Routes →
+    (ks : List I.Key) → T.Journal (R.batch m R.scan ks) → Type 0
+RowSources m nb replies routes [] log = Unit
+RowSources m nb replies routes (k ∷ ks) ((d, inl idle, z), tail) =
+    RowSources m nb replies routes ks tail
+RowSources m nb replies routes (k ∷ ks) ((d, inr (u, out), z), tail) =
+    let q = routes k in
+    (So (A.called (replies k)) → So q.first → Donor (nb k.0) q.forward) ×
+    RowSources m nb replies routes ks tail
+
+abbrev pub Targets : ℕ → Graph → K.Extra → List K.Item → Type 0
+Targets n nb extra [] = Unit
+Targets n nb extra (p ∷ ps) =
+    Target n (nb p.0.0) (L.side (K.make extra p).side) × Targets n nb extra ps
+
+pub batch : (m : R.Model) (a : D.Atoms) (enabled : Bool) (n : ℕ) (nb : Graph)
+    (extra : K.Extra) (replies : A.Replies) (routes : X.Routes)
+    (ks : List I.Key) (log : T.Journal (R.batch m R.scan ks)) →
+    Checked n nb → RowSources m nb replies routes ks log →
+    A.Receipts m enabled replies extra ks log → X.Roles m a replies routes ks log →
+    Targets n nb extra (K.items (R.batch m R.scan ks) log)
+batch m a enabled n nb extra replies routes [] log checks src gates roles = tt
+batch m a enabled n nb extra replies routes ((i, j) ∷ ks) ((d, inl idle, z), tail) checks src gates roles =
+    batch m a enabled n nb extra replies routes ks tail checks src gates.1 roles
+batch m a enabled n nb extra replies routes ((i, j) ∷ ks) ((d, inr (u, out), z), tail) checks src gates roles =
+    let k : I.Key = (i, j) in
+    let ok = reply n (nb i) (routes k) (replies k) (checks i) src.0 (λ active. (roles.0 active).3) in
+    let head = subst (λ op. Target n (nb i) (L.side op.2)) (sym gates.0.1) ok in
+    (head, batch m a enabled n nb extra replies routes ks tail checks src.1 gates.1 roles.1)
+
+abbrev pub Sources : (c : B.Setup) → Graph → A.Replies → X.Routes →
+    (ids : List ℕ) → B.Journals c ids → Type 0
+Sources c nb replies routes [] logs = Unit
+Sources c nb replies routes (i ∷ ids) logs =
+    RowSources c.model nb replies routes (D.row c i) logs.0.1 ×
+    Sources c nb replies routes ids logs.1
+
+append : (n : ℕ) (nb : Graph) (extra : K.Extra) (xs ys : List K.Item) →
+    Targets n nb extra xs → Targets n nb extra ys → Targets n nb extra (xs ++ ys)
+append n nb extra [] ys x y = y
+append n nb extra (p ∷ ps) ys x y = (x.0, append n nb extra ps ys x.1 y)
+
+rows : (c : B.Setup) (out : Wall.Returns) (extra : K.Extra) (a : D.Atoms) (enabled : Bool)
+    (replies : A.Replies) (routes : X.Routes) (n : ℕ) (nb : Graph) (g : X.Fields)
+    (ids : List ℕ) (logs : B.Journals c ids) →
+    Checked n nb → Sources c nb replies routes ids logs →
+    Q.Rows c out extra a enabled replies routes g ids logs →
+    Targets n nb extra (O.items (B.actual_frames c ids logs))
+rows c out extra a enabled replies routes n nb g [] logs checks src traces = tt
+rows c out extra a enabled replies routes n nb g (i ∷ ids) logs checks src traces =
+    let xs = K.items (B.prepared c i) logs.0.1 in
+    let hs = K.hits extra xs in
+    let next : X.Fields = λ axis. W.apply_block axis (g axis) (W.ligand i (Wall.gradients out i) hs) in
+    let here = batch c.model a enabled n nb extra replies routes (D.row c i) logs.0.1
+        checks src.0 traces.2 traces.3 in
+    let rest = rows c out extra a enabled replies routes n nb next ids logs.1 checks src.1 traces.4 in
+    append n nb extra xs (O.items (B.actual_frames c ids logs.1)) here rest
+
+pub bounded : (c : B.Setup) (sites : List U.Input) (out : Wall.Returns)
+    (extra : K.Extra) (a : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (routes : X.Routes) (nb : Graph) (logs : B.Journals c (I.indices 0 (Ligs.mask sites))) →
+    let ids = I.indices 0 (Ligs.mask sites) in
+    Checked (U.count sites) nb → Sources c nb replies routes ids logs →
+    Q.Rows c out extra a enabled replies routes (λ axis. W.cleared) ids logs →
+    Targets (U.count sites) nb extra (O.items (B.actual_frames c ids logs))
+bounded c sites out extra a enabled replies routes nb logs checks src traces =
+    rows c out extra a enabled replies routes (U.count sites) nb (λ axis. W.cleared)
+        (I.indices 0 (Ligs.mask sites)) logs checks src traces
+
+-- Independent address controls. An index equal to the length is invalid
+-- even when the angle and attachment agree on the same word.
+pub invalid_singleton : ¬ Checked 1 (λ i. 1 ∷ [])
+invalid_singleton bad = false≢true (bad 0 1 (inl refl))
+
+pub nonempty :
+    let ns = 1 ∷ [] in
+    let p : F.Candidate = (F.constant unit, 1) in
+    let z = F.winner F.seed (p ∷ []) (true, tt) in
+    Target 2 ns (L.ligand z).2 × (z.1 ≡ some 1) ×
+    (L.side (V.skipped 1 p.0.hydrogen) ≡ (L.ligand z).2)
+nonempty = ((inl refl, (ltb-eq-true_iff 1 2).0 refl), refl, refl)
+
+-- Successful neighbours() checks the two endpoints before pushing
+-- each undirected edge in both directions. Prepending the first edge
+-- to the recursive tail preserves the encounter order.
+abbrev pub Bonds : ℕ → List I.Key → Type 0
+Bonds n [] = Unit
+Bonds n (e ∷ edges) =
+    (ltb e.0 n ≡ true) × (ltb e.1 n ≡ true) × (e.0 ≢ e.1) × Bonds n edges
+
+abbrev push : Bool → Bool → I.Key → List ℕ → List ℕ
+push true b e ns = e.1 ∷ ns
+push false true e ns = e.0 ∷ ns
+push false false e ns = ns
+
+abbrev pub graph : List I.Key → Graph
+graph [] i = []
+graph (e ∷ edges) i = push (eqb i e.0) (eqb i e.1) e (graph edges i)
+
+inside : (n j : ℕ) (e : I.Key) (ns : List ℕ) (a b : Bool) →
+    ltb e.0 n ≡ true → ltb e.1 n ≡ true →
+    (I.Has j ns → ltb j n ≡ true) → I.Has j (push a b e ns) → ltb j n ≡ true
+inside n j e ns true b x y old (inl same) = subst (λ k. ltb k n ≡ true) (sym same) y
+inside n j e ns true b x y old (inr later) = old later
+inside n j e ns false true x y old (inl same) = subst (λ k. ltb k n ≡ true) (sym same) x
+inside n j e ns false true x y old (inr later) = old later
+inside n j e ns false false x y old origin = old origin
+
+pub valid_graph : (n : ℕ) (edges : List I.Key) → Bonds n edges → Checked n (graph edges)
+valid_graph n [] checks i j absent = absurd absent
+valid_graph n (e ∷ edges) checks i j member =
+    inside n j e (graph edges i) (eqb i e.0) (eqb i e.1) checks.0 checks.1
+        (valid_graph n edges checks.3 i j) member
+
+pub from_bonds : (c : B.Setup) (sites : List U.Input) (out : Wall.Returns)
+    (extra : K.Extra) (a : D.Atoms) (enabled : Bool) (replies : A.Replies)
+    (routes : X.Routes) (edges : List I.Key) (logs : B.Journals c (I.indices 0 (Ligs.mask sites))) →
+    let ids = I.indices 0 (Ligs.mask sites) in
+    Bonds (U.count sites) edges → Sources c (graph edges) replies routes ids logs →
+    Q.Rows c out extra a enabled replies routes (λ axis. W.cleared) ids logs →
+    Targets (U.count sites) (graph edges) extra (O.items (B.actual_frames c ids logs))
+from_bonds c sites out extra a enabled replies routes edges logs ok src traces =
+    bounded c sites out extra a enabled replies routes (graph edges) logs
+        (valid_graph (U.count sites) edges ok) src traces
+
+-- On a single edge 0--1, reversing the owner loses provenance, even
+-- though the attachment is still numerically in range.
+abbrev edge : List I.Key
+edge = (0, 1) ∷ []
+
+pub two_sites :
+    let ns = graph edge 0 in
+    let h : F.Candidate = (F.constant unit, 1) in
+    let ps = h ∷ [] in
+    let z = F.winner F.seed ps (true, tt) in
+    Bonds 2 edge × Checked 2 (graph edge) ×
+    F.Calls F.seed ps (true, tt) × Offered ns ps ×
+    Target 2 ns (L.ligand z).2 × (pick ns (λ _. true) ≡ some 1)
+two_sites =
+    let good : Bonds 2 edge = (refl, refl, λ bad. false≢true (ap (λ k. eqb k 1) bad), tt) in
+    let checked = valid_graph 2 edge good in
+    let h : F.Candidate = (F.constant unit, 1) in
+    let ps = h ∷ [] in
+    let src : Offered (graph edge 0) ps = (inl refl, tt) in
+    let kept = explicit (graph edge 0) F.seed ps (true, tt) tt src in
+    (good, checked, (refl, tt), src,
+     forward 2 (graph edge 0) (F.winner F.seed ps (true, tt)) (checked 0) kept, refl)
+
+pub wrong_owner : ¬ I.Has 1 (graph edge 1)
+wrong_owner (inl bad) = false≢true (ap (λ k. eqb k 0) bad)
+wrong_owner (inr bad) = absurd bad

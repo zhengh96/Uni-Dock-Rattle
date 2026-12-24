@@ -1,0 +1,77 @@
+-- A single reference for the nine native derivative words and the
+-- directional derivative of the real clamped weight.
+use DockAnalysis.ExplicitDifferential as E
+from DockAnalysis.Geometry use Curve, Regular, Vector, Velocity, cosine
+from DockRoundoff.Distance use Coordinate, exact2
+from DockRoundoff.ExplicitAngle use threshold
+from DockRoundoff.ExplicitGain use width
+from DockRoundoff.ExplicitRays use from_rays
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayCosine as C
+from DockRoundoff.RayDerivative use Bounds, from_rows
+from DockRoundoff.RayDomain use minimum
+use DockRoundoff.RayPath as P
+from DockRoundoff.RayTangent use gradient
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Real use ◌<◌
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌
+from reals.Rational.Rat use nat, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev pub Finite : Float → Float → Float → Type 0
+Finite d h a = Bounded d (nat 8388608) × Bounded h (nat 16777216) × Bounded a (nat 8388608)
+
+mod _ {κ} {Domain : ℝ → Type κ} where
+  pub analytical : (a b c x y z u v w : Float)
+      (left right : N.direction_ray_result) (out : N.explicit_direction_result)
+      → Coordinate a → Coordinate b → Coordinate c → Coordinate x → Coordinate y → Coordinate z
+      → Coordinate u → Coordinate v → Coordinate w
+      → exact2 a b c u v w <ᵣ nat 64 → exact2 x y z u v w <ᵣ nat 64
+      → N.direction_ray a b c u v w left → N.direction_ray x y z u v w right
+      → val minimum ≤ᵣ val left.1 → val minimum ≤ᵣ val right.1
+      → let p = left.2 in let q = right.2 in
+        N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 out →
+        let t = C.cosine a b c x y z u v w in
+        rat threshold + rat (bit 32) < t → t + rat (bit 32) < 𝟘 →
+        let ref = P.target a b c x y z u v w in
+        (eq out.2 zero ≡ false) ×
+        ((g : N.explicit_tangent_result) →
+            N.explicit_tangent left.1 right.1 out.0
+                p.1 p.2 p.3 q.1 q.2 q.3 g →
+            Bounds g ref × Finite g.2.0 g.3.0 g.4.0 ×
+            Finite g.2.1 g.3.1 g.4.1 × Finite g.2.2 g.3.2 g.4.2) ×
+        ((donor hydrogen acceptor : Curve {D = Domain})
+         (l : Regular (E.ray donor hydrogen)) (r : Regular (E.ray acceptor hydrogen))
+         (s : ℝ) (h : Domain s) (pd ph pa : Vector)
+         → donor s h ≡ P.point a b c → hydrogen s h ≡ P.point u v w → acceptor s h ≡ P.point x y z
+         → Velocity donor s h pd → Velocity hydrogen s h ph
+         → Velocity acceptor s h pa →
+         let angle = cosine (E.ray donor hydrogen) (E.ray acceptor hydrogen) l r in
+         DerivAt (λ m j. E.weight (rat width) P.width_positive (angle m j)) s h
+             (E.work ref pd ph pa))
+  analytical a b c x y z u v w left right out A B F X Y Z U V W
+             first second L R gl gr angle lower upper =
+      let verified = gradient a b c x y z u v w left right out A B F X Y Z U V W
+          first second L R gl gr angle lower upper in
+      (verified.0,
+       λ g call.
+          let rows = verified.1 g call in
+          let ok = from_rays a b c x y z u v w left right out g A B F X Y Z U V W
+              first second L R gl gr angle verified.0 call in
+          (from_rows (exact2 a b c u v w) (exact2 x y z u v w)
+              (val a -ᵣ val u) (val b -ᵣ val v) (val c -ᵣ val w)
+              (val x -ᵣ val u) (val y -ᵣ val v) (val z -ᵣ val w) g rows.0 rows.1 rows.2,
+           (ok.0.0.0, ok.0.1.0, ok.0.2.0),
+           (ok.1.0.0, ok.1.1.0, ok.1.2.0),
+           (ok.2.0.0, ok.2.1.0, ok.2.2.0)),
+       λ donor hydrogen acceptor l r s h pd ph pa d p e vd vh va.
+          P.derivative a b c x y z u v w donor hydrogen acceptor l r s h pd ph pa
+              d p e vd vh va lower upper)

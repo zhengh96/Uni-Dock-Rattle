@@ -1,0 +1,41 @@
+{
+  "cases": {
+    "merged": {
+      "ff_interaction_energy": -40.404,
+      "ff_total_energy": -228.662,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    },
+    "merged-ligand_dms": {
+      "ff_interaction_energy": -40.404,
+      "ff_total_energy": -228.662,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    },
+    "merged-protein_dms": {
+      "ff_interaction_energy": -40.404,
+      "ff_total_energy": -228.662,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    },
+    "single": {
+      "ff_interaction_energy": -40.404,
+      "ff_total_energy": -228.662,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    },
+    "single-ligand_dms": {
+      "ff_interaction_energy": -35.788,
+      "ff_total_energy": -238.802,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    },
+    "single-protein_dms": {
+      "ff_interaction_energy": -35.788,
+      "ff_total_energy": -224.046,
+      "vina_affinity_score": -2.764,
+      "vina_pose_score": -2.758
+    }
+  },
+  "executable": "3df4b6115c30e32d81e22fbe359d52af5cffb65965d6b8034474cc3cd597ed56"
+}

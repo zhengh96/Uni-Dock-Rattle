@@ -1,0 +1,41 @@
+#![dialect(Rust)]
+
+// One ligand at the origin. Only the optional anchor changes its energy.
+use physics::input::parse;
+use physics::objective::{Bias, RING, Search};
+use physics::pose::Pose;
+use physics::search::{Local, Schedule};
+use physics::vina::SEARCH;
+
+fn main() -> u8 {
+    let batch = parse("RD3 -1 -1 -1 1 1 1 0
+        1 0 0 0 0  20 0 0 6 0 2 0 0
+        1
+        1 0 0 0 0  0 0 0 6 0 2 0 0
+        1 0  0 0 0 0 -3 0.75  0").unwrap();
+    let item = &batch.inputs[0];
+    let initial = Pose::initial(&item.xyz, &item.rotations);
+    for randomize in [false, true] {
+        for steps in [0, 1, 24] {
+            for anchor in [false, true] {
+                let search = Search {
+                    rec: &batch.receptor, lig: &item.ligand, weights: SEARCH, angular: false,
+                    inner: None, anchors: &item.anchors, rings: &item.rings, ring_weights: RING,
+                    bias: if anchor { Bias::Gaussian(1.0) } else { Bias::Off },
+                };
+                let cfg = Schedule {
+                    seed: 1234567, chains: 1, steps, local_steps: 0, refine: 0,
+                    randomize, fixed: false, rmsd: 1., energy_range: 5., pool: 1, write: 1,
+                };
+                eprintln!("begin {} {} {}", randomize as u8, steps, anchor as u8);
+                let mut local = Local::new(&initial, cfg.fixed);
+                let Some(best) = search.chain(&initial, &item.rotations, &cfg, 0, 7, &mut local)
+                    else { return 2; };
+                let [x, y, z] = best.pose.xyz[0];
+                println!("winner {} {} {} {} {} {} {} {}", randomize as u8, steps, anchor as u8,
+                         best.chain, best.energy.to_bits(), x.to_bits(), y.to_bits(), z.to_bits());
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,163 @@
+-- A single list of search hits, with one attachment decision for all axes.
+-- The incoming wall gradient and each direction derivative are supplied.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianWrites as W
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+use DockRoundoff.GradientUpdate as U
+from Physics use accumulate, diff, step_direction, step_radial, step_sum, zero
+from RattleFloats.Ieee use Float, eq
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Point : Type 0
+Point = C.Coordinate → Float
+
+abbrev pub Results : Type 0
+Results = C.Coordinate → N.gradient_update_result
+
+pub data Side : Type 0 where
+  absent : Side
+  skipped : ℕ → Point → Side
+  called : ℕ → Point → Results → Side
+
+pub record Hit : Type 0 where
+  pub search : N.search_gradient_result
+  pub derivative : Point
+  pub updated : Results
+  pub side : Side
+
+abbrev pub angular : Hit → Float
+angular h = h.search.0.2.2
+
+abbrev pub radial : C.Coordinate → Hit → Float
+radial axis h = C.input axis true h.search.1
+
+abbrev pub Check : Bool → Float → Float → Float → Float → N.gradient_update_result → Type 0
+Check on old r a d out = U.Domain on old r a d × N.gradient_update old r a d on out
+
+-- The three native ensures are only canonicalized equalities. Derive
+-- literal equality of the third word using the finite-result theorem.
+pub read_update : (on : Bool) (old r a d : Float) (out : N.gradient_update_result)
+    → Check on old r a d out
+    → U.Guarantees on old r a d out ×
+      (out.2 ≡ step_sum a (step_radial on old r) (step_direction a d))
+read_update on old r a d out ok =
+    let c = Bridge.update_contract old r a d on out ok.1 in
+    let proved = U.gradient_update_error on old r a d out ok.0 c in
+    let e = proved.0 in
+    (proved, e.5 ∙ ap (λ x. step_sum a x out.1) e.3 ∙ ap (step_sum a (step_radial on old r)) e.4)
+
+-- The optional call carries a result only for nonzero angular partials.
+abbrev pub SideCheck : C.Coordinate → W.Field → Float → Side → Type 0
+SideCheck axis g a absent = Unit
+SideCheck axis g a (skipped k d) = eq a zero ≡ true
+SideCheck axis g a (called k d out) =
+    (eq a zero ≡ false) × Check false (g k) zero a (d axis) (out axis)
+
+abbrev pub scatter : C.Coordinate → W.Field → Side → W.Field
+scatter axis g absent = g
+scatter axis g (skipped k d) = g
+scatter axis g (called k d out) = W.store g k (out axis).2
+
+-- Reference the decision to the actual angular word. No returned
+-- accumulator enters the sequence of expected writes.
+abbrev gate : Bool → ℕ → Float → Float → List W.Write → List W.Write
+gate true k a d ws = ws
+gate false k a d ws = (k, W.cone a d) ∷ ws
+
+abbrev pub attach : C.Coordinate → Float → Side → List W.Write → List W.Write
+attach axis a absent ws = ws
+attach axis a (skipped k d) ws = gate (eq a zero) k a (d axis) ws
+attach axis a (called k d out) ws = gate (eq a zero) k a (d axis) ws
+
+pub scatter_correct : (axis : C.Coordinate) (g : W.Field) (a : Float)
+    (side : Side) (ws : List W.Write) → SideCheck axis g a side
+    → W.execute (scatter axis g side) ws ≡ W.execute g (attach axis a side ws)
+scatter_correct axis g a absent ws ok = refl
+scatter_correct axis g a (skipped k d) ws ok =
+    ap (λ b. W.execute g (gate b k a (d axis) ws)) (sym ok)
+scatter_correct axis g a (called k d out) ws ok =
+    let value = (read_update false (g k) zero a (d axis) (out axis) ok.1).1 in
+    ap (λ x. W.execute (W.store g k x) ws) value ∙
+    ap (λ b. W.execute g (gate b k a (d axis) ws)) (sym ok.0)
+
+abbrev pub Calls : C.Coordinate → Float → W.Field → List Hit → Type 0
+Calls axis old g [] = Unit
+Calls axis old g (h ∷ hs) =
+    Check true old (radial axis h) (angular h) (h.derivative axis) (h.updated axis) ×
+    SideCheck axis g (angular h) h.side ×
+    Calls axis (h.updated axis).2 (scatter axis g h.side) hs
+
+abbrev pub walk : C.Coordinate → Float → W.Field → List Hit → Float × W.Field
+walk axis old g [] = (old, g)
+walk axis old g (h ∷ hs) = walk axis (h.updated axis).2 (scatter axis g h.side) hs
+
+abbrev pub local_step : C.Coordinate → Float → Hit → Float
+local_step axis old h =
+    step_sum (angular h) (accumulate old (radial axis h))
+        (step_direction (angular h) (h.derivative axis))
+
+abbrev pub local_fold : C.Coordinate → Float → List Hit → Float
+local_fold axis old [] = old
+local_fold axis old (h ∷ hs) = local_fold axis (local_step axis old h) hs
+
+abbrev pub writes : C.Coordinate → List Hit → List W.Write
+writes axis [] = []
+writes axis (h ∷ hs) = attach axis (angular h) h.side (writes axis hs)
+
+-- At every suffix, local and global updates read their own current
+-- accumulators. The global invariant holds for the entire field.
+pub walk_correct : (axis : C.Coordinate) (old : Float) (g : W.Field) (hs : List Hit)
+    → Calls axis old g hs
+    → let final = walk axis old g hs in
+      (final.0 ≡ local_fold axis old hs) × (final.1 ≡ W.execute g (writes axis hs))
+walk_correct axis old g [] ok = (refl, refl)
+walk_correct axis old g (h ∷ hs) ok =
+    let step = read_update true old (radial axis h) (angular h)
+        (h.derivative axis) (h.updated axis) ok.0 in
+    let tail = walk_correct axis (h.updated axis).2 (scatter axis g h.side) hs ok.2 in
+    (tail.0 ∙ ap (λ x. local_fold axis x hs) step.1,
+     tail.1 ∙ scatter_correct axis g (angular h) h.side (writes axis hs) ok.1)
+
+-- Actual writeback reads the current g[i], including writes to i made
+-- within this very row. It always adds, even for an empty neighborhood.
+abbrev pub commit : C.Coordinate → Float → W.Field → ℕ → List Hit → W.Field
+commit axis wall g i hs =
+    let final = walk axis wall g hs in
+    W.store final.1 i (accumulate (final.1 i) final.0)
+
+pub writeback : (axis : C.Coordinate) (wall : Float) (g : W.Field) (i : ℕ) (hs : List Hit)
+    → Calls axis wall g hs
+    → let final = commit axis wall g i hs in
+      let at : W.Field = λ j. W.fold (g j) (W.history j (writes axis hs)) in
+      (final i ≡ accumulate (at i) (local_fold axis wall hs)) ×
+      ((j : ℕ) → j ≢ i → final j ≡ at j)
+writeback axis wall g i hs ok =
+    let state = walk axis wall g hs in
+    let linked = walk_correct axis wall g hs ok in
+    let ws = writes axis hs in
+    let saved = W.execute g ws in
+    let local = local_fold axis wall hs in
+    let eqn = ap (λ field. W.finish field i state.0) linked.1 ∙ ap (W.finish saved i) linked.0 in
+    (ap (λ (field : W.Field). field i) eqn ∙ W.preserve g ws i local,
+     λ j apart. ap (λ (field : W.Field). field j) eqn ∙
+        W.frame saved i (accumulate (saved i) local) j apart ∙ W.project j g ws)
+
+-- The internal return uses the fourth tuple member for the axes.
+abbrev pub pair : C.Coordinate → W.Field → ℕ → ℕ → N.internal_gradient_result → W.Field
+pair axis g i j out =
+    let v = C.component axis out.3 in
+    let next = W.store g i (accumulate (g i) v) in
+    W.store next j (diff (next j) v)
+
+pub pair_correct : (axis : C.Coordinate) (g : W.Field) (i j : ℕ)
+    (out : N.internal_gradient_result) → i ≢ j
+    → let v = C.component axis out.3 in
+      let final = pair axis g i j out in
+      (final i ≡ accumulate (g i) v) × (final j ≡ diff (g j) v) ×
+      ((k : ℕ) → k ≢ i → k ≢ j → final k ≡ g k)
+pair_correct axis g i j out apart = W.two_sites g i j (C.component axis out.3) apart

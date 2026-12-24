@@ -1,0 +1,104 @@
+-- A finite binary64 replay from observed capped scores and partials.
+-- Each transition uses its input only. Recorded outputs occur in Trace.
+from Prim.Native.Nat use ℕ, suc, zero as z
+from Physics use accumulate, diff, distance2, radial_axis, radial_factor,
+    radius, step_direction, step_radial, step_sum
+from RattleFloats.Ieee use Float
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub Point : Type 0
+Point = Float × Float × Float
+
+abbrev pub Field : Type 0
+Field = List Point
+
+abbrev pub State : Type 0
+State = Float × Point × Field
+
+pub data Side : Type 0 where
+  absent : Side
+  attached : ℕ → Point → Side
+
+pub record Input : Type 0 where
+  pub p : Point
+  pub q : Point
+  pub range : Float
+  pub energy : Float
+  pub radial : Float
+  pub angular : Float
+  pub tangent : Point
+  pub side : Side
+
+pub record Hit : Type 0 where
+  pub call : Input
+  pub observed : State
+
+abbrev pub present : ℕ → Field → Bool
+present k [] = false
+present z (a ∷ g) = true
+present (suc k) (a ∷ g) = present k g
+
+abbrev pub legal : Side → Field → Bool
+legal absent g = true
+legal (attached k d) g = present k g
+
+abbrev pub edit : ℕ → (Point → Point) → Field → Field
+edit k f [] = []
+edit z f (a ∷ g) = f a ∷ g
+edit (suc k) f (a ∷ g) = a ∷ edit k f g
+
+abbrev update : Float → Float → Float → Float
+update a d b = step_sum a b (step_direction a d)
+
+abbrev scatter : Float → Side → Field → Field
+scatter a absent g = g
+scatter a (attached k d) g =
+    edit k (λ x. (update a d.0 x.0, update a d.1 x.1, update a d.2 x.2)) g
+
+abbrev axis : Input → Float → Float → Float → Float → Float
+axis h x y d b =
+    let r = h.range in
+    let a = radial_axis r (radial_factor r h.radial) (diff x y) in
+    update h.angular d (step_radial true b a)
+
+abbrev pub step : State → Input → State
+step s h =
+    let v = s.1 in let p = h.p in let q = h.q in let d = h.tangent in
+    (accumulate s.0 h.energy,
+     (axis h p.0 q.0 d.0 v.0, axis h p.1 q.1 d.1 v.1, axis h p.2 q.2 d.2 v.2),
+     scatter h.angular h.side s.2)
+
+abbrev pub run : State → List Hit → State
+run s [] = s
+run s (h ∷ hs) = run (step s h.call) hs
+
+abbrev pub commit : ℕ → State → Field
+commit i s =
+    let v = s.1 in
+    edit i (λ x. (accumulate x.0 v.0, accumulate x.1 v.1, accumulate x.2 v.2)) s.2
+
+abbrev pub distance : Input → Float
+distance h =
+    let p = h.p in let q = h.q in
+    radius (distance2 p.0 p.1 p.2 q.0 q.1 q.2)
+
+abbrev pub Trace : State → List Hit → State → Type 0
+Trace s [] t = s ≡ t
+Trace s (h ∷ hs) t =
+    distance h.call ≡ h.call.range × legal h.call.side s.2 ≡ true ×
+    step s h.call ≡ h.observed × Trace h.observed hs t
+
+pub linked : (s : State) (hs : List Hit) (t : State) →
+    Trace s hs t → run s hs ≡ t
+linked s [] t p = p
+linked s (h ∷ hs) t p =
+    ap (λ x. run x hs) p.2 ∙ linked h.observed hs t p.3
+
+pub checked : (s : State) (hs : List Hit) (t : State) (i : ℕ) (out : Field) →
+    Trace s hs t → present i t.2 ≡ true → commit i t ≡ out →
+    Trace s hs t × present i t.2 ≡ true × run s hs ≡ t × commit i (run s hs) ≡ out
+checked s hs t i out log valid done =
+    let proof = linked s hs t log in
+    (log, valid, proof, ap (commit i) proof ∙ done)

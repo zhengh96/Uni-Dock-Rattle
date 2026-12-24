@@ -1,0 +1,114 @@
+-- The far branch preserves two words. The other four are still observable.
+from Prim.Native.Nat use ℕ, ◌*◌
+use DockRoundoff.Hydrophobic as H
+from DockRoundoff.PairResult use same_finite
+from Physics use aromatic_component, choose, hydro_component, hydro_hi, hydro_lo, hydro_total, response, same, slope, zero
+from RattleFloats.Ieee use Float, add, binary64, down, fin, fits, is_sign_negative, le, lt, mul, round, sum, up
+from RattleFloats.Proofs.Bounds use val_mono
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Shapes use round_snaps
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Bool use ltb, ltb-eq-false_iff
+from native.Nat use add-zero, mul-one, mul-zero, sub-zero, zero-mul
+from reals.Rational.Rat use computes
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool, cond, false, false≢true, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev minus : Float
+minus = fin true 0 (pos 0)
+
+ends : (a : ℕ) → ltb a 0 ≡ false
+ends a = (ltb-eq-false_iff a 0).1 omega
+
+-- The sign for an exact sum of unlike zeros is positive.
+trim : (s : Bool) (a c : ℕ) → sum binary64 s a true 0 c ≡ round binary64 s a c
+trim false a c = rw (ends a, sub-zero a) refl
+trim true a c = rw (add-zero a) refl
+
+pub identity : (x : Float) → Good x → add binary64 x minus ≡ x
+identity (fin s m e) good =
+    let a = m * up e in
+    let c = down e in
+    rw (mul-one a, zero-mul c, mul-one c, trim s a c)
+        (round_snaps binary64 s m e a c good.1 (down_pos e) omega)
+identity _ good = absurd good.0
+
+-- Strictly negative excludes the negative zero.
+weighted : (h : Float) → Good h → lt h zero ≡ true →
+    (add binary64 h zero ≡ h) × (mul binary64 h zero ≡ minus)
+unfolding fits
+weighted (fin false m e) _ neg =
+    absurd (false≢true (sym (ends (m * up e * 1)) ∙ (rw (zero-mul (down e)) at neg)))
+weighted (fin true m e) good neg =
+    let a = m * up e in
+    let c = down e in
+    let above : ltb 0 a ≡ true = rw (mul-one a, zero-mul c, add-zero a) at neg in
+    (rw (mul-one a, zero-mul c, mul-one c, ends a, above, sub-zero a)
+         (round_snaps binary64 true m e a c good.1 (down_pos e) omega),
+     rw (mul-zero a, mul-one c) (round_snaps binary64 true 0 (pos 0) 0 c tt (down_pos e) omega))
+weighted _ good _ = absurd good.0
+
+past : (d : Float) → IsFinite d → le hydro_hi d ≡ true → le d hydro_lo ≡ false
+unfolding val computes
+past d finite far = go (le d hydro_lo) refl
+  where
+    go : (b : Bool) → le d hydro_lo ≡ b → b ≡ false
+    go false _ = refl
+    go true low = absurd (≤_trans (val hydro_hi) (val d) (val hydro_lo)
+        (val_mono hydro_hi d tt finite far) (val_mono d hydro_lo finite tt low))
+
+flat : (flag : Bool) → (cond flag zero zero ≡ zero) × (aromatic_component flag zero zero ≡ zero)
+flat false = (refl, refl)
+flat true = (refl, refl)
+
+-- Keep the six-field contract. The decomposition component is negative
+-- zero even though both consumed accumulators retain their exact words.
+pub tail : (d h e s : Float) (flag : Bool) (r : H.Result) →
+    IsFinite d → le hydro_hi d ≡ true → Good h → lt h zero ≡ true →
+    Good e → Good s → H.Contract d h zero flag e s r →
+    (r.0 ≡ zero) × (r.1 ≡ zero) × (r.2 ≡ minus) ×
+    (r.3 ≡ zero) × (r.4 ≡ e) × (r.5 ≡ s)
+tail d h e s flag r finite far weight neg E S c =
+    let low = past d finite far in
+    let v = same_finite r.0 zero tt (rw (low, far) at c.0) in
+    let g = same_finite r.1 zero tt (rw (low, far) at c.1) in
+    let (base, delta) = weighted h weight neg in
+    let (a, b) = flat flag in
+    (v, g, same_finite r.2 minus tt (rw (v, delta) at c.2),
+     same_finite r.3 zero tt (rw (v, b) at c.3),
+     same_finite r.4 e E.0 (rw (v, a, base, delta, identity e E) at c.4),
+     same_finite r.5 s S.0 (rw (g, a, base, delta, identity s S) at c.5))
+
+-- The inactive contact postcondition for slot 2 cannot hold for this
+-- active receipt. Neither comparison via val nor IEEE eq sees this.
+pub omitted : (d h e s : Float) (flag : Bool) (r : H.Result) →
+    IsFinite d → le hydro_hi d ≡ true → Good h → lt h zero ≡ true →
+    Good e → Good s → H.Contract d h zero flag e s r →
+    same r.2 (choose false (hydro_component h r.0) zero) → ⊥
+omitted d h e s flag r finite far weight neg E S c mask =
+    let active = tail d h e s flag r finite far weight neg E S c in
+    let bypass = same_finite r.2 zero tt mask in
+    false≢true (ap is_sign_negative (sym bypass ∙ active.2))
+
+abbrev h₀ : Float
+h₀ = fin true 1 (pos 0)
+
+pub witness : H.Contract hydro_hi h₀ zero true minus zero (zero, zero, minus, zero, minus, zero) ×
+    (hydro_component h₀ zero ≡ minus)
+witness = ((refl, refl, refl, refl, refl, refl), refl)
+
+-- At the immediately preceding gap the ramp slope is still negative.
+pub below :
+    let d = fin false 6755399441055743 (negsuc 51) in
+    (hydro_total false h₀ zero zero (response d hydro_lo hydro_hi) ≡ fin true 1 (negsuc 51)) ×
+    (hydro_total false h₀ zero zero (slope d hydro_lo hydro_hi) ≡ fin false 1 (pos 0))
+below = (refl, refl)
+
+pub nonnegative :
+    (hydro_total false minus zero minus zero ≡ zero) ×
+    (hydro_total false zero zero minus zero ≡ zero) ×
+    (hydro_total true (fin false 1 (pos 0)) zero minus zero ≡ zero)
+nonnegative = (refl, refl, refl)

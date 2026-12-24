@@ -1,0 +1,31 @@
+//! Binary64 word protocol. Each row contains d and two weights.
+#![dialect(Rust)]
+
+use std::io;
+
+fn main() -> u8 {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => return 0,
+            Err(_) => return 1,
+            Ok(_) => {}
+        }
+        let mut row = [0.0; 3];
+        let mut fields = line.split_ascii_whitespace();
+        for item in &mut row {
+            let Some(bits) = fields.next().and_then(|s| s.parse::<u64>().ok()) else { return 2; };
+            *item = f64::from_bits(bits);
+            if !item.is_finite() { return 2; }
+        }
+        let [d,a,b] = row;
+        if fields.next().is_some() || d.abs() > 6.0 || a.abs() > 1.0 || b.abs() > 1.0 {
+            return 2;
+        }
+        let (p,q,x,y,g1,g2,e,s) = gaussian::gaussian_pair(d,a,b);
+        println!("{} {} {} {} {} {} {} {}", p.to_bits(), q.to_bits(),
+                 x.to_bits(), y.to_bits(), g1.to_bits(), g2.to_bits(),
+                 e.to_bits(), s.to_bits());
+    }
+}

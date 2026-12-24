@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub from Rattle.physics.crate.proofs.Operators use default_tactic
+from Rattle.physics.crate.needs use bfgs_entry-returns-goal
+from Rattle.physics.specs use same
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use binary64
+
+pub mod Operators
+
+pub bfgs_entry-returns {𝓁} : bfgs_entry-returns-goal {𝓁}
+bfgs_entry-returns it =
+    let left : same it.add.result (add binary64 it.args.h
+        (mul binary64 (mul binary64 it.args.factor it.args.s) it.args.t)) =
+        grind default_tactic in
+    let cross : same it.add-2.result (add binary64
+        (mul binary64 it.args.s it.args.b) (mul binary64 it.args.t it.args.a)) =
+        grind default_tactic in
+    grind default_tactic

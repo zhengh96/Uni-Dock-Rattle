@@ -1,0 +1,95 @@
+#![dialect(Rust)]
+
+use physics::input::{Prepared, parse};
+use physics::objective::{Bias, RING, Search};
+use physics::score::Receptor;
+use std::io::{self, Read};
+
+type Trace = Vec<(bool, usize, usize)>;
+type Rows = Vec<(usize, bool, [u64; 4])>;
+
+fn evaluate(rec: &Receptor, mol: &Prepared, angular: bool) -> Result<(Vec<u64>, Trace, Rows), &'static str> {
+    let search = Search {
+        rec, lig: &mol.ligand, weights: physics::vina::SEARCH, angular,
+        inner: None, anchors: &[], rings: &[], ring_weights: RING, bias: Bias::Off,
+    };
+    let mut g = vec![[f64::NAN; 3]; mol.xyz.len()];
+    let mut trace = Vec::new();
+    let mut routes = Vec::new();
+    let e = search.cartesian_observed(&mol.xyz, &mut g,
+        |internal, i, j| trace.push((internal, i, j)),
+        |i, indexed, wall, local| routes.push((i, indexed,
+            [wall.to_bits(), local[0].to_bits(), local[1].to_bits(), local[2].to_bits()])));
+    let mut plain = vec![[f64::NAN; 3]; mol.xyz.len()];
+    if search.cartesian(&mol.xyz, &mut plain).to_bits() != e.to_bits() {
+        return Err("energy changed under observation");
+    }
+    for i in 0..g.len() {
+        for k in 0..3 {
+            if g[i][k].to_bits() != plain[i][k].to_bits() { return Err("gradient changed under observation"); }
+        }
+    }
+    if !e.is_finite() { return Err("nonfinite energy"); }
+    let mut bits = vec![e.to_bits()];
+    for row in g {
+        for v in row {
+            if !v.is_finite() { return Err("nonfinite gradient"); }
+            bits.push(v.to_bits());
+        }
+    }
+    Ok((bits, trace, routes))
+}
+
+fn run(data: &str) -> Result<(), &'static str> {
+    let mut batch = parse(data)?;
+    if batch.inputs.len() != 1 || !batch.inputs[0].selected.is_empty() {
+        return Err("expected one unselected RD3 input");
+    }
+    let mol = &batch.inputs[0];
+    let rec = &mut batch.receptor;
+    println!("grid {}", rec.grid.is_some() as u8);
+    print!("heavy");
+    for j in &rec.heavy { print!(" {}", j); }
+    print!("\npairs");
+    for &(i,j) in &mol.ligand.pairs { print!(" {} {}", i, j); }
+    let indexed = evaluate(rec, mol, batch.angular)?;
+    print!("\nlookup");
+    for &(_, on, _) in &indexed.2 { print!(" {}", on as u8); }
+    rec.grid = None;
+    let scan = evaluate(rec, mol, batch.angular)?;
+    if indexed.0 != scan.0 || indexed.1 != scan.1 || indexed.2.len() != scan.2.len()
+        || scan.2.iter().any(|&(_, on, _)| on) {
+        return Err("grid differs from scan");
+    }
+    // Preserve the eight-line stdout report. Compare every wall word and
+    // original ligand index across routes before emitting the row evidence.
+    eprintln!("rows 1 {}", indexed.2.len());
+    for ((i, on, w), (j, _, other)) in indexed.2.iter().zip(&scan.2) {
+        if i != j || w != other { return Err("grid and scan rows differ"); }
+        eprintln!("row {} {} {} {} {} {}", i, *on as u8, w[0], w[1], w[2], w[3]);
+    }
+    print!("\ninter");
+    let mut intra = false;
+    for &(internal, i, j) in &indexed.1 {
+        if internal && !intra {
+            intra = true;
+            print!("\nintra");
+        }
+        if internal != intra { return Err("interleaved contact phases"); }
+        print!(" {} {}", i, j);
+    }
+    if !intra { print!("\nintra"); }
+    print!("\nequal\nvalues");
+    for bits in indexed.0 { print!(" {}", bits); }
+    println!();
+    Ok(())
+}
+
+fn main() -> u8 {
+    let mut data = String::new();
+    if io::stdin().read_to_string(&mut data).is_err() { return 1; }
+    match run(&data) {
+        Ok(()) => 0,
+        Err(reason) => { eprintln!("{}", reason); 2 }
+    }
+}

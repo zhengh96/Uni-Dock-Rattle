@@ -1,0 +1,92 @@
+-- Exercise the actual tactic over the core operator traits and scalar range facts.
+use Rattle.core.specs.Numbers.Elementary as Elementary
+from Rattle.core.specs.Numbers.F64.Operators use IsDifference, IsProduct, IsSum
+from Rattle.gaussian.crate.proofs use default_tactic
+from Rattle.gaussian.specs use first_exponent, gauss_rate, gauss_sum, same, second_exponent, weighted
+from RattleIeee.Float use Float, binary64, fin, is_sign_negative, nan
+from RattleIntegers.Integer use negsuc, pos
+from RattleOwnership.Values use plain
+from RattleSep.Proofs.Ieee.Class use fits, is_zero
+from RattleTyping.Scalars {0} use InRange, floats
+from std.Bool use false, false≢true, true
+from std.Path use ap, refl, sym, ◌≡◌
+
+abbrev Fits : Float → Type 0
+Fits x = InRange (floats (plain binary64)) x
+
+pub component : (a x p : Float) → Fits a → Fits x
+    → IsProduct binary64 a x p → same p (weighted a x)
+component = grind default_tactic
+
+-- At half the least subnormal, rounding the input before multiplication
+-- by two gives zero. Rounding only the product gives the least subnormal.
+pub range_matters :
+    let x = fin false 1 (negsuc 1074) in
+    let two = fin false 1 (pos 1) in
+    let zero = fin false 0 (pos 0) in
+    (¬ Fits x) × IsProduct binary64 two x zero × (¬ same zero (weighted two x))
+unfolding fits is_zero
+range_matters = (λ h. absurd h.0, refl, λ h. false≢true (ap is_zero (sym h)))
+
+-- A permitted NaN payload need not equal the operation's canonical NaN.
+pub bits_matter :
+    let a = nan false true 7 in
+    let b = fin false 1 (pos 0) in
+    let r = nan true true 11 in
+    Fits a × Fits b × Fits r × IsProduct binary64 a b r ×
+    same r (weighted a b) × (¬ (r ≡ weighted a b))
+unfolding fits
+bits_matter = ((tt, refl), (tt, refl), (tt, refl), refl, refl,
+               λ h. false≢true (ap is_sign_negative (sym h)))
+
+-- A single set of facts for the whole expression, including both exp calls.
+pub record Number : Type 0 where
+    pub value : Float
+    pub range : Fits value
+
+pub record Trace : Type 0 where
+    pub d : Number
+    pub a : Number
+    pub b : Number
+    pub far : Number
+    pub shifted : IsDifference binary64 d.value (fin false 3 (pos 0)) far.value
+    pub four : Number
+    pub quarter : Number
+    pub p : Number
+    pub q : Number
+    pub scale1 : IsProduct binary64 (fin true 1 (pos 2)) d.value four.value
+    pub scale2 : IsProduct binary64 (fin true 1 (negsuc 1)) far.value quarter.value
+    pub square1 : IsProduct binary64 four.value d.value p.value
+    pub square2 : IsProduct binary64 quarter.value far.value q.value
+    pub x : Number
+    pub y : Number
+    pub near1 : Elementary.Near64 (Elementary.exp p.value) x.value
+    pub near2 : Elementary.Near64 (Elementary.exp q.value) y.value
+    pub g1 : Number
+    pub g2 : Number
+    pub first : IsProduct binary64 a.value x.value g1.value
+    pub second : IsProduct binary64 b.value y.value g2.value
+    pub e : Number
+    pub sum : IsSum binary64 g1.value g2.value e.value
+    pub u : Number
+    pub v : Number
+    pub l : Number
+    pub r : Number
+    pub s : Number
+    pub scale3 : IsProduct binary64 (fin true 1 (pos 3)) d.value u.value
+    pub scale4 : IsProduct binary64 (fin false 1 (negsuc 0)) far.value v.value
+    pub left : IsProduct binary64 u.value g1.value l.value
+    pub right : IsProduct binary64 v.value g2.value r.value
+    pub rate : IsDifference binary64 l.value r.value s.value
+
+pub Gaussian : (t : Trace)
+    → same t.p.value (first_exponent t.d.value) ×
+      same t.q.value (second_exponent t.d.value) ×
+      Elementary.Near64 (Elementary.exp t.p.value) t.x.value ×
+      Elementary.Near64 (Elementary.exp t.q.value) t.y.value ×
+      same t.g1.value (weighted t.a.value t.x.value) ×
+      same t.g2.value (weighted t.b.value t.y.value) ×
+      same t.e.value (gauss_sum t.a.value t.b.value t.x.value t.y.value) ×
+      same t.s.value (gauss_rate t.d.value t.a.value t.b.value t.x.value t.y.value)
+Gaussian t = (grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic,
+              grind default_tactic, grind default_tactic, grind default_tactic, grind default_tactic)

@@ -1,0 +1,90 @@
+-- Observable evaluator calls in one unbounded line search. Each call
+-- pairs its visited position with its scripted response, omitting arm.
+use DockRoundoff.LineTrial as L
+from Physics use zero
+from RattleFloats.Ieee use Float, eq, finite, lt
+from RattleFloats.Value use IsFinite
+from std.Bool use Bool, and-eq-true_iff, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Event : Type 0
+Event = L.State × Bool
+
+abbrev pub active : L.State → L.Trial → Bool
+active s a = lt (L.predicted s a) zero && L.coordinates a.next.x
+
+abbrev pub visits : L.State → List L.Trial → List Event
+visits s [] = []
+visits s (a ∷ rest) =
+    let tail = cond (L.keep s a) [] (visits s rest) in
+    cond (active s a) ((a.next, a.returned) ∷ tail) tail
+
+-- Recompute eligibility using the specification. The omitted arm bit
+-- does not occur in L.eligible. No such call exists for an inactive slot.
+abbrev pub admits : L.State → Event → Bool
+admits s a = L.eligible s (record { next = a.0; returned = a.1; arm = false })
+
+abbrev pub replay : L.State → List Event → Bool × L.State
+replay s [] = (false, s)
+replay s (a ∷ rest) = cond (admits s a) (true, a.0) (replay s rest)
+
+pub discarded : (s : L.State) (a : Event) (rest : List Event) →
+    admits s a ≡ false → replay s (a ∷ rest) ≡ replay s rest
+discarded s a rest miss = rw miss refl
+
+called : (s : L.State) (a : L.Trial) → L.keep s a ≡ true → active s a ≡ true
+called s a hit =
+    let gate = (and-eq-true_iff (L.live s a) (a.arm && finite (L.norm a.next))).0 hit in
+    let pre = (and-eq-true_iff (lt (L.predicted s a) zero)
+        (L.coordinates a.next.x && (a.returned && finite a.next.energy))).0 gate.0 in
+    let ok = (and-eq-true_iff (L.coordinates a.next.x) (a.returned && finite a.next.energy)).0 pre.1 in
+    (and-eq-true_iff (lt (L.predicted s a) zero) (L.coordinates a.next.x)).1 (pre.0, ok.0)
+
+pub stopped : (s : L.State) (a : L.Trial) (rest : List L.Trial) →
+    L.keep s a ≡ true → visits s (a ∷ rest) ≡ [ (a.next, a.returned) ]
+stopped s a rest hit = rw (called s a hit, hit) refl
+
+-- A rejected evaluator call can be removed from the replay. A skipped
+-- slot never entered it. Both leave the same full incumbent for the tail.
+skipped : (s : L.State) (a : L.Trial) (rest : List L.Trial) →
+    L.keep s a ≡ false → L.eligible s a ≡ false →
+    replay s (visits s (a ∷ rest)) ≡ replay s (visits s rest)
+skipped s a rest miss refused = go (active s a) refl
+  where
+    go : (b : Bool) → active s a ≡ b →
+        replay s (visits s (a ∷ rest)) ≡ replay s (visits s rest)
+    go false h = rw (h, miss) refl
+    go true h = rw (h, miss) (discarded s (a.next, a.returned) (visits s rest) refused)
+
+pub aligned : (s : L.State) (rows : List L.Trial) → L.Calls s rows →
+    replay s (visits s rows) ≡ L.scan s rows
+aligned s [] log = refl
+aligned s (a ∷ rest) log =
+    go (L.keep s a) refl (λ h. aligned s rest (log.1 h))
+  where
+    go : (b : Bool) → L.keep s a ≡ b →
+        (L.keep s a ≡ false → replay s (visits s rest) ≡ L.scan s rest) →
+        replay s (visits s (a ∷ rest)) ≡ cond b (true, a.next) (L.scan s rest)
+    go false h ih = skipped s a rest h (sym (L.matches s a log.0) ∙ h) ∙ ih h
+    go true h ih =
+        let bit : admits s (a.next, a.returned) ≡ true = sym (L.matches s a log.0) ∙ h in
+        ap (replay s) (stopped s a rest h) ∙
+        ap (λ b. cond b (true, a.next) (false, s)) bit
+
+abbrev pub Checked : L.State → L.Plan → List Event → (Bool × L.State) → Type 0
+Checked s p calls result =
+    IsFinite s.energy × L.Calls s (L.trials s p) ×
+    (visits s (L.trials s p) ≡ calls) × (replay s calls ≡ result)
+
+pub certify : (s : L.State) (p : L.Plan) (calls : List Event) (result : Bool × L.State) →
+    Checked s p calls result → L.Outcome s (L.trials s p) result
+certify s p calls result checked =
+    let from_scan = sym (aligned s (L.trials s p) checked.1) ∙ ap (replay s) checked.2 ∙ checked.3 in
+    subst (L.Outcome s (L.trials s p)) from_scan (L.unbounded s p checked.0 checked.1)
+
+-- An absent entry stands for an unused slot. A missing evaluator result
+-- is still observable when the scheduled position itself is active.
+abbrev pub lookup : List (Float × L.Reply) → Float → L.Reply
+lookup [] alpha = record { some = false; energy = zero; gradient = [ zero ]; decision = false }
+lookup (a ∷ rest) alpha = cond (eq alpha a.0) a.1 (lookup rest alpha)

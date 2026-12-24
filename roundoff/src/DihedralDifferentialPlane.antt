@@ -1,0 +1,90 @@
+-- A moving pair of normals. No endpoint or angular formula is assumed.
+from DockAnalysis.Displacement use lagrange
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, ◌*◌, ◌+◌, ◌-◌
+from std.Path use ◌≡◌
+
+abbrev pub V : Type 1
+V = ℝ × ℝ × ℝ
+
+abbrev pub dot : V → V → ℝ
+dot a b = a.0 * b.0 + a.1 * b.1 + a.2 * b.2
+
+abbrev pub cross : V → V → V
+cross a b = (a.1 * b.2 - a.2 * b.1, a.2 * b.0 - a.0 * b.2, a.0 * b.1 - a.1 * b.0)
+
+abbrev pub triple : V → V → V → ℝ
+triple a b v = dot (cross a b) v
+
+abbrev pub plus : V → V → V
+plus a b = (a.0 + b.0, a.1 + b.1, a.2 + b.2)
+
+abbrev pub minus : V → V → V
+minus a b = (a.0 - b.0, a.1 - b.1, a.2 - b.2)
+
+abbrev pub scale : ℝ → V → V
+scale x a = (x * a.0, x * a.1, x * a.2)
+
+abbrev pub negate : V → V
+negate a = (neg a.0, neg a.1, neg a.2)
+
+abbrev pub change : V → V → V → V → V
+change u v du dv = plus (cross du v) (cross u dv)
+
+abbrev pub work : V → V → ℝ → ℝ → V → V → V → V → ℝ
+work X Z α β p h k r =
+    let K = minus (scale α X) (scale β Z) in
+    dot X p + dot (negate (plus X K)) h + dot (minus K Z) k + dot Z r
+
+pub payment : (X Z p h k r : V) (α β : ℝ) →
+    work X Z α β p h k r ≡
+    neg (dot X (minus h p) - α * dot X (minus k h)) +
+    (dot Z (minus r k) - β * dot Z (minus k h))
+payment X Z p h k r α β = ring (reify atom) unfold alike in tt
+
+-- The central-axis contribution in d((a × b) · v) cancels the length derivative.
+pub quotient : (x Y i step extra dxA dxB dyA dyB m n : ℝ) →
+    Y * i * i * step ≡ extra →
+    x * dyA - Y * dxA ≡ m → x * dyB - Y * dxB ≡ n →
+    x * ((dyA + dyB + extra - (Y * i) * (i * step)) * i) - (Y * i) * (dxA + dxB) ≡
+        (m + n) * i
+quotient x Y i step extra dxA dxB dyA dyB m n e h k =
+    to_≡ (lin (multiple (x * i) (of_≡ e) & multiple i (of_≡ h) & multiple i (of_≡ k))
+        (reify atom) unfold follows in tt)
+
+pub denominator : (x Y i c s t : ℝ) → Y * i * i ≡ c → x * x + Y * c ≡ s * t →
+    x * x + (Y * i) * (Y * i) ≡ s * t
+denominator x Y i c s t h k =
+    to_≡ (lin (multiple Y (of_≡ h) & of_≡ k) (reify atom) unfold follows in tt)
+
+-- a × b = (a · w) v, for a = u × v and b = v × w.
+pub parallel : (u v w z : V) →
+    triple (cross u v) (cross v w) z ≡ triple u v w * dot v z
+parallel u v w z = ring (reify atom) unfold alike in tt
+
+pub area : (a b : V) →
+    dot a b * dot a b + dot (cross a b) (cross a b) ≡ dot a a * dot b b
+area = lagrange
+
+pub left : (a b v da : V) → dot b v ≡ 𝟘 →
+    dot a b * triple da b v - triple a b v * dot da b ≡ neg (dot b b * triple a da v)
+left a b v da h =
+    to_≡ (lin (multiple (triple a da b) (of_≡ h)) (reify atom) unfold follows in tt)
+
+pub right : (a b v db : V) → dot a v ≡ 𝟘 →
+    dot a b * triple a db v - triple a b v * dot a db ≡ dot a a * triple b db v
+right a b v db h =
+    to_≡ (lin (multiple (triple b db a) (of_≡ h)) (reify atom) unfold follows in tt)
+
+pub turnA : (u v du dv : V) →
+    let a = cross u v in
+    triple a (change u v du dv) v ≡ dot u v * dot a dv - dot v v * dot a du
+turnA u v du dv = ring (reify atom) unfold alike in tt
+
+pub turnB : (v w dv dw : V) →
+    let b = cross v w in
+    triple b (change v w dv dw) v ≡ dot v v * dot b dw - dot w v * dot b dv
+turnB v w dv dw = ring (reify atom) unfold alike in tt

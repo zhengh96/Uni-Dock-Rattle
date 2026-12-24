@@ -1,0 +1,63 @@
+-- Observe the ascending build loops at one address. A push to any
+-- other address leaves this bucket unchanged, including its old prefix.
+from Prim.Native.Nat use ℕ
+use Contact as C
+use DockRoundoff.CartesianGridBuild as B
+use DockRoundoff.CartesianGridClip as K
+use DockRoundoff.CartesianGridHits as H
+use DockRoundoff.CartesianGridLayout as L
+use DockRoundoff.CartesianGridLoops as F
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, and-eq-true_iff, cond, false, true, ◌&&◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub counts : C.Point → C.Point → C.Point
+counts n r = (K.count r.0 n.0, K.count r.1 n.1, K.count r.2 n.2)
+
+abbrev pub writes : C.Point → C.Point → C.Point → C.Point → Bool
+writes n r q k = H.gate r (B.slot r k) && eqb (B.write n r k) (L.address n (B.cells q))
+
+abbrev pub push : ℕ → F.Update
+push j xs = xs ++ (j ∷ [])
+
+abbrev pub step : C.Point → C.Point → C.Point → ℕ → C.Point → F.Update
+step n r q j k xs = cond (writes n r q k) (push j xs) xs
+
+abbrev pub build_one : C.Point → C.Point → C.Point → ℕ → F.Update
+build_one n r q j = F.cube (counts n r) (step n r q j)
+
+pub push_sound : (n r q k : C.Point) → B.Loop n r k → writes n r q k ≡ true → H.Hit n r q k
+push_sound n r q k loop on =
+    let i = B.write n r k in
+    let a = L.address n (B.cells q) in
+    let both = (and-eq-true_iff (H.gate r (B.slot r k)) (eqb i a)).0 on in
+    (loop, (eqb-eq-true_iff i a).0 both.1, both.0)
+
+pub push_complete : (n r q k : C.Point) → H.Hit n r q k → writes n r q k ≡ true
+push_complete n r q k hit =
+    let i = B.write n r k in
+    let a = L.address n (B.cells q) in
+    (and-eq-true_iff (H.gate r (B.slot r k)) (eqb i a)).1 (hit.2, (eqb-eq-true_iff i a).1 hit.1)
+
+off : (b : Bool) (j : ℕ) → ¬ (b ≡ true) → (xs : F.Bucket) → cond b (push j xs) xs ≡ xs
+off false j denied xs = refl
+off true j denied xs = absurd (denied refl)
+
+pub no_push : (n r q : C.Point) (j : ℕ)
+    → L.Inside n (B.cells q) → ¬ H.Wanted r q → F.idle (build_one n r q j)
+no_push n r q j inside none =
+    F.cube_empty (counts n r) (step n r q j)
+        (λ k loop. off (writes n r q k) j
+            (λ on. none (H.hit_sound n r q k inside (push_sound n r q k loop on)).0))
+
+pub one_push : (n r q : C.Point) (j : ℕ)
+    → L.Inside n (B.cells q) → H.Wanted r q
+    → (xs : F.Bucket) → build_one n r q j xs ≡ xs ++ (j ∷ [])
+one_push n r q j inside want xs =
+    let k = H.offsets r q in
+    let hit = H.hit_complete n r q inside want in
+    F.cube_single (counts n r) k (step n r q j) hit.0
+        (λ i loop diff. off (writes n r q i) j
+            (λ on. diff (H.hit_sound n r q i inside (push_sound n r q i loop on)).1)) xs
+    ∙ ap (λ b. cond b (push j xs) xs) (push_complete n r q k hit)

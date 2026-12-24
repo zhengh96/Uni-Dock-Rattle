@@ -1,0 +1,52 @@
+-- The three unsigned digits between the significand and the fixed bins.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from DockRoundoff.Carry use base
+from RattleFloats.Support.Numbers use pow_pos
+from native.Nat use div-add-mod, div-div-eq-div-mul, div-lt_iff_lt-mul,
+    mod-lt, mod-mul-mod, mul-div-mul_right, pow-add, pow-le-pow_right, pow-suc
+from std.Path use refl, sym, ◌≡◌
+
+shift_down : (m k h : ℕ) → h ≤ k → m / 2 ^ (k - h) ≡ m * 2 ^ h / 2 ^ k
+shift_down m k h small =
+    let e : k - h + h ≡ k = omega in
+    let split : 2 ^ k ≡ 2 ^ (k - h) * 2 ^ h =
+        rw (← pow-add 2 (k - h) h, e) refl in
+    rw split (sym (mul-div-mul_right m _ (pow_pos h)))
+
+abbrev pub low : ℕ → ℕ → ℕ
+low m h = (m % base * 2 ^ h) % base
+
+abbrev pub middle : ℕ → ℕ → ℕ
+middle m h = m / 2 ^ (26 - h) % base
+
+abbrev pub high : ℕ → ℕ → ℕ
+high m h = m / 2 ^ (52 - h)
+
+pub three_chunks : (m h : ℕ) → h < 26
+    → low m h + base * (middle m h + base * high m h) ≡ m * 2 ^ h
+three_chunks m h small =
+    let v = m * 2 ^ h in
+    let hi : high m h ≡ v / base / base =
+        rw (div-div-eq-div-mul v base base) (shift_down m 52 h omega) in
+    rw (hi, shift_down m 26 h omega, mod-mul-mod m (2 ^ h) base)
+        (omega (div-add-mod v base, div-add-mod (v / base) base))
+
+pub digit_limit : (m h : ℕ) → m < 2 ^ 53 → h < 26
+    → (low m h < base) × (middle m h < base) × (high m h < base)
+digit_limit m h a b =
+    let denom : 2 ^ 27 ≤ 2 ^ (52 - h) =
+        pow-le-pow_right {n = 2} omega {i = 27} {j = 52 - h} omega in
+    (mod-lt _ omega, mod-lt _ omega, (div-lt_iff_lt-mul (pow_pos (52 - h))).1 omega)
+
+pub offset_limit : (k : ℕ) → k ≤ 2045 → k / 26 + 2 ≤ 80
+offset_limit k h = omega
+
+power : (i : ℕ) → 2 ^ (26 * i) ≡ base ^ i
+power zero = refl
+power (suc i) =
+    let e : 26 * suc i ≡ 26 * i + 26 = omega in
+    rw (e, pow-add 2 (26 * i) 26, power i, pow-suc base i) refl
+
+pub position : (k : ℕ) → base ^ (k / 26) * 2 ^ (k % 26) ≡ 2 ^ k
+position k =
+    rw (← power (k / 26), ← pow-add 2 (26 * (k / 26)) (k % 26), div-add-mod k 26) refl

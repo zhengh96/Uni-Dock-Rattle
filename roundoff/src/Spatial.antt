@@ -1,0 +1,49 @@
+-- The CPU computes (a² + b²) + c², rounding after every operation.
+from DockRoundoff.Envelope use Envelope, axis, combine
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Sphere use rounding
+use Physics as Ph
+from Physics use accumulate, diff
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.FloatOps use add_made, mul_gives, sub_made
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Rational.Rat use computes, nat, ℚ, ◌*◌, ◌+◌, ◌-◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from std.Logic use inr
+
+pub coordinate_axis : (a b : Float) → Bounded a (nat 16384) → Bounded b (nat 16384)
+    → Good (diff a b) → Good (Ph.square (diff a b))
+    → let d = val a - val b in Envelope (d * d) (val (Ph.square (diff a b))) (bit 50) (bit 99)
+coordinate_axis a b A B D S =
+    let u = val a in
+    let v = val b in
+    let bounds = A.1 & B.1 & ≤-abs ℚ_algebra u & ≤-abs ℚ_algebra v
+        & neg-≤-abs ℚ_algebra u & neg-≤-abs ℚ_algebra v in
+    let size = abs-≤ ℚ_algebra (u - v) (nat 32768)
+        (lin bounds (reify atom) unfold follows in tt) (lin bounds (reify atom) unfold follows in tt) in
+    let sub = rounding _ _ (sub_made binary64 a b A.0.0 B.0.0) (inr D.0) in
+    let sq = mul_gives binary64 (diff a b) (diff a b) D.0 D.0 (inr S.0) in
+    rw (sq.1, sub.1) (axis (u - v) size)
+
+pub spatial : (x y z : ℚ) (a b c : Float) → Good a → Good b → Good c
+    → Good (accumulate a b) → Good (accumulate (accumulate a b) c)
+    → Envelope x (val a) (bit 50) (bit 99) → Envelope y (val b) (bit 50) (bit 99)
+    → Envelope z (val c) (bit 50) (bit 99)
+    → Envelope (x + y + z) (val (accumulate (accumulate a b) c)) (bit 49) (bit 95)
+spatial x y z a b c A B C AB ABC X Y Z =
+    let first = rounding _ _ (add_made binary64 a b A.0 B.0) (inr AB.0) in
+    let second = rounding _ _ (add_made binary64 (accumulate a b) c AB.0 C.0) (inr ABC.0) in
+    let xy = combine x y (val a) (val b) (bit 50) (bit 99)
+        (unfold computes in tt) (unfold computes in tt) X Y in
+    let e = bit 50 + bit 51 in
+    let d = nat 3 * bit 99 + bit 100 in
+    let z_loose : Envelope z (val c) e d =
+        (Z.0, Z.1, lin Z (reify atom) unfold follows in tt, lin Z (reify atom) unfold follows in tt) in
+    let link : Envelope (x + y) (val (accumulate a b)) e d = rw first.1 xy in
+    let all = combine _ _ _ _ e d (unfold computes in tt) (unfold computes in tt) link z_loose in
+    rw second.1 (all.0, all.1, lin all (reify atom) unfold follows in tt,
+        lin all (reify atom) unfold follows in tt)

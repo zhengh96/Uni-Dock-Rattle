@@ -1,0 +1,374 @@
+-- Pointwise analysis of a Vina pair on a smooth piece. The variable may be any
+-- Cartesian component, torsion, or parameter of a differentiable path.
+pub mod RingPullback
+pub mod RingNormal
+pub mod Geometry
+pub mod ExplicitDifferential
+pub mod Alignment
+pub mod GaussianAnchor
+pub mod Cone
+pub mod Motion
+pub mod RingArea
+pub mod Displacement
+pub mod BFGS
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Exp use exp, exp_deriv
+from reals.Analysis.Trig use cos, cos_deriv, sin
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Field.CompleteField use Archimedean, Complete, OrderedField, inv, neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌<◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul-inv, reify
+from reals.Solver.Linear use lin, multiple, of_≡, over, to_≡
+from reals.Solver.Poly use alike, follows, var, ◌⊗◌
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use refl, ◌≡◌
+
+mod _ {ℓ κ} {R : Type ℓ} ⦃field : OrderedField R⦄ ⦃arch : Archimedean R⦄ {D : R → Type κ} where
+  abbrev pub Path : Type (ℓ ⊔ κ)
+  Path = (y : R) → D y → R
+
+  constant_slope : (v x : R) (h : D x) → DerivAt (λ y (k : D y). v) x h 𝟘
+  constant_slope v x h = DerivAt-of_DerivEverywhere (λ _. v) (λ _. 𝟘) (λ a b. constant v) x h
+
+  -- Inverse rule followed by the product rule. The premise is exactly
+  -- (v+u)*i = 1, with i the reciprocal, so this step does not divide by zero.
+  combine : (v u i d : R) → (v + u) * i ≡ 𝟙
+      → d * (v * i) + u * (𝟘 * i + v * (neg (i * i) * (𝟘 + d))) ≡ (v * i) * (v * i) * d
+  combine = over (algebra R) 4 _ λ ρ.
+      simp (reify, fold-rat ρ) λ a.
+        to_≡ (lin (multiple (var 0 ⊗ var 2 ⊗ var 3) (of_≡ a)) unfold follows in tt)
+
+  abbrev pub factor : (v : R) (u : Path) → ((y : R) (k : D y) → 𝟘 < v + u y k) → Path
+  factor v u ok y k = v * inv (v + u y k) (inr (ok y k))
+
+  pub cap_path : (v : R) (u : Path) (ok : (y : R) (k : D y) → 𝟘 < v + u y k)
+      (x : R) (h : D x) (d : R) → DerivAt u x h d
+      → DerivAt (λ y k. u y k * factor v u ok y k) x h
+          (factor v u ok x h * factor v u ok x h * d)
+  cap_path v u ok x h d du =
+      DerivAt-same _ x h _ _ (combine v (u x h) _ d (mul-inv _ (inr (ok x h)))) (
+        DerivAt-mul u (factor v u ok) x h _ _ du (
+          DerivAt-mul (λ y k. v) (λ y k. inv (v + u y k) (inr (ok y k))) x h _ _
+            (constant_slope v x h)
+            (DerivAt-after inv (λ y k. v + u y k) (λ y k. inr (ok y k)) x h _ _
+              (inv_deriv _ (inr (ok x h)))
+              (DerivAt-add (λ y k. v) u x h _ _ (constant_slope v x h) du))))
+
+  abbrev pub raw : Path → Path → Path → Path
+  raw radial hb angle y k = radial y k + hb y k * angle y k
+
+  pub capped_pair : (v : R) (radial hb angle : Path)
+      (ok : (y : R) (k : D y) → 𝟘 < v + raw radial hb angle y k)
+      (x : R) (h : D x) (dr dh da : R)
+      → DerivAt radial x h dr → DerivAt hb x h dh → DerivAt angle x h da
+      → DerivAt (λ y k. raw radial hb angle y k * factor v (raw radial hb angle) ok y k) x h
+          (factor v (raw radial hb angle) ok x h * factor v (raw radial hb angle) ok x h
+            * (dr + (dh * angle x h + hb x h * da)))
+  capped_pair v radial hb angle ok x h dr dh da r hbond w =
+      cap_path v (raw radial hb angle) ok x h _ (
+        DerivAt-add radial (λ y k. hb y k * angle y k) x h _ _ r
+          (DerivAt-mul hb angle x h dh da hbond w))
+
+  -- Affine branches of hydrophobic, hydrogen bond and electrostatic switches,
+  -- including a constant branch with m=0. The variable may itself be a distance.
+  abbrev pub affine : R → R → Path → Path
+  affine b m u y k = b + m * u y k
+
+  pub affine_slope : (b m : R) (u : Path) (x : R) (h : D x) (d : R)
+      → DerivAt u x h d → DerivAt (affine b m u) x h (m * d)
+  affine_slope b m u x h d g =
+      DerivAt-same _ x h _ _ (go m d (u x h)) (
+        DerivAt-add (λ y k. b) (λ y k. m * u y k) x h _ _ (constant_slope b x h)
+          (DerivAt-mul (λ y k. m) u x h _ _ (constant_slope m x h) g))
+    where
+      go : (m d u : R) → 𝟘 + (𝟘 * u + m * d) ≡ m * d
+      go = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- Negative overlap with a quadratic penalty, or a Gaussian's quadratic exponent.
+  abbrev pub quadratic : R → Path → Path
+  quadratic a u y k = a * u y k * u y k
+
+  pub quadratic_slope : (a : R) (u : Path) (x : R) (h : D x) (d : R)
+      → DerivAt u x h d → DerivAt (quadratic a u) x h ((a + a) * u x h * d)
+  quadratic_slope a u x h d g =
+      DerivAt-same _ x h _ _ (go a (u x h) d) (
+        DerivAt-mul (λ y k. a * u y k) u x h _ _
+          (DerivAt-mul (λ y k. a) u x h _ _ (constant_slope a x h) g) g)
+    where
+      go : (a u d : R) → (𝟘 * u + a * d) * u + a * u * d ≡ (a + a) * u * d
+      go = over (algebra R) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- t is the squared separation along the moving path. u=1/t and v=u^3.
+  -- a is the repulsion coefficient, b the signed attraction coefficient (-B),
+  -- and q includes the Coulomb constant and dielectric scale.
+  abbrev pub inverse_distance2 : (t : Path) → ((y : R) (k : D y) → 𝟘 < t y k) → Path
+  inverse_distance2 t ok y k = inv (t y k) (inr (ok y k))
+
+  abbrev pub cube : Path → Path
+  cube u y k = u y k * u y k * u y k
+
+  pub cube_slope : (u : Path) (x : R) (h : D x) (d : R) → DerivAt u x h d
+      → DerivAt (cube u) x h ((d + d + d) * u x h * u x h)
+  cube_slope u x h d g =
+      DerivAt-same _ x h _ _ (go d (u x h)) (
+        DerivAt-mul (λ y k. u y k * u y k) u x h _ _
+          (DerivAt-mul u u x h d d g g) g)
+    where
+      go : (d u : R) → (d * u + u * d) * u + u * u * d ≡ (d + d + d) * u * u
+      go = over (algebra R) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  abbrev pub lj_coulomb : R → R → R → Path → Path
+  lj_coulomb a b q u y k =
+      quadratic a (cube u) y k + affine 𝟘 b (cube u) y k + affine 𝟘 q u y k
+
+  abbrev pub pair_slope : R → R → R → R → R → R
+  pair_slope a b q u d =
+      let v = u * u * u in
+      let term = ((a + a) * v + b) * v in
+      neg ((term + term + term + q * u) * u * d)
+
+  pub nonbonded_slope : (a b q : R) (t : Path) (ok : (y : R) (k : D y) → 𝟘 < t y k)
+      (x : R) (h : D x) (d : R) → DerivAt t x h d
+      → DerivAt (lj_coulomb a b q (inverse_distance2 t ok)) x h
+          (pair_slope a b q (inverse_distance2 t ok x h) d)
+  nonbonded_slope a b q t ok x h d dt =
+      let u = inverse_distance2 t ok in
+      let du = DerivAt-after inv t (λ y k. inr (ok y k)) x h d _
+                 (inv_deriv _ (inr (ok x h))) dt in
+      let dv = cube_slope u x h _ du in
+      DerivAt-same _ x h _ _ (go a b q (u x h) d) (
+        DerivAt-add _ _ x h _ _
+          (DerivAt-add _ _ x h _ _
+            (quadratic_slope a (cube u) x h _ dv)
+            (affine_slope 𝟘 b (cube u) x h _ dv))
+          (affine_slope 𝟘 q u x h _ du))
+    where
+      go : (a b q u d : R) →
+          let z = neg (u * u) * d in
+          let v = u * u * u in
+          let dv = (z + z + z) * u * u in
+          (a + a) * v * dv + b * dv + q * z ≡ pair_slope a b q u d
+      go = over (algebra R) 5 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  pub switched_slope : (a b q : R) (t : Path) (ok : (y : R) (k : D y) → 𝟘 < t y k)
+      (w : Path) (x : R) (h : D x) (d dw : R) → DerivAt t x h d → DerivAt w x h dw
+      → DerivAt (λ y k. w y k * lj_coulomb a b q (inverse_distance2 t ok) y k) x h
+          (dw * lj_coulomb a b q (inverse_distance2 t ok) x h
+           + w x h * pair_slope a b q (inverse_distance2 t ok x h) d)
+  switched_slope a b q t ok w x h d dw dt grad =
+      DerivAt-mul w (lj_coulomb a b q (inverse_distance2 t ok)) x h _ _
+        grad (nonbonded_slope a b q t ok x h d dt)
+
+  -- The dimensionless argument t is (r-10)/2 on the switching interval.
+  abbrev three : R
+  three = 𝟙 + 𝟙 + 𝟙
+
+  abbrev six : R
+  six = three + three
+
+  abbrev thirty : R
+  thirty = six + six + six + six + six
+
+  abbrev pub taper : Path → Path
+  taper t y k = cube (affine 𝟙 (neg 𝟙) t) y k
+      * (affine 𝟙 three t y k + quadratic six t y k)
+
+  pub taper_slope : (t : Path) (x : R) (h : D x) (d : R) → DerivAt t x h d
+      → DerivAt (taper t) x h
+        (neg (thirty * t x h * t x h * (𝟙 + neg (t x h)) * (𝟙 + neg (t x h)) * d))
+  taper_slope t x h d dt =
+      DerivAt-same _ x h _ _ (go (t x h) d) (
+        DerivAt-mul (cube (affine 𝟙 (neg 𝟙) t)) (λ y k. affine 𝟙 three t y k + quadratic six t y k)
+          x h _ _ (cube_slope (affine 𝟙 (neg 𝟙) t) x h _ (affine_slope 𝟙 (neg 𝟙) t x h d dt))
+          (DerivAt-add (affine 𝟙 three t) (quadratic six t) x h _ _
+            (affine_slope 𝟙 three t x h d dt) (quadratic_slope six t x h d dt)))
+    where
+      go : (t d : R) →
+          let u = 𝟙 + neg 𝟙 * t in
+          let z = neg 𝟙 * d in
+          (z + z + z) * u * u * (𝟙 + three * t + six * t * t)
+              + u * u * u * (three * d + (six + six) * t * d)
+          ≡ neg (thirty * t * t * (𝟙 + neg t) * (𝟙 + neg t) * d)
+      go = over (algebra R) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- A force-field energy zero may change a reported absolute value. It may
+  -- not alter the slope at a regular point on a path with fixed topology.
+  pub energy_zero : (u : Path) (offset x : R) (h : D x) (d : R)
+      → DerivAt u x h d → DerivAt (λ y k. u y k + offset) x h d
+  energy_zero u offset x h d deriv =
+      DerivAt-same _ x h _ _ (go d) (
+        DerivAt-add u (λ y k. offset) x h d 𝟘 deriv (constant_slope offset x h))
+    where
+      go : (d : R) → d + 𝟘 ≡ d
+      go = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  -- The bond length and bond angle terms share the same spring law.
+  pub spring_slope : (k rest : R) (u : Path) (x : R) (h : D x) (d : R)
+      → DerivAt u x h d
+      → DerivAt (quadratic k (λ y g. u y g + neg rest)) x h
+          ((k + k) * (u x h + neg rest) * d)
+  spring_slope k rest u x h d du =
+      quadratic_slope k (λ y g. u y g + neg rest) x h d (energy_zero u (neg rest) x h d du)
+
+  -- Every entry carries evidence of differentiability on the same path.
+  -- Repetitions remain repetitions and the empty receptor gives zero.
+  mod _ (x : R) (h : D x) where
+    abbrev pub Term : Type (ℓ ⊔ κ)
+    Term = (u : Path) × (d : R) × DerivAt u x h d
+
+    abbrev pub total : List Term → Path
+    total [] y k = 𝟘
+    total (t ∷ ts) y k = t.0 y k + total ts y k
+
+    abbrev pub slopes : List Term → R
+    slopes [] = 𝟘
+    slopes (t ∷ ts) = t.1 + slopes ts
+
+    pub total_slope : (ts : List Term) → DerivAt (total ts) x h (slopes ts)
+    total_slope [] = constant_slope 𝟘 x h
+    total_slope (t ∷ ts) = DerivAt-add t.0 (total ts) x h _ _ t.2 (total_slope ts)
+
+  mod _ ⦃complete : Complete R⦄ where
+    -- Signed dihedral on a smooth path. Each pair is (multiplicity, coefficient).
+    -- The constant offset is deliberately a separate parameter.
+    abbrev pub Wave : Type ℓ
+    Wave = R × R
+
+    mod _ (u : Path) (phase : R) where
+      abbrev argument : Wave → Path
+      argument w = affine (neg phase) w.0 u
+
+      abbrev pub component : Wave → Path
+      component w y k = w.1 * cos (argument w y k)
+
+      abbrev pub frequency_rate : Wave → (x : R) → D x → R
+      frequency_rate w x h = neg (w.0 * w.1 * sin (argument w x h))
+
+      pub component_slope : (w : Wave) (x : R) (h : D x) (d : R) → DerivAt u x h d
+          → DerivAt (component w) x h (frequency_rate w x h * d)
+      component_slope w x h d du =
+          let t = argument w in
+          let dt = affine_slope (neg phase) w.0 u x h d du in
+          let dc = DerivAt-after (λ y (k : y ≡ y). cos y) t (λ y k. refl) x h _ _
+                  (DerivAt-of_DerivEverywhere cos (λ y. neg (sin y)) cos_deriv (t x h) refl) dt in
+          DerivAt-same _ x h _ _ (group w.0 w.1 (sin (t x h)) (cos (t x h)) d) (
+              DerivAt-mul (λ y k. w.1) (λ y k. cos (t y k)) x h _ _ (constant_slope w.1 x h) dc)
+        where
+          group : (n k s c d : R) → 𝟘 * c + k * (neg s * (n * d)) ≡ neg (n * k * s) * d
+          group = over (algebra R) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+      abbrev pub series : R → List Wave → Path
+      series offset [] y k = offset
+      series offset (w ∷ ws) y k = component w y k + series offset ws y k
+
+      abbrev pub torsion_rate : List Wave → (x : R) → D x → R
+      torsion_rate [] x h = 𝟘
+      torsion_rate (w ∷ ws) x h = frequency_rate w x h + torsion_rate ws x h
+
+      pub series_slope : (offset : R) (ws : List Wave) (x : R) (h : D x) (d : R)
+          → DerivAt u x h d → DerivAt (series offset ws) x h (torsion_rate ws x h * d)
+      series_slope offset [] x h d g =
+          DerivAt-same _ x h _ _ (initial d) (constant_slope offset x h)
+        where
+          initial : (d : R) → 𝟘 ≡ 𝟘 * d
+          initial = over (algebra R) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+      series_slope offset (w ∷ ws) x h d g =
+          DerivAt-same _ x h _ _ (combine_rates (frequency_rate w x h) (torsion_rate ws x h) d) (
+              DerivAt-add (component w) (series offset ws) x h _ _
+                (component_slope w x h d g) (series_slope offset ws x h d g))
+        where
+          combine_rates : (a b d : R) → a * d + b * d ≡ (a + b) * d
+          combine_rates = over (algebra R) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+    exp_slope : (u : Path) (x : R) (h : D x) (d : R)
+        → DerivAt u x h d → DerivAt (λ y k. exp (u y k)) x h (exp (u x h) * d)
+    exp_slope u x h d g =
+        DerivAt-after (λ y (k : y ≡ y). exp y) u (λ y k. refl) x h d (exp (u x h))
+          (DerivAt-of_DerivEverywhere exp exp exp_deriv (u x h) refl) g
+
+    -- The two Gaussian exponents have a=-4 and a=-1/4. The argument u includes
+    -- the surface-distance offset, and w may be the signed scoring weight.
+    abbrev pub gaussian : R → R → Path → Path
+    gaussian w a u y k = w * exp (quadratic a u y k)
+
+    pub gaussian_slope : (w a : R) (u : Path) (x : R) (h : D x) (d : R)
+        → DerivAt u x h d → DerivAt (gaussian w a u) x h ((a + a) * u x h * gaussian w a u x h * d)
+    gaussian_slope w a u x h d g =
+        DerivAt-same _ x h _ _ (go w a (u x h) (exp (quadratic a u x h)) d) (
+          DerivAt-mul (λ y k. w) (λ y k. exp (quadratic a u y k)) x h _ _
+            (constant_slope w x h)
+            (exp_slope (quadratic a u) x h _ (quadratic_slope a u x h d g)))
+      where
+        go : (w a u e d : R) → 𝟘 * e + w * (e * ((a + a) * u * d)) ≡ (a + a) * u * (w * e) * d
+        go = over (algebra R) 5 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+    -- One smooth branch of the radial interaction. s is surface distance.
+    -- t is the clamped square max(1,r)^2. The weight and sign of the
+    -- electrostatic term are included in the affine numerator on this branch.
+    mod _ (s t : Path) (positive : (y : R) (k : D y) → 𝟘 < t y k)
+          (w₁ a₁ w₂ a₂ rep b m q z : R) where
+      abbrev pub radial : Path
+      radial y k =
+          gaussian w₁ a₁ s y k + gaussian w₂ a₂ (λ u h. s u h + neg three) y k
+          + quadratic rep s y k + affine b m s y k
+          + affine q z s y k * inverse_distance2 t positive y k
+
+      abbrev pub radial_rate : (x : R) → D x → R → R → R
+      radial_rate x h ds dt =
+          let near = gaussian w₁ a₁ s x h in
+          let far = gaussian w₂ a₂ (λ u g. s u g + neg three) x h in
+          let u = inverse_distance2 t positive x h in
+          ((a₁ + a₁) * s x h * near + (a₂ + a₂) * (s x h + neg three) * far
+             + (rep + rep) * s x h + m + z * u) * ds
+          + neg (affine q z s x h * u * u * dt)
+
+      pub radial_slope : (x : R) (h : D x) (ds dt : R)
+          → DerivAt s x h ds → DerivAt t x h dt
+          → DerivAt radial x h (radial_rate x h ds dt)
+      radial_slope x h ds dt gs gt =
+          let f : Path = λ y k. s y k + neg three in
+          let du = DerivAt-after inv t (λ y k. inr (positive y k)) x h dt _
+              (inv_deriv _ (inr (positive x h))) gt in
+          DerivAt-same _ x h _ _ (go a₁ a₂ (s x h) (f x h) (gaussian w₁ a₁ s x h)
+            (gaussian w₂ a₂ f x h) rep m z (affine q z s x h) (inverse_distance2 t positive x h) ds dt) (
+            DerivAt-add _ _ x h _ _
+              (DerivAt-add _ _ x h _ _
+                (DerivAt-add _ _ x h _ _
+                  (DerivAt-add _ _ x h _ _
+                    (gaussian_slope w₁ a₁ s x h ds gs)
+                    (gaussian_slope w₂ a₂ f x h ds (energy_zero s (neg three) x h ds gs)))
+                  (quadratic_slope rep s x h ds gs))
+                (affine_slope b m s x h ds gs))
+              (DerivAt-mul (affine q z s) (inverse_distance2 t positive) x h _ _
+                (affine_slope q z s x h ds gs) du))
+        where
+          go : (a b s f g j r m z q u d t : R) →
+              (a + a) * s * g * d + (b + b) * f * j * d + (r + r) * s * d + m * d
+                   + (z * d * u + q * (neg (u * u) * t))
+              ≡ ((a + a) * s * g + (b + b) * f * j + (r + r) * s + m + z * u) * d
+                   + neg (q * u * u * t)
+          go = over (algebra R) 13 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+      mod _ (hb dh : R) (angle : Path) where
+        abbrev pub energy : Path
+        energy = raw radial (affine hb dh s) angle
+
+        abbrev pub rate : (x : R) → D x → R → R → R → R
+        rate x h ds dt da = radial_rate x h ds dt + (dh * ds * angle x h + affine hb dh s x h * da)
+
+        pub score_slope : (x : R) (h : D x) (ds dt da : R)
+            → DerivAt s x h ds → DerivAt t x h dt → DerivAt angle x h da
+            → DerivAt energy x h (rate x h ds dt da)
+        score_slope x h ds dt da gs gt ga =
+            DerivAt-add _ _ x h _ _ (radial_slope x h ds dt gs gt)
+                (DerivAt-mul _ _ x h _ _ (affine_slope hb dh s x h ds gs) ga)
+
+        pub search_slope : (v : R) (ok : (y : R) (k : D y) → 𝟘 < v + energy y k)
+            (x : R) (h : D x) (ds dt da : R)
+            → DerivAt s x h ds → DerivAt t x h dt → DerivAt angle x h da
+            → DerivAt (λ y k. energy y k * factor v energy ok y k) x h
+                (factor v energy ok x h * factor v energy ok x h * rate x h ds dt da)
+        search_slope v ok x h ds dt da gs gt ga =
+            cap_path v energy ok x h _ (score_slope x h ds dt da gs gt ga)

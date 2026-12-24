@@ -1,0 +1,443 @@
+-- Forward error of the actual binary64 narrow phase. No idealized
+-- relative-error premise is required for subnormal or zero results.
+pub mod RowReuse
+pub mod ClosedFilterOrder
+pub mod ClosedFilterJoin
+pub mod RingWrite
+pub mod RingGate
+pub mod TurnStop
+pub mod HalfSubtotal
+pub mod CutFrame
+pub mod Cap
+pub mod Alignment
+pub mod PositiveExp
+pub mod Restraint
+pub mod Root
+pub mod Radius
+pub mod ContactRadius
+pub mod ContactRadiusBounds
+pub mod ContactGeometry
+pub mod Envelope
+pub mod Spatial
+pub mod Norm
+pub mod Surface
+pub mod Band
+pub mod Carry
+pub mod Bins
+pub mod Expansion
+pub mod Chunks
+pub mod Encoding
+pub mod Limits
+pub mod Buffer
+pub mod Words
+pub mod Cavity
+pub mod Mask
+pub mod Guarded
+pub mod Chain
+pub mod McFlow
+pub mod McPrefix
+pub mod WiringLaw
+pub mod Retention
+pub mod Greedy
+pub mod RetentionSelection
+pub mod ShortlistTail
+pub mod ScoreOrder
+pub mod RankTie
+pub mod RankOutput
+pub mod FinalOrder
+pub mod Gaussians
+pub mod Exponential
+pub mod PairResult
+pub mod Repulsion
+pub mod RepulsionSlope
+pub mod RepulsionPair
+pub mod PairNative
+pub mod PairBinding
+pub mod Optimization
+pub mod BfgsForm
+pub mod LineTrial
+pub mod LineLedger
+pub mod LineIncumbent
+pub mod GradientUpdateSteps
+pub mod GradientUpdate
+pub mod GradientChainBounds
+pub mod GradientChain
+pub mod CoordinateChain
+pub mod Permutation
+pub mod Printed
+pub mod Reduction
+pub mod PoseScore
+pub mod Pruning
+pub mod Sphere
+pub mod Switch
+pub mod ExplicitAngle
+pub mod ExplicitGain
+pub mod ExplicitTangent
+pub mod ExplicitRays
+pub mod VectorDirection
+pub mod DirectionMargin
+pub mod DirectionRay
+pub mod CartesianWallMath
+pub mod CartesianWallArithmetic
+pub mod CartesianWallAxis
+pub mod CartesianWallBox
+pub mod CartesianWallExamples
+pub mod CartesianWallOperand
+pub mod CartesianWallRows
+pub mod CartesianWallJoint
+pub mod CartesianWallJointExamples
+pub mod RayDomain
+pub mod RayNorm
+pub mod RayReal
+pub mod RayTransfer
+pub mod RayDot
+pub mod RayBranch
+pub mod RayCosine
+pub mod RayGain
+pub mod RayLever
+pub mod RayRows
+pub mod RayOpen
+pub mod RayDerivative
+pub mod RayPath
+pub mod RayTangent
+pub mod RayCertificate
+pub mod RayShift
+pub mod RayCap
+pub mod RayWeight
+pub mod RayPair
+pub mod RayWrite
+pub mod RaySample
+pub mod RaySlot
+pub mod RayHit
+pub mod Hydrophobic
+pub mod FarZero
+pub mod Hbond
+pub mod HbondMargin
+pub mod HbondMarginExamples
+pub mod ContactBounds
+pub mod ContactJoin
+pub mod ContactSum
+pub mod ElectrostaticMix
+pub mod Electrostatic
+pub mod PairInteractionBounds
+pub mod PairInteraction
+pub mod ChargeProduct
+pub mod ChargeProductPair
+pub mod CappedPairTransfer
+pub mod CappedPairRoundoff
+pub mod CappedPairBounds
+pub mod CappedPair
+pub mod CappedRadialRange
+pub mod ChargedCap
+pub mod RadialProjectionBounds
+pub mod RadialProjection
+pub mod SearchRadialGradient
+pub mod InternalGradientScale
+pub mod InternalGradientCap
+pub mod InternalGradient
+pub mod GeometryOutputs
+pub mod GradientNative
+pub mod StrainOverflow
+pub mod StrainRamp
+pub mod StrainFields
+pub mod StrainSweep
+pub mod StrainRows
+pub mod DihedralGuard
+pub mod AngleCertificate
+pub mod DihedralMargin
+pub mod DihedralMinor
+pub mod DihedralNorm
+pub mod DihedralTransfer
+pub mod DihedralSeries
+pub mod DihedralLedger
+pub mod JacobianBalance
+pub mod JacobianRows
+pub mod DihedralAxial
+pub mod DihedralGains
+pub mod DihedralEnds
+pub mod DihedralCenterBounds
+pub mod DihedralCenter
+pub mod CutRate
+pub mod CutCosLaw
+pub mod DihedralDifferentialPlane
+pub mod DihedralDifferentialWork
+pub mod DihedralDifferential
+pub mod DihedralDifferentialAtan
+pub mod DihedralDifferentialPolar
+pub mod DihedralDifferentialPath
+pub mod DihedralDifferentialNative
+pub mod StrainWork
+pub mod StrainSequence
+pub mod StrainSum
+pub mod StrainPotential
+pub mod CisRate
+pub mod PeakBridge
+pub mod PeakCone
+pub mod PeakCommit
+pub mod DihedralDifferentialInterval
+pub mod OrientationLaw
+pub mod CartesianEnergy
+pub mod CartesianTail
+pub mod CartesianTailField
+pub mod CartesianEnergyEnd
+pub mod CartesianTailJoin
+pub mod CartesianProgram
+pub mod InnerDispatch
+pub mod CartesianDispatch
+pub mod CartesianReceived
+pub mod IntraTriangle
+pub mod IntraPrepared
+pub mod RotorRefine
+pub mod CartesianTailRange
+pub mod StrainAddresses
+pub mod CartesianSafeEnd
+pub mod CartesianPairs
+pub mod CartesianTraversal
+pub mod CartesianIndices
+pub mod IntraExclude
+pub mod IntraRotor
+pub mod CartesianRows
+pub mod CartesianGridAxis
+pub mod CartesianGridSafe
+pub mod CartesianGridRows
+pub mod CartesianGridClip
+pub mod CartesianGridLayout
+pub mod CartesianGridBuild
+pub mod CartesianGridHits
+pub mod CartesianGridLoops
+pub mod CartesianGridPush
+pub mod CartesianGridOrder
+pub mod CartesianGridBatch
+pub mod CartesianGridRoute
+pub mod CartesianGridFallback
+pub mod CartesianGridObserved
+pub mod CartesianGridMask
+pub mod CartesianGridRouteExamples
+pub mod CartesianGridRead
+pub mod CartesianGridCast
+pub mod CartesianGridCastExamples
+pub mod CartesianGridConcrete
+pub mod CartesianGridSource
+pub mod CartesianGridGuard
+pub mod CartesianGridCover
+pub mod CartesianPocketMask
+pub mod CartesianRoster
+pub mod CartesianCrop
+pub mod CartesianRosterBatch
+pub mod CartesianWrites
+pub mod CartesianWriteback
+pub mod CartesianWriteExamples
+pub mod CartesianWriteRows
+pub mod CartesianJournal
+pub mod CartesianJoint
+pub mod CartesianInternalJournal
+pub mod CartesianReceipts
+pub mod CartesianStitch
+pub mod CartesianStitchRows
+pub mod CartesianStitchHost
+pub mod CartesianStitchObjective
+pub mod CartesianStitchExamples
+pub mod CartesianLigandRows
+pub mod CartesianOuter
+pub mod CartesianContactFlags
+pub mod CartesianTypedInternal
+pub mod CartesianTypedExternal
+pub mod CartesianAngleGate
+pub mod DirectionFold
+pub mod DirectionRoles
+pub mod DirectionHit
+pub mod RayChoice
+pub mod RaySampleNative
+pub mod RayScanNative
+pub mod RayScatter
+pub mod RayAttachment
+pub mod CartesianStep
+pub mod CartesianStepRow
+pub mod ObservedRow
+pub mod ObservedRowExample
+pub mod ObservedPotential
+pub mod ObservedPotentialExample
+pub mod ObservedDirection
+pub mod ObservedDirectionExample
+pub mod CartesianStepOuter
+pub mod AttachmentOrigins
+pub mod CartesianFieldError
+pub mod InternalWrites
+pub mod InternalContact
+pub mod InternalSweep
+pub mod CartesianContacts
+pub mod CentroidScale
+pub mod CentroidNative
+pub mod CentroidSum
+pub mod CentroidWrites
+pub mod CentroidTransfer
+pub mod CentroidStable
+pub mod CentroidContacts
+pub mod CartesianFieldSource
+pub mod CartesianFieldSweep
+pub mod CartesianFieldExample
+pub mod RayForward
+pub mod RayReverse
+pub mod DirectionBound
+pub mod CartesianExamples
+pub mod GradientNativeBinding
+pub mod GradientPipeline
+pub mod Distance
+pub mod Anchor
+pub mod Table
+pub from DockRoundoff.Distance use Coordinate, exact2, distance_envelope, distance_error, cartesian_radius, cutoff_safe,
+    conversion_error, quantization_error, Pairs, Inside, distances, count, rmsd_decision
+from DockRoundoff.Optimization use Bounded
+from Physics use diff, distance2
+use Physics as Ph
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos, ℤ
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+use reals.Field.CompleteField as Real
+from reals.Rational.Rat use nat, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from std.List use List
+from std.Path use subst, sym, ◌≡◌
+
+pub cartesian_gap : (a b c u v w i j : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → Surface.Atomic i → Surface.Atomic j → val (distance2 a b c u v w) ≤ nat 65
+    → let s = distance2 a b c u v w in
+      let g = diff (Ph.radius s) (Ph.accumulate i j) in
+      Bounded g (nat 6) × Real.◌≤◌
+        (Real.abs (Real.◌-◌ (Real.rat {R = ℝ} (val g))
+            (Real.◌-◌ (sqrt (Real.rat (exact2 a b c u v w))) (Real.rat (val i + val j)))))
+        (Real.rat (bit 37))
+cartesian_gap a b c u v w i j A B C U V W I J h =
+    let (bound, accuracy) = distance_envelope a b c u v w A B C U V W in
+    Surface.surface_error _ _ i j bound.0 h accuracy I J
+
+pub contact_gap : (a b c u v w i j : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → Surface.Atomic i → Surface.Atomic j
+    → let s = distance2 a b c u v w in
+      let q = exact2 a b c u v w in
+      let g = diff (Ph.radius s) (Ph.accumulate i j) in
+      Band.Decisions q (val s) × (¬ (nat 64 ≤ q) →
+        Bounded g (nat 6) × Real.◌≤◌
+          (Real.abs (Real.◌-◌ (Real.rat {R = ℝ} (val g))
+              (Real.◌-◌ (sqrt (Real.rat q)) (Real.rat (val i + val j))))) (Real.rat (bit 37)))
+contact_gap a b c u v w i j A B C U V W I J =
+    let (bound, accuracy) = distance_envelope a b c u v w A B C U V W in
+    let d = Band.separate _ _ accuracy in
+    (d, λ hit. Surface.surface_error _ _ i j bound.0 (d.2 hit) accuracy I J)
+
+pub contact_decision : (a b c u v w : Float) (x y z : Expansion.Axis)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → Expansion.Encodes x (val a - val u) → Expansion.Encodes y (val b - val v)
+    → Expansion.Encodes z (val c - val w)
+    → let q = exact2 a b c u v w in
+      let accepted = Expansion.Accepted x y z in
+      Band.Decisions q (val (distance2 a b c u v w))
+      × (accepted → ¬ (nat 64 ≤ q)) × (¬ (nat 64 ≤ q) → accepted)
+contact_decision a b c u v w x y z A B C U V W X Y Z =
+    let env = distance_envelope a b c u v w A B C U V W in
+    let exact = Expansion.strict_contact x y z _ _ _ X Y Z in
+    (Band.separate _ _ env.1, exact.0, exact.1)
+
+pub binary64_contact : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → let x = Encoding.axis a u in
+      let y = Encoding.axis b v in
+      let z = Encoding.axis c w in
+      let q = exact2 a b c u v w in
+      let hit = Expansion.Accepted x y z in
+      Band.Decisions q (val (distance2 a b c u v w))
+      × (hit → ¬ (nat 64 ≤ q)) × (¬ (nat 64 ≤ q) → hit)
+binary64_contact a b c u v w A B C U V W =
+    contact_decision a b c u v w (Encoding.axis a u) (Encoding.axis b v) (Encoding.axis c w) A B C U V W
+        (Encoding.axis_encoded a u A.0 U.0)
+        (Encoding.axis_encoded b v B.0 V.0)
+        (Encoding.axis_encoded c w C.0 W.0)
+
+pub filtered_contact : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → let q = exact2 a b c u v w in
+      let s = distance2 a b c u v w in
+      let choice = Band.choose (Ph.definite s) (Ph.excluded s)
+        (Expansion.Accepted (Encoding.axis a u) (Encoding.axis b v) (Encoding.axis c w)) in
+      (choice → ¬ (nat 64 ≤ q)) × (¬ (nat 64 ≤ q) → choice)
+filtered_contact a b c u v w A B C U V W =
+    let env = distance_envelope a b c u v w A B C U V W in
+    let d = binary64_contact a b c u v w A B C U V W in
+    Band.filter_sound (distance2 a b c u v w) (exact2 a b c u v w)
+        (Expansion.Accepted (Encoding.axis a u) (Encoding.axis b v) (Encoding.axis c w))
+        env.0.0.0 d.0 d.1 d.2
+
+pub array_contact : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → let x = Encoding.axis a u in let y = Encoding.axis b v in
+      let z = Encoding.axis c w in
+      let s = distance2 a b c u v w in
+      let bins = Buffer.fixed x y z in
+      let sign = Carry.Neg (Carry.pass (pos 0) bins) in
+      let hit = Band.choose (Ph.definite s) (Ph.excluded s) sign in
+      let near = ¬ (nat 64 ≤ exact2 a b c u v w) in
+      (Buffer.width bins ≡ 161) × Carry.StepOK (pos 0) bins × (hit → near) × (near → hit)
+array_contact a b c u v w A B C U V W =
+    let x = Encoding.axis a u in
+    let y = Encoding.axis b v in
+    let third = Encoding.axis c w in
+    let p = Limits.axis_size a u A.0 U.0 in
+    let r = Limits.axis_size b v B.0 V.0 in
+    let t = Limits.axis_size c w C.0 W.0 in
+    let env = distance_envelope a b c u v w A B C U V W in
+    let d = binary64_contact a b c u v w A B C U V W in
+    let sign = Buffer.fixed_sign x y third in
+    let result = Band.filter_sound (distance2 a b c u v w) (exact2 a b c u v w)
+        (Carry.Neg (Carry.pass (pos 0) (Buffer.fixed x y third))) env.0.0.0 d.0
+        (λ h. d.1 (sign.0 h)) (λ h. sign.1 (d.2 h)) in
+    (Buffer.fixed_length x y third p r t, Buffer.fixed_carry x y third p r t, result.0, result.1)
+
+pub word_contact : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → let bins = Buffer.fixed (Words.pair a u) (Words.pair b v) (Words.pair c w) in
+      let s = distance2 a b c u v w in
+      let hit = Band.choose (Ph.definite s) (Ph.excluded s) (Carry.Neg (Carry.pass (pos 0) bins)) in
+      let near = ¬ (nat 64 ≤ exact2 a b c u v w) in
+      (Buffer.width bins ≡ 161) × Carry.StepOK (pos 0) bins × (hit → near) × (near → hit)
+word_contact a b c u v w A B C U V W =
+    let s = distance2 a b c u v w in
+    let near = ¬ (nat 64 ≤ exact2 a b c u v w) in
+    let goal : List ℤ → Type 0 = λ bins.
+        let hit = Band.choose (Ph.definite s) (Ph.excluded s) (Carry.Neg (Carry.pass (pos 0) bins)) in
+        (Buffer.width bins ≡ 161) × Carry.StepOK (pos 0) bins × (hit → near) × (near → hit) in
+    let same : Buffer.fixed (Words.pair a u) (Words.pair b v) (Words.pair c w) ≡
+        Buffer.fixed (Encoding.axis a u) (Encoding.axis b v) (Encoding.axis c w) =
+        λ i. Buffer.fixed (Words.machine_axis a u A.0 U.0 i)
+            (Words.machine_axis b v B.0 V.0 i) (Words.machine_axis c w C.0 W.0 i) in
+    subst goal (sym same) (array_contact a b c u v w A B C U V W)
+
+pub cavity_contact : (a b c u v w : Float)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → let x = Encoding.axis a u in let y = Encoding.axis b v in let z = Encoding.axis c w in
+      let bins = Cavity.inner_bins x y z in
+      let s = distance2 a b c u v w in
+      let q = exact2 a b c u v w in
+      let inner_hit = Band.choose (Ph.inner_yes s) (Ph.inner_no s) (Carry.Neg (Carry.pass (pos 0) bins)) in
+      let outer_hit = Band.choose (Ph.definite s) (Ph.excluded s)
+          (Carry.Neg (Carry.pass (pos 0) (Buffer.fixed x y z))) in
+      (Buffer.width bins ≡ 161) × Carry.StepOK (pos 0) bins ×
+      (inner_hit → q < 49 // 4) × (q < 49 // 4 → inner_hit) ×
+      (outer_hit → q < nat 64) × (q < nat 64 → outer_hit)
+cavity_contact a b c u v w A B C U V W =
+    let x = Encoding.axis a u in
+    let y = Encoding.axis b v in
+    let third = Encoding.axis c w in
+    let env = distance_envelope a b c u v w A B C U V W in
+    let safe = Cavity.inner_safe x y third (Limits.axis_size a u A.0 U.0)
+        (Limits.axis_size b v B.0 V.0) (Limits.axis_size c w C.0 W.0) in
+    let exact = Cavity.inside_35 x y third _ _ _ (Encoding.axis_encoded a u A.0 U.0)
+        (Encoding.axis_encoded b v B.0 V.0) (Encoding.axis_encoded c w C.0 W.0) in
+    let test = Cavity.inner_filter (distance2 a b c u v w) (exact2 a b c u v w)
+        (Carry.Neg (Carry.pass (pos 0) (Cavity.inner_bins x y third))) env.0.0.0 env.1 exact.0 exact.1 in
+    let outer = array_contact a b c u v w A B C U V W in
+    (safe.0, safe.1, test.0, test.1, outer.2, outer.3)

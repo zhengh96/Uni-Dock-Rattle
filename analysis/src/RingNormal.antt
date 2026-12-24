@@ -1,0 +1,219 @@
+-- Real derivative of (A · b)^2 / (A · A) for a fixed target b.
+-- The square root enters the final expression only at the evaluation point.
+from DockAnalysis.Displacement use offset
+from DockAnalysis.ExplicitDifferential use scale
+from DockAnalysis.GaussianAnchor use precision, reciprocal
+from DockAnalysis.Geometry use Curve, Regular, ScalarPath, Vector, Velocity, dot, dot_slope, norm
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.Sqrt use sqrt-mul-sqrt_of_nonneg, sqrt-pos, sqrt_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use <_of_<_of_≤, <_trans, algebra, fold-rat, mul-inv, mul-pos, rat-lt, reify, ≤_of_<
+from reals.Field.Size use add_nonneg, square_nonneg, ½-pos
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ◌//◌
+from reals.Solver.Linear use lin, over, with
+from reals.Solver.Order use ≤_of_squares
+from reals.Solver.Poly use alike, follows
+from reals.Solver.Ring use ring
+from std.List use []
+from std.Logic use inr
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub cosine : Vector → Vector → ℝ → ℝ
+cosine b a i = dot (scale i a) b
+
+abbrev pub angular : Vector → Vector → ℝ → Vector
+angular b a i =
+    let n = scale i a in let c = cosine b a i in
+    scale ((𝟙 + 𝟙) * c * i) (offset b (scale c n))
+
+abbrev pub tangent : Vector → Vector → (s : ℝ) → 𝟘 < s → Vector
+tangent b a s positive = angular b a (reciprocal s positive)
+
+-- j is the reciprocal squared length in the quotient rule.
+abbrev pub quotient : Vector → Vector → Vector → ℝ → ℝ
+quotient b a v j =
+    let d = dot a b in let t = dot v b in
+    (t * d + d * t) * j + d * d * (neg (j * j) * (dot v a + dot a v))
+
+pub scaled_dot : (k : ℝ) (a b : Vector) → dot (scale k a) b ≡ k * dot a b
+scaled_dot k a b = go k a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (k x y z r s t : ℝ) → dot (scale k (x,y,z)) (r,s,t) ≡ k * dot (x,y,z) (r,s,t)
+    go = over (algebra ℝ) 7 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+difference : (a b v : Vector) → dot (offset a b) v ≡ dot a v - dot b v
+difference a b v = go a.0 a.1 a.2 b.0 b.1 b.2 v.0 v.1 v.2
+  where
+    go : (x y z r s t p q u : ℝ) →
+        dot (offset (x,y,z) (r,s,t)) (p,q,u) ≡ dot (x,y,z) (p,q,u) - dot (r,s,t) (p,q,u)
+    go = over (algebra ℝ) 9 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+swap : (a b : Vector) → dot a b ≡ dot b a
+swap a b = go a.0 a.1 a.2 b.0 b.1 b.2
+  where
+    go : (x y z r s t : ℝ) → dot (x,y,z) (r,s,t) ≡ dot (r,s,t) (x,y,z)
+    go = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+pub projection : (b a v : Vector) (i : ℝ) →
+    quotient b a v (i * i) ≡ dot (angular b a i) v
+projection b a v i =
+    let n = scale i a in let c = cosine b a i in
+    rw (scaled_dot ((𝟙 + 𝟙) * c * i) (offset b (scale c n)) v,
+        difference b (scale c n) v, scaled_dot c n v, scaled_dot i a v,
+        scaled_dot i a b, swap b v, swap a v)
+      (group i (dot a b) (dot v b) (dot v a))
+  where
+    group : (i d t y : ℝ) →
+        (t * d + d * t) * (i * i) + d * d * (neg (i * i * (i * i)) * (y + y)) ≡
+        (𝟙 + 𝟙) * (i * d) * i * (t - i * d * (i * y))
+    group = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- Changing only the size of the area cannot change the squared alignment.
+pub perpendicular : (b a : Vector) (ok : 𝟘 < dot a a) →
+    dot (tangent b a (norm a) (sqrt-pos _ ok)) a ≡ 𝟘
+perpendicular b a ok =
+    let pos = sqrt-pos _ ok in let i = reciprocal (norm a) pos in
+    let s = dot a a in let j = reciprocal s ok in let d = dot a b in
+    let root = sqrt-mul-sqrt_of_nonneg s (≤_of_< _ _ ok) in
+    let square = precision (norm a) s pos ok (sym root) in
+    sym (ap (quotient b a a) square ∙ projection b a a i) ∙
+        group d s j ∙ rw (mul-inv s (inr ok)) (finish d j)
+  where
+    group : (d s j : ℝ) →
+        (d * d + d * d) * j + d * d * (neg (j * j) * (s + s)) ≡
+        (d * d + d * d) * j * (𝟙 - s * j)
+    group = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    finish : (d j : ℝ) → (d * d + d * d) * j * (𝟙 - 𝟙) ≡ 𝟘
+    finish = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  abbrev pub score : Vector → (a : Curve {D = D}) → Regular a → ScalarPath {D = D}
+  score b a ok y k =
+      let z = dot (a y k) b in z * z * reciprocal (dot (a y k) (a y k)) (ok y k)
+
+  fixed : (z x : ℝ) (h : D x) → DerivAt (λ y (k : D y). z) x h 𝟘
+  fixed z x h = DerivAt-of_DerivEverywhere (λ _. z) (λ _. 𝟘) (λ l r. constant z) x h
+
+  pub projected : (b : Vector) (a : Curve) (x : ℝ) (h : D x) (v : Vector) →
+      Velocity a x h v → DerivAt (λ y k. dot (a y k) b) x h (dot v b)
+  projected b a x h v velocity =
+      let d = dot_slope a (λ y k. b) x h v (𝟘, 𝟘, 𝟘) velocity
+          (fixed b.0 x h, fixed b.1 x h, fixed b.2 x h) in
+      let z = a x h in
+      DerivAt-same _ x h _ _ (trim (dot v b) z.0 z.1 z.2) d
+    where
+      trim : (d r s t : ℝ) → d + dot (r,s,t) (𝟘, 𝟘, 𝟘) ≡ d
+      trim = over (algebra ℝ) 4 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  pub quotient_slope : (b : Vector) (a : Curve) (ok : Regular a) (x : ℝ) (h : D x) (v : Vector) →
+      Velocity a x h v → DerivAt (score b a ok) x h
+          (quotient b (a x h) v (reciprocal (dot (a x h) (a x h)) (ok x h)))
+  quotient_slope b a ok x h v velocity =
+      let f = λ (y : ℝ) (k : D y). dot (a y k) b in
+      let s = λ (y : ℝ) (k : D y). dot (a y k) (a y k) in
+      let df = projected b a x h v velocity in
+      let ds = dot_slope a a x h v v velocity velocity in
+      let di = DerivAt-after inv s (λ y k. inr (ok y k)) x h _ _
+          (inv_deriv _ (inr (ok x h))) ds in
+      DerivAt-mul (λ y k. f y k * f y k) (λ y k. reciprocal (s y k) (ok y k)) x h _ _
+          (DerivAt-mul f f x h _ _ df df) di
+
+  pub along : (b : Vector) (a : Curve) (ok : Regular a) (x : ℝ) (h : D x) (v : Vector) →
+      Velocity a x h v → DerivAt (score b a ok) x h
+          (dot (tangent b (a x h) (norm (a x h)) (sqrt-pos _ (ok x h))) v)
+  along b a ok x h v velocity =
+      let z = a x h in let pos = sqrt-pos _ (ok x h) in
+      let root = sqrt-mul-sqrt_of_nonneg _ (≤_of_< _ _ (ok x h)) in
+      let square = precision (norm z) (dot z z) pos (ok x h) (sym root) in
+      DerivAt-same _ x h _ _ (ap (quotient b z v) square ∙ projection b z v (reciprocal (norm z) pos))
+          (quotient_slope b a ok x h v velocity)
+
+  pub square : (b : Vector) (a : Curve) (ok : Regular a) (x : ℝ) (h : D x) →
+      let i = reciprocal (norm (a x h)) (sqrt-pos _ (ok x h)) in
+      score b a ok x h ≡ cosine b (a x h) i * cosine b (a x h) i
+  square b a ok x h =
+      let z = a x h in let pos = sqrt-pos _ (ok x h) in let i = reciprocal (norm z) pos in
+      let root = sqrt-mul-sqrt_of_nonneg _ (≤_of_< _ _ (ok x h)) in
+      let agree = precision (norm z) (dot z z) pos (ok x h) (sym root) in
+      rw (agree, scaled_dot i z b) (group (dot z b) i)
+    where
+      group : (d i : ℝ) → d * d * (i * i) ≡ i * d * (i * d)
+      group = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  -- A changing radial prefactor contributes a separate term.
+  pub weighted : (b : Vector) (a : Curve) (ok : Regular a) (f : ScalarPath)
+      (x : ℝ) (h : D x) (v : Vector) (df : ℝ) → Velocity a x h v → DerivAt f x h df →
+      let z = a x h in let pos = sqrt-pos _ (ok x h) in
+      let c = cosine b z (reciprocal (norm z) pos) in
+      DerivAt (λ y k. f y k * score b a ok y k) x h
+          (df * (c * c) + dot (scale (f x h) (tangent b z (norm z) pos)) v)
+  weighted b a ok f x h v df velocity radial =
+      let z = a x h in let pos = sqrt-pos _ (ok x h) in
+      rw (← square b a ok x h, scaled_dot (f x h) (tangent b z (norm z) pos) v)
+          (DerivAt-mul f (score b a ok) x h _ _ radial (along b a ok x h v velocity))
+
+  abbrev pub Above : ℝ → Curve {D = D} → Type (1 ⊔ κ)
+  Above gate a = (𝟘 < gate) × ((y : ℝ) (k : D y) → gate < norm (a y k))
+
+  pub regular : (gate : ℝ) (a : Curve {D = D}) → Above gate a → Regular a
+  regular gate a away y k =
+      let z = a y k in
+      let pos = <_trans 𝟘 gate (norm z) away.0 (away.1 y k) in
+      let nonnegative = add_nonneg _ _
+          (add_nonneg _ _ (square_nonneg z.0) (square_nonneg z.1)) (square_nonneg z.2) in
+      let eq = sqrt-mul-sqrt_of_nonneg (dot z z) nonnegative in
+      rw (← eq) (mul-pos _ _ pos pos)
+
+-- Nonempty open interval about x. Its midpoint certificate excludes a
+-- singleton domain, and Above requires strict separation at every point.
+abbrev pub Window : ℝ → ℝ → ℝ → Type 0
+Window x r y = (x - r < y) × (y < x + r)
+
+pub active : (gate x r : ℝ) (h : Window x r x) (b : Vector) (a : Curve {D = Window x r})
+    (away : Above gate a) (v : Vector) → Velocity a x h v →
+    let ok = regular gate a away in
+    DerivAt (score b a ok) x h (dot (tangent b (a x h) (norm (a x h)) (sqrt-pos _ (ok x h))) v)
+active gate x r h b a away v velocity = along b a (regular gate a away) x h v velocity
+
+-- A(s) = (1,s,0), b = e₁.  The full-line score is 1/(1+s²).
+abbrev pub example : ℝ → Unit {0} → Vector
+example s k = (𝟙,s,𝟘)
+
+pub separated : Above ½ example
+unfolding computes
+separated = (½-pos ℝ, λ y k.
+    let a = example y k in
+    let nonnegative = add_nonneg _ _
+        (add_nonneg _ _ (square_nonneg a.0) (square_nonneg a.1)) (square_nonneg a.2) in
+    let bound : 𝟙 ≤ norm a =
+        ≤_of_squares (algebra ℝ) 𝟙 (norm a) (sqrt_nonneg _)
+          (rw (sqrt-mul-sqrt_of_nonneg (dot a a) nonnegative) (lower y (square_nonneg y))) in
+    <_of_<_of_≤ _ _ _ gap bound)
+  where
+    lower : (y : ℝ) → 𝟘 ≤ y * y → 𝟙 * 𝟙 ≤ dot (𝟙,y,𝟘) (𝟙,y,𝟘)
+    lower = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) λ h. lin h unfold follows in tt
+    gap : ½ < 𝟙 {R = ℝ}
+    gap = (rat-lt ℝ (1 // 2) Q.𝟙).0 (λ h. h)
+
+pub witness :
+    DerivAt (score (𝟙,𝟘,𝟘) example (regular ½ example separated)) 𝟙 tt (neg ½)
+witness =
+    let a = example 𝟙 tt in let b : Vector = (𝟙,𝟘,𝟘) in let v : Vector = (𝟘,𝟙,𝟘) in
+    let dv : Velocity example 𝟙 tt v =
+        (fixed 𝟙 𝟙 tt,
+         DerivAt-of_DerivEverywhere (λ u. u) (λ _. 𝟙) (λ l r. identity) 𝟙 tt,
+         fixed 𝟘 𝟙 tt) in
+    let ok = regular ½ example separated in
+    let j = inv_unique (dot a a) ½ (inr (ok 𝟙 tt)) half in
+    DerivAt-same _ 𝟙 tt _ _ (ap (quotient b a v) j ∙ value) (quotient_slope b example ok 𝟙 tt v dv)
+  where
+    half : dot (𝟙,𝟙,𝟘) (𝟙,𝟙,𝟘) * ½ ≡ 𝟙
+    half = with (algebra ℝ) [] λ ρ _. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    value : quotient (𝟙,𝟘,𝟘) (𝟙,𝟙,𝟘) (𝟘,𝟙,𝟘) ½ ≡ neg ½
+    value = with (algebra ℝ) [] λ ρ _. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)

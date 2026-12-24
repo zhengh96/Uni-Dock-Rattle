@@ -1,0 +1,249 @@
+-- WIRE02. Values of source slots in quarter angstroms. A routing
+-- need not be injective. Both signs of a displacement are legal.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌*◌ as ◌*ₙ◌, ◌<◌ as ◌<ₙ◌, ◌≤◌ as ◌≤ₙ◌
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use nat-add, nat-mul, nat_mono, ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from native.Bool use eqb
+from std.Bool use cond
+from std.Logic use inl, inr, ◌↔◌, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub data Slot : Type 0 where
+  lx ly lz rx ry rz : Slot
+
+abbrev pub place : Slot → ℕ
+place lx = 14
+place ly = 16
+place lz = 21
+place rx = 4
+place ry = 5
+place rz = 8
+
+abbrev pub Map : Type 0
+Map = Slot × Slot × Slot × Slot × Slot × Slot
+
+abbrev pub home : Map
+home = (lx, ly, lz, rx, ry, rz)
+
+abbrev pub nearest : Map
+nearest = (ly, ly, lz, ry, ry, rz)
+
+abbrev pub weight : ℕ → ℕ → ℕ → ℕ
+weight a b c = a +ₙ 32 *ₙ (b +ₙ 32 *ₙ c)
+
+abbrev pub left : Map → ℕ
+left m = weight (place m.0) (place m.1) (place m.2)
+
+abbrev pub right : Map → ℕ
+right m = weight (place m.3) (place m.4) (place m.5)
+
+-- Extract one digit without taking a truncated natural difference.
+pub digits : (a b x y : ℕ) → a <ₙ b +ₙ 32 → b <ₙ a +ₙ 32 →
+    a +ₙ 32 *ₙ x ≡ b +ₙ 32 *ₙ y → (a ≡ b) × (x ≡ y)
+digits a b x y lo hi eq = omega
+
+range : (i : Slot) → (4 ≤ₙ place i) × (place i ≤ₙ 21)
+range lx = omega
+range ly = omega
+range lz = omega
+range rx = omega
+range ry = omega
+range rz = omega
+
+abbrev pub Deltas : Map → Type 0
+Deltas m = (place m.0 ≡ place m.3 +ₙ 10) × (place m.1 ≡ place m.4 +ₙ 11) ×
+           (place m.2 ≡ place m.5 +ₙ 13)
+
+pub displacements : (m : Map) → left m ≡ right m +ₙ weight 10 11 13 → Deltas m
+displacements m eq =
+    let a = place m.0 in let b = place m.1 in let c = place m.2 in
+    let x = place m.3 +ₙ 10 in let y = place m.4 +ₙ 11 in let z = place m.5 +ₙ 13 in
+    let first = digits a x (b +ₙ 32 *ₙ c) (y +ₙ 32 *ₙ z)
+            (omega only (range m.0, range m.3)) (omega only (range m.0, range m.3)) (omega only eq) in
+    let second = digits b y c z
+            (omega only (range m.1, range m.4)) (omega only (range m.1, range m.4)) first.1 in
+    (first.0, second.0, second.1)
+
+choices : (i : Slot) → (place i ≡ 14) ⊎ (place i ≡ 16) ⊎ (place i ≡ 21) ⊎
+    (place i ≡ 4) ⊎ (place i ≡ 5) ⊎ (place i ≡ 8)
+choices lx = inl refl
+choices ly = inr (inl refl)
+choices lz = inr (inr (inl refl))
+choices rx = inr (inr (inr (inl refl)))
+choices ry = inr (inr (inr (inr (inl refl))))
+choices rz = inr (inr (inr (inr (inr refl))))
+
+abbrev index : ℕ → Slot
+index n = cond (eqb n 14) lx (cond (eqb n 16) ly (cond (eqb n 21) lz
+          (cond (eqb n 4) rx (cond (eqb n 5) ry rz))))
+
+decode : (s : Slot) → index (place s) ≡ s
+decode lx = refl
+decode ly = refl
+decode lz = refl
+decode rx = refl
+decode ry = refl
+decode rz = refl
+
+identify : (s : Slot) (x : ℕ) → place s ≡ x → s ≡ index x
+identify s x eq = sym (decode s) ∙ ap index eq
+
+pub recover : (m : Map) → left m ≡ right m +ₙ weight 10 11 13 → m ≡ home
+recover m eq =
+    let d = displacements m eq in
+    let x : (place m.0 ≡ 14) × (place m.3 ≡ 4) = omega only (choices m.0, choices m.3, d.0) in
+    let y : (place m.1 ≡ 16) × (place m.4 ≡ 5) = omega only (choices m.1, choices m.4, d.1) in
+    let z : (place m.2 ≡ 21) × (place m.5 ≡ 8) = omega only (choices m.2, choices m.5, d.2) in
+    λ i. (identify m.0 14 x.0 i, identify m.1 16 y.0 i, identify m.2 21 z.0 i,
+          identify m.3 4 x.1 i, identify m.4 5 y.1 i, identify m.5 8 z.1 i)
+
+-- k is the stored radial factor, common to both projections. The
+-- direction is (1,32,1024)/128 and each slot unit is 1/4 angstrom.
+abbrev pub ideal : Map → ℚ → ℚ
+ideal m k = (nat (left m) - nat (right m)) * k * (1 // 512)
+
+abbrev pub step : ℚ → ℚ
+step k = k * (1 // 512)
+
+separate : (m : Map) (k : ℚ) → m ≢ home → 𝟘 ≤ k →
+    (step k ≤ ideal m k - ideal home k) ⊎ (step k ≤ ideal home k - ideal m k)
+separate m k wrong pos =
+    let l = left m in let r = right m in
+    let unequal : l ≢ r +ₙ 13674 = λ eq. wrong (recover m eq) in
+    let cases : (r +ₙ 13674 +ₙ 1 ≤ₙ l) ⊎ (l +ₙ 1 ≤ₙ r +ₙ 13674) = omega only unequal in
+    let zero : ideal home k ≡ nat 13674 * k * (1 // 512) =
+            let L : left home ≡ 22030 = refl in let R : right home ≡ 8356 = refl in
+            rw (L, R) (lin pos (reify atom) unfold follows in tt) in
+    elim cases [
+      | inl high ↦
+          let up : nat r + nat 13674 + 𝟙 ≤ nat l =
+              rw (← nat-add r 13674, ← nat-add (r +ₙ 13674) 1) (nat_mono _ _ high) in
+          inl (rw zero (lin (pos ✕ up) (reify atom) unfold follows in tt))
+      | inr low ↦
+          let down : nat l + 𝟙 ≤ nat r + nat 13674 =
+              rw (← nat-add l 1, ← nat-add r 13674) (nat_mono _ _ low) in
+          inr (rw zero (lin (pos ✕ down) (reify atom) unfold follows in tt))
+    ]
+
+sides : (q : ℚ) → (q ≤ abs q) × (neg q ≤ abs q)
+sides q = (≤-abs ℚ_algebra q, neg-≤-abs ℚ_algebra q)
+
+-- a and b are the two reported projections. c is the same central
+-- slope in both comparisons. No correlation of the errors is required.
+pub margin : (m : Map) (k a b c e f : ℚ) → m ≢ home → 𝟘 ≤ k →
+    abs (a - ideal home k) ≤ e → abs (b - ideal m k) ≤ f →
+    step k - abs (a - c) - e - f ≤ abs (b - c)
+margin m k a b c e f wrong pos A B =
+    let bounds = A & B & sides (a - ideal home k) & sides (b - ideal m k)
+                    & sides (a - c) & sides (b - c) in
+    elim (separate m k wrong pos) [
+      | inl high ↦ lin (high & bounds) (reify atom) unfold follows in tt
+      | inr low ↦ lin (low & bounds) (reify atom) unfold follows in tt
+    ]
+
+-- Each of the two triples has componentwise bounds of its own.
+abbrev pub Field : Type 0
+Field = ℚ × ℚ × ℚ
+
+abbrev pub dot : Field → ℚ
+dot g = (g.0 + nat 32 * g.1 + nat 1024 * g.2) * (1 // 128)
+
+abbrev pub axis : Slot → Slot → ℚ → ℚ
+axis i j k = (nat (place i) - nat (place j)) * k * (1 // 4)
+
+abbrev pub Exact : Map → ℚ → Field
+Exact m k = (axis m.0 m.3 k, axis m.1 m.4 k, axis m.2 m.5 k)
+
+expand : (x y z : ℕ) → nat (weight x y z) ≡ nat x + nat 32 * (nat y + nat 32 * nat z)
+expand x y z =
+    rw (nat-add x (32 *ₙ (y +ₙ 32 *ₙ z)), nat-mul 32 (y +ₙ 32 *ₙ z),
+        nat-add y (32 *ₙ z), nat-mul 32 z) refl
+
+pub projection : (m : Map) (k : ℚ) → dot (Exact m k) ≡ ideal m k
+projection m k =
+    rw (expand (place m.0) (place m.1) (place m.2),
+        expand (place m.3) (place m.4) (place m.5)) (ring (reify atom) unfold alike in tt)
+
+abbrev pub Close : Map → ℚ → Field → ℚ → Type 0
+Close m k g u =
+    let h = Exact m k in
+    (abs (g.0 - h.0) ≤ u) × (abs (g.1 - h.1) ≤ u) × (abs (g.2 - h.2) ≤ u)
+
+abbrev pub budget : ℚ → ℚ
+budget u = (1057 // 128) * u
+
+pub propagate : (m : Map) (k : ℚ) (g : Field) (u : ℚ) → Close m k g u →
+    abs (dot g - ideal m k) ≤ budget u
+propagate m k g u close =
+    let h = Exact m k in
+    let weights = close.0 & close.1 & close.2 & sides (g.0 - h.0) & sides (g.1 - h.1) & sides (g.2 - h.2) in
+    rw (← projection m k) (abs-≤ ℚ_algebra _ _
+        (lin weights (reify atom) unfold follows in tt) (lin weights (reify atom) unfold follows in tt))
+
+-- Reconstructed factor, observed clean discrepancy and
+-- worst single-product error. The constants are exact rationals.
+abbrev pub factor : ℚ
+factor = 3260644851996035 // 576460752303423488
+
+abbrev pub clean : ℚ
+clean = 128648479655 // 9223372036854775808
+
+abbrev pub unit_error : ℚ
+unit_error = 1 // 576460752303423488
+
+abbrev pub Inputs : Map → ℚ → Field → Field → ℚ → Type 0
+Inputs m k g h c =
+    (factor ≤ k) × (abs (dot g - c) ≤ clean) ×
+    Close home k g unit_error × Close m k h unit_error
+
+pub reject : (m : Map) (k : ℚ) (g h : Field) (c : ℚ) → m ≢ home →
+    Inputs m k g h c → 1 // 100000 < abs (dot h - c)
+reject m k g h c wrong ok =
+    let p : 𝟘 ≤ k = lin ok.0 (reify atom) unfold follows in tt in
+    let bound = margin m k (dot g) (dot h) c (budget unit_error) (budget unit_error)
+              wrong p (propagate home k g unit_error ok.2) (propagate m k h unit_error ok.3) in
+    lin (bound & ok.0 & ok.1) (reify atom) unfold follows in tt
+
+-- At fixed geometry the test accepts exactly the intended map, even
+-- allowing two independent final roundings of the intended projection.
+pub decision : (m : Map) (k : ℚ) (g h : Field) (c : ℚ) → Inputs m k g h c →
+    (abs (dot h - c) ≤ 1 // 100000) ↔ (m ≡ home)
+decision m k g h c ok = (only_home, accepts)
+  where
+    only_home : abs (dot h - c) ≤ 1 // 100000 → m ≡ home
+    only_home pass =
+        let lhs = left m in let rhs = right m +ₙ 13674 in
+        let cases : (lhs ≡ rhs) ⊎ (lhs ≢ rhs) = omega in
+        elim cases [
+          | inl same ↦ recover m same
+          | inr miss ↦
+              let wrong : m ≢ home = λ p. miss (rw p refl) in
+              absurd (reject m k g h c wrong ok pass)
+        ]
+    accepts : m ≡ home → abs (dot h - c) ≤ 1 // 100000
+    accepts same =
+        let A = propagate home k g unit_error ok.2 in
+        let B = propagate home k h unit_error (subst (λ n. Close n k h unit_error) same ok.3) in
+        let facts = A & B & ok.1 & sides (dot g - c) &
+                sides (dot g - ideal home k) & sides (dot h - ideal home k) in
+        abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                           (lin facts (reify atom) unfold follows in tt)
+
+abbrev pub center : ℚ
+center = 10630145507561 // 70368744177664
+
+abbrev pub observed : Field
+observed = (1018951516248761 // 72057594037927936,
+            1120846667873637 // 72057594037927936,
+            5298547884493557 // 288230376151711744)
+
+abbrev pub switched : Field
+switched = (observed.1, observed.1, observed.2)
+
+-- The second field is a substitution in the model, not a second native run.
+pub witness : (nearest ≢ home) × Inputs nearest factor observed switched center ×
+    (abs (dot observed - center) ≤ 1 // 100000) × (abs (dot switched - center) < 3 // 250000)
+unfolding computes
+witness = (λ eq. omega (ap left eq), (tt, tt, (tt, tt, tt), (tt, tt, tt)), tt, λ no. no)

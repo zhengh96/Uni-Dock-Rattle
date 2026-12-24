@@ -1,0 +1,80 @@
+#![dialect(Rust)]
+
+// Synthetic states enter before clustering. No expected output enters this process.
+use physics::objective::{Bias, RING, Search};
+use physics::pose::Pose;
+use physics::score::{Ligand, Pocket, Receptor};
+use physics::search::{Local, Schedule, State};
+use physics::topology::Site;
+use physics::vina::SEARCH;
+use std::io::{self, Read};
+
+fn run(input: &str) -> Option<()> {
+    let mut words = input.split_whitespace();
+    let mut read = || words.next()?.parse::<u64>().ok();
+    let inner = match read()? {
+        0 => None,
+        1 => Some(Pocket { low: [-1.0; 3], high: [1.0; 3] }),
+        _ => return None,
+    };
+    let pool = read()?;
+    let write = read()?;
+    let energy_range = f64::from_bits(read()?);
+    let rmsd = f64::from_bits(read()?);
+    let n = read()?;
+    if n > 8 || write > 8 || pool > 8 || !energy_range.is_finite() || energy_range < 0.0 ||
+        !rmsd.is_finite() || !(0.0..=8.0).contains(&rmsd) { return None; }
+    let cfg = Schedule {
+        seed: 0, chains: n as usize, steps: 0, local_steps: 0, refine: 0, randomize: false,
+        fixed: true, rmsd, energy_range, pool: pool as usize, write: write as usize,
+    };
+    let mut seen = [false; 8];
+    let mut states = Vec::new();
+    for _ in 0..n {
+        let id = read()?;
+        let energy = f64::from_bits(read()?);
+        let x = f64::from_bits(read()?);
+        let y = f64::from_bits(read()?);
+        if id >= n || seen[id as usize] || !energy.is_finite() ||
+            !(x.abs() <= 16.0 && y.abs() <= 16.0) { return None; }
+        seen[id as usize] = true;
+        let pose = Pose::initial(&[[x, 0.0, 0.0], [y, 0.0, 0.0], [8.0, 0.0, 0.0]], &[]);
+        states.push(State { pose, energy, chain: id as usize });
+    }
+    if words.next().is_some() { return None; }
+    let atom = Site {
+        kind: 2, radius: 1.9, charge: 0.0, charged: false, polar: false, aromatic: false,
+        hydrophobic: false, donor: false, acceptor: false, rotatable: false, antecedent: None,
+        hydrogens: vec![],
+    };
+    let lig = Ligand {
+        sites: vec![atom.clone(), atom.clone(), Site { kind: 0, ..atom }],
+        pairs: vec![], penalties: vec![], torsion_count: 0,
+    };
+    let rec = Receptor {
+        sites: vec![], xyz: vec![], heavy: vec![],
+        pocket: Pocket { low: [-16.0; 3], high: [16.0; 3] }, grid: None,
+    };
+    let obj = Search { rec: &rec, lig: &lig, weights: SEARCH, angular: false, inner,
+                       anchors: &[], rings: &[], ring_weights: RING, bias: Bias::Off };
+    let mut local = Local::new(&Pose::initial(&[[0.0; 3]; 3], &[]), cfg.fixed);
+    match obj.shortlist(states, &cfg, &[], &[0], &mut local) {
+        None => println!("none"),
+        Some(out) => {
+            print!("{}", out.len());
+            for state in out {
+                print!(" {} {} {} {}", state.chain, state.energy.to_bits(),
+                       state.pose.xyz[0][0].to_bits(), state.pose.xyz[1][0].to_bits());
+            }
+            println!();
+        }
+    }
+    Some(())
+}
+
+fn main() -> u8 {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() { return 1; }
+    if input.is_empty() || !input.lines().all(|line| run(line).is_some()) { return 2; }
+    0
+}

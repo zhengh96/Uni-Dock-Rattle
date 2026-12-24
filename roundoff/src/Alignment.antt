@@ -1,0 +1,98 @@
+-- Energy of one alignment row. Exponential evaluation is a separate link.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Bounded
+from Physics use alignment_argument, alignment_energy
+from RattleFloats.Code use add, div, done, lit, mul, sub
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, inv, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use mul_nonneg, total, ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+use reals.Solver.Poly as P
+from reals.Solver.Poly use Expr, var, ⊖, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval, value-norm
+from std.List use List, [], ◌∷◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev direct : Setting
+direct = record { ranges = []; rules = []; rounds = 0; given = 1; small = 1 // (2 ^ 100) }
+
+abbrev argument : List Step
+argument = (lit 0x3ff0000000000000 λ one. lit 0x4008000000000000 λ three.
+            sub one 0 λ d. mul three d λ _. done) 1
+
+abbrev arg_claim : List Claim
+arg_claim = [ record { computed = var 4; wanted = P.lit 3 1 ⊗ (P.lit 1 1 ⊕ ⊖ (var 0));
+                       most = 1 // (2 ^ 39); powers = [] } ]
+
+exponent_checked : T (accepts direct [ limit (nat 1024) ] [ var 0 ] argument arg_claim)
+unfolding tests
+exponent_checked = tt
+
+pub exponent_error : (r : Float) → Bounded r (nat 1024)
+    → Within (alignment_argument r) ((3 // 1) * (𝟙 - val r)) (1 // (2 ^ 39))
+unfolding tests eval
+exponent_error r R =
+    let xs = [ r ] in
+    let (good, holds) = accurate direct [ limit (nat 1024) ] [ var 0 ] argument arg_claim
+        exponent_checked [] [ val r ] xs tt refl
+        (size _ (val r) (unfold computes in tt) R.1, tt) tt ((R.0, refl), tt) tt in
+    (good_at (run argument xs) 4 good, holds.0)
+
+abbrev rhs : Expr
+rhs = P.lit 1 1 ⊕ ⊖ (var 2)
+
+abbrev setting : Setting
+setting = record {
+    ranges = []; rules = [ (0, 2, P.norm rhs) ]; rounds = 4; given = 3; small = 1 // (2 ^ 100);
+}
+
+abbrev limits : List Atom
+limits = [ limit (nat 32), limit (nat 4096), limit 𝟙 ]
+
+abbrev quotient : List Step
+quotient = (lit 0x3ff0000000000000 λ one. add one 0 λ denominator.
+            div 1 denominator (var 2) λ _. done) 2
+
+abbrev energy_claim : List Claim
+energy_claim = [ record { computed = var 4; wanted = var 1 ⊗ var 2;
+                          most = 1 // (2 ^ 34); powers = [] } ]
+
+quotient_checked : T (accepts setting limits [ var 0, var 1 ] quotient energy_claim)
+unfolding tests
+quotient_checked = tt
+
+reciprocal : (t : ℚ) → 𝟘 ≤ t → let q = inv (𝟙 + t) in
+    (abs q ≤ 𝟙) × (t * q ≡ 𝟙 + neg q)
+reciprocal t T =
+    let d = 𝟙 + t in
+    let q = inv d in
+    let pos : 𝟘 < d = lin T (reify atom) unfold follows in tt in
+    let ok = mul-inv_of_pos d pos in
+    let qp : 𝟘 ≤ q = total q 𝟘 (inv-pos d pos) in
+    let prod = mul_nonneg t q T qp in
+    let eq = abs_of_nonneg ℚ_algebra q qp in
+    (lin (ok & prod & eq) (reify atom) unfold follows in tt,
+     lin ok (reify atom) unfold follows in tt)
+
+pub energy_error : (a t : Float) → Bounded a (nat 4096) → Bounded t (nat 32) → 𝟘 ≤ val t
+    → Within (alignment_energy a t) (val a * inv (𝟙 + val t)) (1 // (2 ^ 34))
+unfolding tests eval
+energy_error a t A T pos =
+    let q = inv (𝟙 + val t) in
+    let (tight, solve) = reciprocal (val t) pos in
+    let xs = [ t, a ] in
+    let ρ = [ val t, val a, q ] in
+    let (good, holds) = accurate setting limits [ var 0, var 1 ] quotient energy_claim quotient_checked [] ρ xs tt refl
+        (size _ (val t) (unfold computes in tt) T.1,
+         (size _ (val a) (unfold computes in tt) A.1, (size _ q (unfold computes in tt) tight, tt)))
+        (solve ∙ sym (value-norm ℚ_algebra ρ rhs), tt)
+        ((T.0, refl), ((A.0, refl), tt)) tt in
+    (good_at (run quotient xs) 4 good, holds.0)

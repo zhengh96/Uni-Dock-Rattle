@@ -1,0 +1,236 @@
+-- Two rankings and a change of keys. All tallies are natural counts.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+use DockRoundoff.FinalOrder as F
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RetentionSelection use Keys, Bits
+use DockRoundoff.RetentionSelection as R
+use DockRoundoff.ScoreOrder as O
+use DockRoundoff.ShortlistTail as S
+from Physics use unit, zero as origin
+from RattleFloats.Ieee use Float, fin, lt
+from RattleIntegers.Integer use pos
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from native.Bool use ltb
+from native.List use length
+from reals.Rational.Rat use ℚ, computes, leb, nat
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use Permᴰ, [], ◌∷◌
+use std.List.Permᴰ as D
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Weight : Type 0
+Weight = ℕ → ℕ
+
+abbrev pub tally : Weight → Keys → ℕ
+tally g [] = 0
+tally g (x ∷ xs) = g x + tally g xs
+
+move : (g : Weight) {xs ys : Keys} → Permᴰ xs ys → tally g xs ≡ tally g ys
+move g D.nil = refl
+move g (D.cons eq p) = rw (eq, move g p) refl
+move g (D.swap e f) = rw (e, f) omega
+move g (D.trans p q) = move g p ∙ move g q
+
+-- We count all unselected positions, including a missing mask suffix.
+abbrev pub miss : Keys → Bits → Keys
+miss [] bs = []
+miss (x ∷ xs) [] = x ∷ xs
+miss (x ∷ xs) (true ∷ bs) = miss xs bs
+miss (x ∷ xs) (false ∷ bs) = x ∷ miss xs bs
+
+pub scan : (g : Weight) (xs : Keys) (bs : Bits) →
+    tally g xs ≡ tally g (miss xs bs) + tally g (R.emit xs bs)
+scan g [] bs = refl
+scan g (x ∷ xs) [] = omega
+scan g (x ∷ xs) (true ∷ bs) = omega only (scan g xs bs)
+scan g (x ∷ xs) (false ∷ bs) = omega only (scan g xs bs)
+
+abbrev pub cut : ℕ → Keys → Keys
+cut zero xs = xs
+cut (suc n) [] = []
+cut (suc n) (x ∷ xs) = cut n xs
+
+pub quota : (g : Weight) (n : ℕ) (xs : Keys) →
+    tally g xs ≡ tally g (cut n xs) + tally g (R.take n xs)
+quota g zero xs = omega
+quota g (suc n) [] = refl
+quota g (suc n) (x ∷ xs) = omega only (quota g n xs)
+
+-- Index the shortlist by final occurrence, even if the order changed.
+-- No assumption on the value returned for an out-of-bounds index.
+abbrev pub source : ℕ → Keys → Weight
+source fallback [] i = fallback
+source fallback (x ∷ xs) zero = x
+source fallback (x ∷ xs) (suc i) = source fallback xs i
+
+offset : (g : Weight) (i n : ℕ) →
+    tally g (F.ordinals (suc i) n) ≡ tally (λ j. g (suc j)) (F.ordinals i n)
+offset g i zero = refl
+offset g i (suc n) = ap (λ s. g (suc i) + s) (offset g (suc i) n)
+
+pub handoff : (g : Weight) (fallback : ℕ) (pool : Keys) →
+    tally g pool ≡ tally (λ i. g (source fallback pool i)) (F.ordinals 0 (length pool))
+handoff g z [] = refl
+handoff g z (x ∷ xs) =
+    ap (λ s. g x + s) (handoff g z xs ∙ sym (offset (λ i. g (source z (x ∷ xs) i)) 0 (length xs)))
+
+-- A single traversal of the post-refinement order. Charge ineligible
+-- rows before counting eligible positions, then overflow before range.
+pub data Stage : Type 0 where
+  outside : Stage
+  overflow : Stage
+  wide : Stage
+
+abbrev pub lost : Stage → S.Mask → S.Score → ℚ → ℕ → ℕ → ℕ → Keys → Keys
+lost s f v t p w i [] = []
+lost s f v t p w i (x ∷ xs) =
+    let here = lost s f v t p w i xs in
+    let rest = lost s f v t p w (suc i) xs in
+    let room = ltb i p || ltb i w in
+    elim s [
+      | outside ↦ cond (f x) rest (x ∷ here)
+      | overflow ↦ cond (f x) (cond room rest (x ∷ rest)) here
+      | wide ↦ cond (f x) (cond room (cond (leb (val (v x)) t) rest (x ∷ rest)) rest) here
+    ]
+
+abbrev pub removed : Weight → S.Mask → S.Score → ℚ → ℕ → ℕ → ℕ → Keys → ℕ
+removed g f v t p w i xs =
+    tally g (lost outside f v t p w i xs) + tally g (lost overflow f v t p w i xs) +
+    tally g (lost wide f v t p w i xs)
+
+pub partition : (g : Weight) (f : S.Mask) (v : S.Score) (t : ℚ) (p w i : ℕ) (xs : Keys) →
+    tally g xs ≡ removed g f v t p w i xs + tally g (S.expected f v t p w i xs)
+partition g f v t p w i [] = refl
+partition g f v t p w i (x ∷ xs) =
+    let here = partition g f v t p w i xs in
+    let rest = partition g f v t p w (suc i) xs in
+    go (f x) (ltb i p || ltb i w) (leb (val (v x)) t) refl refl refl here rest
+  where
+    go : (a b c : Bool) → f x ≡ a → (ltb i p || ltb i w) ≡ b → leb (val (v x)) t ≡ c →
+        (here : tally g xs ≡ removed g f v t p w i xs + tally g (S.expected f v t p w i xs)) →
+        (rest : tally g xs ≡ removed g f v t p w (suc i) xs + tally g (S.expected f v t p w (suc i) xs)) →
+        tally g (x ∷ xs) ≡ removed g f v t p w i (x ∷ xs) + tally g (S.expected f v t p w i (x ∷ xs))
+    go false b c h k m here rest = rw h (omega only here)
+    go true false c h k m here rest = rw (h, k) (omega only rest)
+    go true true false h k m here rest = rw (h, k, m) (omega only rest)
+    go true true true h k m here rest = rw (h, k, m) (omega only rest)
+
+-- FinalOrder.internal supplies the guarded stable sort, the executable
+-- shortcut result and the unrestricted greedy mask at this same quota.
+abbrev pub Finish : Weight → ℕ → Keys → F.Table → ℕ → (d : R.Edge) → R.Total d → Bool → ℕ
+Finish g z pool table w d T active =
+    let rank = O.sort (F.value table) (F.ordinals 0 (length pool)) in
+    let bs = F.full d T rank in
+    let reps = R.emit rank bs in
+    let out = F.run d T false active table (length pool) w in
+    let fromPool : Weight = λ i. g (source z pool i) in
+    tally fromPool (miss rank bs) + tally fromPool (cut w reps) + tally fromPool out
+
+pub final : (g : Weight) (z : ℕ) (pool : Keys) (table : F.Table) (w : ℕ)
+    (radius count : Float) (pairs : R.Pairing) (B : Bounded radius (nat 8))
+    (H : (i j : ℕ) → R.Fit count (pairs i j)) →
+    let d = R.edges radius pairs in
+    let T : R.Total d = λ i j. R.judge radius count (pairs i j) B (H i j) in
+    F.Passed table (F.ordinals 0 (length pool)) →
+    tally g pool ≡ Finish g z pool table w d T (lt origin radius)
+final g z pool table w radius count pairs B H ok =
+    let d = R.edges radius pairs in
+    let T : R.Total d = λ i j. R.judge radius count (pairs i j) B (H i j) in
+    let rank = O.sort (F.value table) (F.ordinals 0 (length pool)) in
+    let bs = F.full d T rank in
+    let reps = R.emit rank bs in
+    let fromPool : Weight = λ i. g (source z pool i) in
+    let ordered = F.internal table (length pool) w radius count pairs B H ok in
+    let sorted = handoff g z pool ∙ move fromPool ordered.0 in
+    let prefix = sym (R.prefix rank bs w) ∙ ordered.4 in
+    let end = quota fromPool w reps ∙ ap (λ xs. tally fromPool (cut w reps) + tally fromPool xs) prefix in
+    sorted ∙ (omega only (scan fromPool rank bs, end))
+
+-- Accounting for all chains. u is the refined score on survivors.
+-- In the unrefined case set u = v and apply ScoreOrder.unchanged.
+pub ancestry : (g : Weight) (z k : ℕ) (xs : Keys) (v u : S.Score)
+    (radius n : Float) (before after : R.Pairing)
+    (B : Bounded radius (nat 8))
+    (I : (i j : ℕ) → R.Fit n (before i j))
+    (H : (i j : ℕ) → R.Fit n (after i j))
+    (enabled : Bool) (box : S.Mask) (width : Float) (p w : ℕ) (table : F.Table) →
+    let start = O.sort v (k ∷ xs) in
+    let d = R.edges radius before in
+    let T : R.Total d = λ i j. R.judge radius n (before i j) B (I i j) in
+    let bs = F.full d T start in
+    let reps = R.emit start bs in
+    let rank = O.sort u reps in
+    let e = R.edges radius after in
+    let U : R.Total e = λ i j. R.judge radius n (after i j) B (H i j) in
+    S.Valid v (k ∷ xs) → S.Valid u reps → S.Range width →
+    (law : S.Law enabled box u width p w rank) ×
+    let f = S.eligible law.0 box in
+    let t = S.limit (u law.1) width in
+    let pool = S.expected f u t p w 0 rank in
+    (S.run enabled box u width p w rank ≡ some pool) ×
+    (F.Passed table (F.ordinals 0 (length pool)) →
+     tally g (k ∷ xs) ≡ tally g (miss start bs) + removed g f u t p w 0 rank +
+                         Finish g z pool table w e U (lt origin radius))
+ancestry g z k xs v u radius n before after B I H enabled box width p w table V A W =
+    let start = O.sort v (k ∷ xs) in
+    let d = R.edges radius before in
+    let T : R.Total d = λ i j. R.judge radius n (before i j) B (I i j) in
+    let bs = F.full d T start in
+    let reps = R.emit start bs in
+    let rank = O.sort u reps in
+    let search = O.refined v u k xs d T enabled box width p w V A W in
+    let law = search.3 in
+    let f = S.eligible law.0 box in
+    let t = S.limit (u law.1) width in
+    let pool = S.expected f u t p w 0 rank in
+    let a = move g search.0.0 ∙ scan g start bs in
+    let b = move g search.2.0 ∙ partition g f u t p w 0 rank in
+    (law, (law.4, λ ok. omega only (a, b, final g z pool table w radius n after B H ok)))
+
+-- One witness for each rejection route after the first scan.
+abbrev repr : Keys
+repr = [ 4, 0, 6, 5, 1, 2, 3 ]
+
+abbrev inside : S.Mask
+inside zero = false
+inside (suc i) = true
+
+abbrev energy : S.Score
+energy zero = fin false 1 (pos 1)
+energy (suc zero) = fin false 5 (pos 0)
+energy (suc (suc zero)) = fin false 3 (pos 1)
+energy (suc (suc (suc zero))) = fin false 7 (pos 0)
+energy (suc (suc (suc (suc zero)))) = origin
+energy (suc (suc (suc (suc (suc zero))))) = fin false 1 (pos 2)
+energy (suc (suc (suc (suc (suc (suc i)))))) = fin false 3 (pos 0)
+
+abbrev component : F.Table
+component i = record { intra = intra i; inter = origin; penalty = origin; bias = origin }
+  where
+    intra : S.Score
+    intra zero = unit
+    intra (suc zero) = origin
+    intra (suc (suc zero)) = origin
+    intra (suc (suc (suc i))) = fin false 1 (pos 1)
+
+pub window :
+    (lost outside inside energy (nat 5) 5 2 0 repr ≡ [ 0 ]) ×
+    (lost overflow inside energy (nat 5) 5 2 0 repr ≡ [ 3 ]) ×
+    (lost wide inside energy (nat 5) 5 2 0 repr ≡ [ 2 ]) ×
+    (S.expected inside energy (nat 5) 5 2 0 repr ≡ [ 4, 6, 5, 1 ])
+unfolding tests val computes
+window = (refl, refl, refl, refl)
+
+-- Final order of the eight-chain control is [1, 2, 0, 3] in ordinal
+-- space. Ordinal 2 is suppressed and ordinal 3 exceeds the quota.
+pub witness :
+    let pool : Keys = [ 4, 6, 5, 1 ] in
+    let rank = O.sort (F.value component) (F.ordinals 0 (length pool)) in
+    let bs : Bits = [ true, false, true, true ] in
+    let out = R.take 2 (R.emit rank bs) in
+    (rank ≡ [ 1, 2, 0, 3 ]) × (out ≡ [ 1, 0 ]) × (source 99 pool 1 ≡ 6) × (source 99 pool 0 ≡ 4) ×
+    (miss rank bs ≡ [ 2 ]) × (cut 2 (R.emit rank bs) ≡ [ 3 ]) ×
+    (tally (source 99 pool) out ≡ 10)
+witness = (refl, refl, refl, refl, refl, refl, refl)

@@ -1,0 +1,54 @@
+-- From the nine postconditions of direction_ray to the errors of the
+-- returned axes. Each target uses the stored difference and stored radius.
+from DockRoundoff.ContactGeometry use contact_geometry
+from DockRoundoff.ContactRadiusBounds use interior_bounds
+from DockRoundoff.Distance use exact2
+from DockRoundoff.GeometryOutputs use axis_good
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.RadialProjection as R
+from Physics use diff, distance2, radius, unit
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use computes, nat, ◌-◌, ◌<◌
+from std.Path use ◌≡◌
+
+unit_bound : Bounded unit (nat 4096)
+unfolding tests val computes
+unit_bound = ((tt, tt), tt)
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → N.direction_ray_result → Type 1
+Guarantees a b c u v w result =
+    let d = result.0 in
+    let r = result.1 in
+    (d.0 ≡ diff a u) × (d.1 ≡ diff b v) × (d.2 ≡ diff c w) ×
+    (d.3 ≡ distance2 a b c u v w) × (r ≡ radius d.3) ×
+    Good d.0 × Good d.1 × Good d.2 × Good d.3 ×
+    R.Domain r unit d.0 d.1 d.2 × R.Guarantees r unit d.0 d.1 d.2 result.2
+
+pub ray_from_source : (a b c u v w : Float) (result : N.direction_ray_result)
+    → Good a → Good b → Good c → Good u → Good v → Good w
+    → exact2 a b c u v w < nat 64
+    → N.direction_ray a b c u v w result → Guarantees a b c u v w result
+ray_from_source a b c u v w result A B C U V W inside post =
+    let d = result.0 in
+    let nonnegative = square (val a - val u) & square (val b - val v) & square (val c - val w) in
+    let X = axis_good a u A U (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let Y = axis_good b v B V (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let Z = axis_good c w C W (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let D = (interior_bounds a b c u v w A B C U V W inside).0 in
+    let geo = contact_geometry a b c u v w A B C U V W inside in
+    let x = same_finite d.0 (diff a u) X.0 post.0 in
+    let y = same_finite d.1 (diff b v) Y.0 post.1 in
+    let z = same_finite d.2 (diff c w) Z.0 post.2 in
+    let s = same_finite d.3 (distance2 a b c u v w) D.0 post.3 in
+    let r = same_finite result.1 (radius d.3) (rw s geo.0.0.0.0) post.4 in
+    let domain : R.Domain result.1 unit d.0 d.1 d.2 =
+        rw (r, s, x, y, z) (geo.0.0, unit_bound, geo.1) in
+    (x, y, z, s, r, rw x X, rw y Y, rw z Z, rw s D, domain,
+     R.radial_projection_error result.1 unit d.0 d.1 d.2 result.2 domain
+        (post.5, post.6, post.7, post.8))

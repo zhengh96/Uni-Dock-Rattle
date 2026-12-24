@@ -1,0 +1,10 @@
+{
+  "name": "DockAnalysis",
+  "src": "src",
+  "mounts": {
+    "std": "../../toolchain/antt/lib",
+    "native": "../../toolchain/antt/lib/native",
+    "reals": "../../toolchain/antt/lib/reals"
+  },
+  "native-extensions": ["nat"]
+}

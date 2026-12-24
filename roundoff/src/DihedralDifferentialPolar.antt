@@ -1,0 +1,97 @@
+-- Differentiate the actual half-angle definition in reals.Analysis.Atan.
+-- Its domain excludes the origin and the nonpositive side of the real axis.
+from DockAnalysis.Geometry use ScalarPath
+from DockRoundoff.DihedralDifferentialAtan use atan_derivative
+from DockRoundoff.DihedralDifferentialWork use Rate
+from RattleFloats.Solve.Real use
+    atom, follows, lin, multiple, of_≡, square, to_≡, ℝ_algebra, ◌&◌
+from reals.Analysis.Atan use atan, atan2, norm, norm-mul-norm, sin-atan
+from reals.Analysis.Deriv use constant
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.PartialReal use sqrt_deriv
+from reals.Analysis.Sqrt use sqrt, sqrt-pos, sqrt_nonneg
+from reals.Analysis.Trig use cos, pythagoras
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use mul-inv, mul-pos
+from reals.Field.Strict use <_of_part_of_gap
+from reals.Solver.Order use ≤_of_squares
+from std.Logic use inr
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Cut : ℝ → ℝ → Type 0
+Cut x y = 𝟘 < x + norm x y
+
+positive : (x y : ℝ) → Cut x y → 𝟘 < x * x + y * y
+positive x y cut =
+    let r = norm x y in
+    let bound : x ≤ r = ≤_of_squares ℝ_algebra _ _ (sqrt_nonneg _)
+        (lin (of_≡ (norm-mul-norm x y) & square y) (reify atom) unfold follows in tt) in
+    let p = <_of_part_of_gap 2 𝟘 (x + r) 𝟘 r cut (lin bound (reify atom) unfold follows in tt) in
+    subst (λ z. 𝟘 < z) (norm-mul-norm x y) (mul-pos r r p p)
+
+half_scale : (x y R j : ℝ) → R * R ≡ x * x + y * y → (x + R) * j ≡ 𝟙 →
+    let c = cos (atan (y * j)) in whole 2 * (c * c) * j * R ≡ 𝟙
+half_scale x y R j radius law =
+    let c = cos (atan (y * j)) in
+    let half : whole 2 * j * R ≡ 𝟙 + (y * j) * (y * j) =
+        to_≡ (lin (multiple (j * j) (of_≡ radius) & multiple ((x - R) * j + 𝟙) (of_≡ law))
+            (reify atom) unfold follows in tt) in
+    let normed = sym (ap (λ z. z * z + c * c) (sin-atan (y * j))) ∙ pythagoras (atan (y * j)) in
+    to_≡ (lin (multiple (c * c) (of_≡ half) & of_≡ normed) (reify atom) unfold follows in tt)
+
+orientation : (x y dx dy R i j : ℝ) → R * R ≡ x * x + y * y → R * i ≡ 𝟙 → (x + R) * j ≡ 𝟙 →
+    let slope = dy - y * j * (dx + i * (x * dx + y * dy)) in
+    R * slope ≡ x * dy - y * dx
+orientation x y dx dy R i j radius ri law =
+    to_≡ (lin (multiple (y * j * (x * dx + y * dy)) (of_≡ ri)
+        & multiple (dy * j) (of_≡ radius) & multiple ((R - x) * dy + y * dx) (of_≡ law))
+        (reify atom) unfold follows in tt)
+
+unscale : (x y dx dy R i j m ω : ℝ) → R * R ≡ x * x + y * y → R * i ≡ 𝟙 → (x + R) * j ≡ 𝟙 →
+    Rate (x, y, dx, dy) m ω →
+    let c = cos (atan (y * j)) in
+    let dr = ½ * i * (dx * x + x * dx + (dy * y + y * dy)) in
+    𝟘 * atan (y * j) + whole 2 * (c * c * (dy * j + y * (neg (j * j) * (dx + dr)))) ≡ ω
+unscale x y dx dy R i j m ω radius ri law rate =
+    let c = cos (atan (y * j)) in
+    let slope = dy - y * j * (dx + i * (x * dx + y * dy)) in
+    let gain = whole 2 * (c * c) * j in
+    let clean = half_scale x y R j radius law in
+    let unit : R * R * m ≡ 𝟙 = ap (λ z. z * m) radius ∙ rate.0 in
+    let orient = orientation x y dx dy R i j radius ri law in
+    to_≡ (lin (multiple (gain * slope) (of_≡ unit) & multiple (slope * R * m) (of_≡ clean)
+        & multiple m (of_≡ orient) & of_≡ rate.1) (reify atom) unfold follows in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  abbrev pub Open : ScalarPath {D = D} → ScalarPath {D = D} → Type (1 ⊔ κ)
+  Open X Y = (t : ℝ) (k : D t) → Cut (X t k) (Y t k)
+
+  pub atan2_derivative : (X Y : ScalarPath) (valid : Open X Y) (t : ℝ) (k : D t) (dx dy m ω : ℝ) →
+      DerivAt X t k dx → DerivAt Y t k dy → Rate (X t k, Y t k, dx, dy) m ω →
+      DerivAt (λ z h. atan2 (Y z h) (X z h) (valid z h)) t k ω
+  unfolding atan2
+  atan2_derivative X Y valid t k dx dy m ω dX dY rate =
+      let x = X t k in let y = Y t k in let R = norm x y in
+      let q : ScalarPath {D = D} = λ z h. X z h * X z h + Y z h * Y z h in
+      let ok : (z : ℝ) (h : D z) → 𝟘 < q z h = λ z h. positive _ _ (valid z h) in
+      let i = inv R (inr (sqrt-pos _ (ok t k))) in
+      let j = inv (x + R) (inr (valid t k)) in
+      let r : ScalarPath {D = D} = λ z h. sqrt (q z h) in
+      let sum : ScalarPath {D = D} = λ z h. X z h + r z h in
+      let inverse : ScalarPath {D = D} = λ z h. inv (sum z h) (inr (valid z h)) in
+      let arg : ScalarPath {D = D} = λ z h. Y z h * inverse z h in
+      let dq = DerivAt-add _ _ t k _ _ (DerivAt-mul X X t k _ _ dX dX) (DerivAt-mul Y Y t k _ _ dY dY) in
+      let dr = DerivAt-after (λ z (h : 𝟘 < z). sqrt z) q ok t k _ _ (sqrt_deriv _ (ok t k)) dq in
+      let dj = DerivAt-after inv sum (λ z h. inr (valid z h)) t k _ _
+          (inv_deriv _ (inr (valid t k))) (DerivAt-add X r t k _ _ dX dr) in
+      let tangent = DerivAt-mul Y inverse t k _ _ dY dj in
+      let half = DerivAt-after (λ z (_ : Unit {0}). atan z) arg (λ _ _. tt) t k _ _
+          (atan_derivative (y * j)) tangent in
+      let two = DerivAt-of_DerivEverywhere {D = D} (λ _. whole 2) (λ _. 𝟘)
+          (λ _ _. constant (whole 2)) t k in
+      let slope = DerivAt-mul (λ _ _. whole 2) (λ z h. atan (arg z h)) t k _ _ two half in
+      DerivAt-same _ t k _ _ (unscale x y dx dy R i j m ω (norm-mul-norm x y)
+          (mul-inv R (inr (sqrt-pos _ (ok t k)))) (mul-inv (x + R) (inr (valid t k))) rate) slope

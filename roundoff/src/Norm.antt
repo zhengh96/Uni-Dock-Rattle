@@ -1,0 +1,58 @@
+-- Root perturbation without dividing by a distance that can be zero.
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.Radius use sqrt_error
+from Physics use radius
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-add, rat-mul, rat_nonneg, rat_mono, ℝ_algebra
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, of_≡, ◌&◌, ◌✕◌
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use sqrt, sqrt_nonneg, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ
+from reals.Solver.Order use ≤_of_squares
+
+abbrev extra : ℚ → ℚ
+extra x = Q.◌+◌ (Q.◌+◌ x (Q.◌*◌ (bit 48) x)) (bit 93)
+
+root_drift : (x y : ℚ) → Q.◌≤◌ Q.𝟘 x → Q.◌≤◌ Q.𝟘 y → Q.◌≤◌ x (nat 1048576)
+    → Q.◌≤◌ y (extra x) → sqrt (rat {R = ℝ} y) ≤ sqrt (rat x) + rat (bit 39)
+root_drift x y X Y size close =
+    let u = rat {R = ℝ} x in
+    let v = rat {R = ℝ} y in
+    let r = sqrt u in
+    let pos = sqrt_nonneg u in
+    let small = rat_mono _ _ size in
+    let sq = of_≡ (sqrt-mul-sqrt_of_nonneg u (rat_nonneg _ X)) in
+    let sqy = of_≡ (sqrt-mul-sqrt_of_nonneg v (rat_nonneg _ Y)) in
+    let bound : r ≤ rat (nat 1024) = ≤_of_squares ℝ_algebra _ _
+        (lin pos (reify atom) unfold follows in tt)
+        (lin (sq & small) (reify atom) unfold follows in tt) in
+    let gap : v ≤ u + rat (bit 48) * u + rat (bit 93) =
+        rw (← rat-mul (bit 48) x, ← rat-add x (Q.◌*◌ (bit 48) x),
+            ← rat-add (Q.◌+◌ x (Q.◌*◌ (bit 48) x)) (bit 93))
+            (rat_mono _ _ close) in
+    ≤_of_squares ℝ_algebra _ _ (lin pos (reify atom) unfold follows in tt)
+        (lin (bound ✕ pos & sq & gap & sqy) (reify atom) unfold follows in tt)
+
+pub norm_error : (q : ℚ) (s : Float) → Good s → Q.◌≤◌ q (nat 1044484)
+    → Envelope q (val s) (bit 49) (bit 95)
+    → Bounded (radius s) (nat 1024) × Q.◌≤◌ Q.𝟘 (val (radius s))
+        × (abs (rat {R = ℝ} (val (radius s)) - sqrt (rat q)) ≤ rat (bit 38))
+norm_error q s valid size close =
+    let x = val s in
+    let h = S.◌&◌ close size in
+    let p = root_drift q x close.0 close.1 (S.lin h (reify S.atom) unfold S.follows in tt)
+        (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let n = root_drift x q close.1 close.0 (S.lin h (reify S.atom) unfold S.follows in tt)
+        (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let (ok, pos, gap) = sqrt_error s valid close.1 (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let err = of_abs_le _ _ gap in
+    (ok, pos, abs_le _ _ (lin (err & n) (reify atom) unfold follows in tt)
+                         (lin (err & p) (reify atom) unfold follows in tt))

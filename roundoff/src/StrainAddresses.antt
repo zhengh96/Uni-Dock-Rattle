@@ -1,0 +1,253 @@
+-- Keep parsed IDs, the read site of each arithmetic call and each
+-- observed gradient store separate. Even a zero change has one store.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianTailRange as T
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSweep as X
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, is_sign_negative, neg
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from native.Bool use eqb, eqb-eq-true_iff
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ℚ
+from std.Bool use Bool, cond, false, false≢true, true, true≢false
+from std.List use List, [], cons-ne-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Store : Type 0
+Store = ℕ × Float × Float × Float
+
+abbrev pub Journal : Type 0
+Journal = List (List Store)
+
+abbrev pub flat : Journal → List Store
+flat [] = []
+flat (xs ∷ js) = xs ++ flat js
+
+abbrev pub addresses : List Store → List ℕ
+addresses [] = []
+addresses (z ∷ zs) = z.0 ∷ addresses zs
+
+-- Execute the observed destinations and triplets alone.
+abbrev pub put : X.Field → Store → X.Field
+put g z d = Z.store (g d) z.0 (G.pick d z.1 z.2 z.3)
+
+abbrev pub replay : X.Field → List Store → X.Field
+replay g [] = g
+replay g (z ∷ zs) = replay (put g z) zs
+
+abbrev pub Checks : List X.Entry → List Store → Type 0
+Checks [] [] = Unit
+Checks (e ∷ es) (z ∷ zs) =
+    (eqb e.index z.0 ≡ true) × (z.1 ≡ e.out.4) × (z.2 ≡ e.out.5) × (z.3 ≡ e.out.6) × Checks es zs
+Checks _ _ = ⊥
+
+-- Row delimiters matter. A skipped occurrence consumes an empty group.
+abbrev pub Inspect : List T.Quad → List R.Row → Journal → Type 0
+Inspect [] [] [] = Unit
+Inspect (q ∷ qs) (R.skipped ∷ rs) (xs ∷ js) = (xs ≡ []) × Inspect qs rs js
+Inspect (q ∷ qs) (R.active t ∷ rs) (xs ∷ js) =
+    (eqb q.0 t.a.index ≡ true) × (eqb q.1 t.b.index ≡ true) ×
+    (eqb q.2 t.c.index ≡ true) × (eqb q.3 t.d.index ≡ true) ×
+    Checks [ R.at_site t t.a, R.at_site t t.b, R.at_site t t.c, R.at_site t t.d ] xs ×
+    Inspect qs rs js
+Inspect _ _ _ = ⊥
+
+join : (es fs : List X.Entry) (xs ys : List Store) →
+    Checks es xs → Checks fs ys → Checks (es ++ fs) (xs ++ ys)
+join [] fs [] ys left right = right
+join [] fs (x ∷ xs) ys left right = absurd left
+join (e ∷ es) fs [] ys left right = absurd left
+join (e ∷ es) fs (x ∷ xs) ys left right =
+    (left.0, left.1, left.2, left.3, join es fs xs ys left.4 right)
+
+pub aligned : (qs : List T.Quad) (rs : List R.Row) (js : Journal) →
+    Inspect qs rs js → T.QuadLink qs rs × Checks (R.entries rs) (flat js)
+aligned [] [] [] h = (tt, tt)
+aligned [] [] (xs ∷ js) h = absurd h
+aligned [] (r ∷ rs) js h = absurd h
+aligned (q ∷ qs) [] js h = absurd h
+aligned (q ∷ qs) (R.skipped ∷ rs) [] h = absurd h
+aligned (q ∷ qs) (R.active t ∷ rs) [] h = absurd h
+aligned (q ∷ qs) (R.skipped ∷ rs) (xs ∷ js) h =
+    let tail = aligned qs rs js h.1 in
+    (tail.0, rw h.0 tail.1)
+aligned (q ∷ qs) (R.active t ∷ rs) (xs ∷ js) h =
+    let tail = aligned qs rs js h.5 in
+    let a = (eqb-eq-true_iff q.0 t.a.index).0 h.0 in
+    let b = (eqb-eq-true_iff q.1 t.b.index).0 h.1 in
+    let c = (eqb-eq-true_iff q.2 t.c.index).0 h.2 in
+    let d = (eqb-eq-true_iff q.3 t.d.index).0 h.3 in
+    ((rw (← a, ← b, ← c, ← d) refl, tail.0),
+     join [ R.at_site t t.a, R.at_site t t.b, R.at_site t t.c, R.at_site t t.d ]
+        (R.entries rs) xs (flat js) h.4 tail.1)
+
+-- Only the active/skip pattern comes from the row list.
+abbrev pub expected : List T.Quad → List R.Row → List ℕ
+expected (q ∷ qs) (R.skipped ∷ rs) = expected qs rs
+expected (q ∷ qs) (R.active t ∷ rs) = T.four q ++ expected qs rs
+expected _ _ = []
+
+plan : (qs : List T.Quad) (rs : List R.Row) →
+    T.QuadLink qs rs → T.strain_ids (R.entries rs) ≡ expected qs rs
+plan [] [] h = refl
+plan [] (r ∷ rs) h = absurd h
+plan (q ∷ qs) [] h = absurd h
+plan (q ∷ qs) (R.skipped ∷ rs) h = plan qs rs h
+plan (q ∷ qs) (R.active t ∷ rs) h =
+    rw h.0 (ap (λ ids. t.a.index ∷ t.b.index ∷ t.c.index ∷ t.d.index ∷ ids) (plan qs rs h.1))
+
+pub execute : (es : List X.Entry) (xs : List Store) (g : X.Field) →
+    Checks es xs → (addresses xs ≡ T.strain_ids es) × (replay g xs ≡ X.final g es)
+execute [] [] g h = (refl, refl)
+execute [] (z ∷ zs) g h = absurd h
+execute (e ∷ es) [] g h = absurd h
+execute (e ∷ es) (z ∷ zs) g h =
+    let addr = (eqb-eq-true_iff e.index z.0).0 h.0 in
+    let pair : z ≡ (e.index, e.out.4, e.out.5, e.out.6) =
+        rw (addr, ← h.1, ← h.2, ← h.3) refl in
+    let same : put g z ≡ X.next g e = ap (λ x. put g x) pair in
+    let tail = execute es zs (X.next g e) h.4 in
+    (rw addr (ap (λ ids. z.0 ∷ ids) tail.0),
+     ap (λ u. replay u zs) same ∙ tail.1)
+
+pub routed : (n : ℕ) (qs : List T.Quad) (rs : List R.Row) (js : Journal) (g : X.Field) →
+    T.Quads n qs → Inspect qs rs js →
+    let xs = flat js in let ids = addresses xs in
+    T.QuadLink qs rs × (ids ≡ expected qs rs) × T.Bounded n ids ×
+    (replay g xs ≡ X.final g (R.entries rs)) ×
+    ((w : Float) (d : G.Coordinate) → ids ≡ T.targets (R.increments w d rs))
+routed n qs rs js g valid h =
+    let facts = aligned qs rs js h in
+    let seen = execute (R.entries rs) (flat js) g facts.1 in
+    (facts.0, seen.0 ∙ plan qs rs facts.0,
+     subst (T.Bounded n) (sym seen.0) (T.penalties n qs rs valid facts.0), seen.1,
+     λ w d. seen.0 ∙ T.strain_plan w d (R.entries rs) ∙ ap T.targets (R.history w d rs))
+
+pub finish : (qs : List T.Quad) (rs : List R.Row) (js : Journal)
+    (w s : Float) (m : ℚ) (p : F.Ref) (g : X.Field) (v : X.Reference) →
+    Inspect qs rs js → R.Receipts w g s m rs → F.Tracks w p → X.Matches g v →
+    (d : G.Coordinate) (i : ℕ) →
+    let out = replay g (flat js) d i in
+    (out ≡ Z.fold (g d i) (Z.history i (R.increments w d rs))) ×
+    F.Tracks out (X.reference w p v (R.entries rs) d i)
+finish qs rs js w s m p g v h receipts weight initial d i =
+    let seen = execute (R.entries rs) (flat js) g (aligned qs rs js h).1 in
+    let calls = (R.unpack w g s m rs receipts).3 in
+    let step = X.ordered w p g v (R.entries rs) weight initial calls d i in
+    rw seen.1 (step.0 ∙ ap (λ xs. Z.fold (g d i) (Z.history i xs)) (R.history w d rs), step.1)
+
+-- A nonempty arithmetic witness. A skipped source precedes a live
+-- occurrence with a zero rate, four writes and a nonzero strain weight.
+abbrev blank : X.Field
+blank d i = zero
+
+abbrev initial_ref : X.Reference
+initial_ref d i = (𝟘, 𝟘)
+
+abbrev site : ℕ → R.Site
+site i = record { index = i; jac = λ d. zero; slope = λ d. (𝟘, 𝟘); bound = λ d. Q.𝟘;
+    out = (zero, zero, zero, zero, zero, zero, zero) }
+
+abbrev live : R.Term
+live = record { energy = zero; value = (𝟘, 𝟘); total = zero; rate = zero; derivative = (𝟘, 𝟘);
+    a = site 2; b = site 0; c = site 3; d = site 1 }
+
+abbrev rows : List R.Row
+rows = [ R.skipped, R.active live ]
+
+abbrev sources : List T.Quad
+sources = [ (1,2,3,4), (2,0,3,1) ]
+
+abbrev zeros : List ℕ → List Store
+zeros [] = []
+zeros (i ∷ ids) = (i,zero,zero,zero) ∷ zeros ids
+
+abbrev sample : Journal
+sample = [ [], zeros [ 2,0,3,1 ] ]
+
+zero_estimate : F.Tracks zero (𝟘, 𝟘)
+zero_estimate = (E.start.0.0, E.start.1)
+
+room : (d : G.Coordinate) → S.Space zero zero (G.pick d zero zero zero) Q.𝟘
+unfolding tests val computes
+room G.first = (tt, tt)
+room G.second = (tt, tt)
+room G.third = (tt, tt)
+
+pub received : R.Receipts unit blank zero Q.𝟘 rows
+unfolding tests val computes
+received =
+    let z = zero_estimate in
+    (refl, z, tt,
+     ((refl,refl,refl,refl,refl,refl,refl), z, tt, λ d. (z, tt, room d)),
+     ((refl,refl,refl,refl,refl,refl,refl), z, tt, λ d. (z, tt, room d)),
+     ((refl,refl,refl,refl,refl,refl,refl), z, tt, λ d. (z, tt, room d)),
+     ((refl,refl,refl,refl,refl,refl,refl), z, tt, λ d. (z, tt, room d)), tt)
+
+pub witness :
+    let w : F.Ref = (rat (val unit), 𝟘) in
+    (addresses (flat sample) ≡ [ 2,0,3,1 ]) × T.Bounded 5 (addresses (flat sample)) ×
+    ((d : G.Coordinate) (i : ℕ) →
+        F.Tracks (replay blank (flat sample) d i) (X.reference unit w initial_ref (R.entries rows) d i))
+unfolding tests val computes
+witness =
+    let valid : T.Checked 5 [ 1,2,3,4 ] = (refl, (refl, (refl, (refl, tt)))) in
+    let bounds : T.Quads 5 sources = (valid, ((refl, (refl, (refl, (refl, tt)))), tt)) in
+    let h : Inspect sources rows sample = (refl, (refl,refl,refl,refl,
+        (refl,refl,refl,refl, (refl,refl,refl,refl, (refl,refl,refl,refl, (refl,refl,refl,refl, tt)))), tt)) in
+    let facts = routed 5 sources rows sample blank bounds h in
+    let w : F.Ref = (rat (val unit), 𝟘) in
+    let weight : F.Tracks unit w = ((tt,tt), E.lift unit (val unit) Q.𝟘 tt) in
+    let estimate = finish sources rows sample unit zero Q.𝟘 w blank initial_ref h received
+        weight (λ d i. zero_estimate) in
+    (facts.1, facts.2, λ d i. (estimate d i).1)
+
+picked : (d : G.Coordinate) → G.pick d zero zero zero ≡ zero
+picked G.first = refl
+picked G.second = refl
+picked G.third = refl
+
+stay : (b : Bool) (x : Float) → x ≡ zero → cond b zero x ≡ zero
+stay true x h = refl
+stay false x h = h
+
+quiet : (ids : List ℕ) (g : X.Field) (d : G.Coordinate) (i : ℕ) →
+    g d i ≡ zero → replay g (zeros ids) d i ≡ zero
+quiet [] g d i h = h
+quiet (j ∷ ids) g d i h =
+    quiet ids (put g (j,zero,zero,zero)) d i
+        (ap (λ v. cond (eqb i j) v (g d i)) (picked d) ∙ stay (eqb i j) (g d i) h)
+
+-- In-range substitution and omission both preserve every final word.
+pub wrong :
+    let bad = [ [], zeros [ 2,0,3,4 ] ] in
+    ((d : G.Coordinate) (i : ℕ) → replay blank (flat bad) d i ≡ replay blank (flat sample) d i) ×
+    (¬ Inspect sources rows bad)
+wrong = (λ d i. quiet [ 2,0,3,4 ] blank d i refl ∙ sym (quiet [ 2,0,3,1 ] blank d i refl),
+         λ h. false≢true h.1.4.4.4.4.0)
+
+pub missing :
+    let bad = [ [], zeros [ 2,0,3 ] ] in
+    ((d : G.Coordinate) (i : ℕ) → replay blank (flat bad) d i ≡ replay blank (flat sample) d i) ×
+    (¬ Inspect sources rows bad)
+missing = (λ d i. quiet [ 2,0,3 ] blank d i refl ∙ sym (quiet [ 2,0,3,1 ] blank d i refl),
+           λ h. h.1.4.4.4.4)
+
+pub shifted :
+    let bad = [ zeros [ 2 ], zeros [ 0,3,1 ] ] in
+    (flat bad ≡ flat sample) × (¬ Inspect sources rows bad)
+shifted = (refl, λ h. cons-ne-nil (2,zero,zero,zero) [] h.0)
+
+pub flipped :
+    let bad = [ [], (2,neg zero,zero,zero) ∷ zeros [ 0,3,1 ] ] in
+    (addresses (flat bad) ≡ addresses (flat sample)) × (¬ Inspect sources rows bad)
+flipped = (refl, λ h. true≢false (ap is_sign_negative h.1.4.1))

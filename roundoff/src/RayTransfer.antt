@@ -1,0 +1,79 @@
+-- Recover the real oriented unit vector from the six stored coordinates.
+from DockRoundoff.Distance use Coordinate, exact2
+use DockRoundoff.GradientNative as N
+from DockRoundoff.RayDomain use ray_components
+from DockRoundoff.RayNorm use squared
+from DockRoundoff.RayReal use normalize
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-mul, rat_mono, rat_pos, total, ℝ_algebra
+from RattleFloats.Rounds use bit
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt, sqrt_nonneg, sqrt-pos, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌*◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use mul_assoc, mul-one, not-≤_of_<, rat-pos
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-square, abs_of_nonneg, mul_cancel, mul_mono₂, neg-≤-abs, ≤_of_squares
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub axis : ℚ → ℚ → ℝ
+axis q x = rat x * inv_sqrt q
+
+positive : (r q : ℚ) → bit 20 ≤ᵣ r →
+    Q.abs (q -ᵣ r *ᵣ r) ≤ᵣ bit 46 *ᵣ (r *ᵣ r) → Q.𝟘 <ᵣ q
+positive r q low near =
+    let step = mul_mono₂ ℚ_algebra (bit 20) r (bit 20) r
+        (unfold computes in tt) (unfold computes in tt) low low in
+    S.lin (step &ᵣ near &ᵣ neg-≤-abs ℚ_algebra (q -ᵣ r *ᵣ r)) (reify S.atom) unfold S.follows in tt
+
+pub ideal : (q x : ℚ) → Q.𝟘 <ᵣ q → x *ᵣ x ≤ᵣ q →
+    (axis q x * sqrt (rat q) ≡ rat x) × (abs (axis q x) ≤ 𝟙)
+ideal q x pos small =
+    let t = sqrt (rat q) in
+    let T = sqrt_nonneg (rat q) in
+    let product : axis q x * t ≡ rat x =
+        mul_assoc (rat x) (inv_sqrt q) t ∙
+        ap (λ z. rat x * z) (inv_sqrt-mul-sqrt q pos) ∙ mul-one (rat x) in
+    let square = sqrt-mul-sqrt_of_nonneg (rat q) (total _ _ (rat_pos q pos)) in
+    let limit : abs (rat {R = ℝ} x) ≤ t = ≤_of_squares ℝ_algebra _ _ T
+        (rw (abs-square ℝ_algebra (rat x), ← rat-mul x x, square) (rat_mono _ _ small)) in
+    let bound : abs (axis q x) * t ≤ t =
+        rw (← abs_of_nonneg ℝ_algebra t T, ← abs-mul ℝ_algebra (axis q x) t, product,
+            abs_of_nonneg ℝ_algebra t T) limit in
+    (product, mul_cancel ℝ_algebra _ _ t (not-≤_of_< 𝟘 t (sqrt-pos (rat q) (rat-pos ℝ q pos)))
+        (lin bound (reify atom) unfold follows in tt))
+
+pub normalized : (a b c u v w : Float) (out : N.direction_ray_result)
+    → Coordinate a → Coordinate b → Coordinate c → Coordinate u → Coordinate v → Coordinate w
+    → exact2 a b c u v w <ᵣ nat 64 → N.direction_ray a b c u v w out
+    → bit 20 ≤ᵣ val out.1 →
+    let q = exact2 a b c u v w in
+    (Q.𝟘 <ᵣ q) ×
+    (abs (sqrt (rat q) - rat (val out.1)) ≤ rat (bit 46 *ᵣ val out.1)) ×
+    (abs (rat (val out.2.1) - axis q (val a -ᵣ val u)) ≤ rat (bit 36)) ×
+    (abs (rat (val out.2.2) - axis q (val b -ᵣ val v)) ≤ rat (bit 36)) ×
+    (abs (rat (val out.2.3) - axis q (val c -ᵣ val w)) ≤ rat (bit 36))
+normalized a b c u v w out A B C U V W inside post low =
+    let q = exact2 a b c u v w in
+    let r = val out.1 in
+    let norm = squared a b c u v w out A B C U V W inside post low in
+    let components = ray_components a b c u v w out A B C U V W inside post low in
+    let pos = positive r q low norm in
+    let root = sqrt-mul-sqrt_of_nonneg (rat q) (total _ _ (rat_pos q pos)) in
+    let x = val a -ᵣ val u in
+    let y = val b -ᵣ val v in
+    let z = val c -ᵣ val w in
+    let h = S.square x &ᵣ S.square y &ᵣ S.square z in
+    let X = ideal q x pos (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let Y = ideal q y pos (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let Z = ideal q z pos (S.lin h (reify S.atom) unfold S.follows in tt) in
+    let i = normalize r q x (val out.2.1) _ _ low norm components.1 (sqrt_nonneg _) root X.0 X.1 in
+    let j = normalize r q y (val out.2.2) _ _ low norm components.2 (sqrt_nonneg _) root Y.0 Y.1 in
+    let k = normalize r q z (val out.2.3) _ _ low norm components.3 (sqrt_nonneg _) root Z.0 Z.1 in
+    (pos, i.0, i.1, j.1, k.1)

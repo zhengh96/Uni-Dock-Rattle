@@ -1,0 +1,196 @@
+-- A receptor hydrogen contributes to the direction but is not a moving
+-- atom. Keep the ligand first in displacement, charge and radial terms.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as B
+use DockRoundoff.CartesianStep as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.DirectionHit as Y
+use DockRoundoff.DirectionRoles as R
+use DockRoundoff.GradientChain as G
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RayAttachment as J
+use DockRoundoff.RayChoice as C
+use DockRoundoff.RayForward as V
+use DockRoundoff.RayHit as H
+use DockRoundoff.RayPair as M
+use DockRoundoff.RaySample as S
+use DockRoundoff.RayScanNative as U
+use DockRoundoff.RaySlot as L
+from DockRoundoff.RayWeight use weight
+use DockRoundoff.RayWrite as P
+from Physics use zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use real
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from reals.Rational.Rat use computes, nat, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use Bool, So, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub donor : J.Event → S.Site
+donor e = J.acceptor e
+
+abbrev pub acceptor : J.Event → S.Site
+acceptor e = J.donor e
+
+abbrev pub positions : J.Event → C.Positions
+positions e j =
+    let r = e.model.receptor j in (r.x, r.y, r.z)
+
+abbrev target : J.Event → ℕ → Float → Float → Float → Type 0
+target e j old derivative w =
+    let m = e.model in let k = e.key in let flags = m.flags k in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in
+    let h = K.make e.extra (k, e.result) in let i = e.axis in
+    let terms = M.pair e.surface.2 m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond
+        flags.0 flags.1 flags.2 e.surface.0 m.elec l.charge r.charge m.scale l.charged in
+    let d = donor e in let z = positions e j in let a = acceptor e in
+    P.Corrected terms true old derivative (h.updated i).2
+        e.surface.0 (G.pick i e.delta.0 e.delta.1 e.delta.2) e.result.0.2.2
+        (real w) (weight (S.angle_at d z a))
+        (L.ideal L.acceptor i (S.reference d z a)) (L.budget L.acceptor)
+
+abbrev pub Primary : J.Event → ℕ → Float → Type 0
+Primary e j old = target e j old ((V.issued e).1 e.axis) (e.model.direction e.key)
+
+one : (e : J.Event) (p : F.Candidate) (old : Float) → J.Ready e →
+    C.Open (donor e) (positions e) (acceptor e) p →
+    V.issued e ≡ R.receptor (F.offer p) → J.MainCall e old →
+    let z = positions e p.1 in
+    S.Valid z → S.Near (donor e) z → S.Near (acceptor e) z →
+    S.Ramp (donor e) z (acceptor e) → Primary e p.1 old
+one e p old ready source copied main valid first second ramp =
+    let i = e.axis in let j = p.1 in let m = e.model in let k = e.key in
+    let l = m.ligand k.0 in let r = m.receptor k.1 in let flags = m.flags k in
+    let h = K.make e.extra (k, e.result) in
+    let call = source ready.1 valid ready.0 first second ramp in
+    let angle = call.2 in let g = call.3 in
+    let exact = copied ∙ ap (λ row. R.receptor (F.offer (row, j))) call.5 in
+    let tied : m.direction k ≡ angle.1 = ap (λ o. o.0) exact in
+    let deriv : h.derivative i ≡ L.word L.acceptor i g = ap (λ o. o.1 i) exact in
+    let zeroWeight : Bounded zero (nat 1) = unfold tests val computes in ((tt, tt), tt) in
+    let step = H.hit L.acceptor i (donor e) (positions e j) (acceptor e)
+        call.0 call.1 angle g l.radius r.radius e.delta e.surface
+        m.gauss1 m.gauss2 m.repulsion m.hydrophobic zero m.hbond flags.0 flags.1 flags.2
+        m.elec l.charge r.charge m.scale l.charged e.result old (h.updated i)
+        ready.1 valid ready.0 first second ramp call.4 ready.3 ready.4
+        ready.5 ready.6 ready.7 ready.8 zeroWeight ready.9 ready.10 ready.11 main.0.0
+        ready.2 ready.12 ready.13 (rw (← tied) ready.14.0) (rw (← deriv) main.1) in
+    subst (target e j old (h.derivative i)) (sym tied)
+        (subst (λ t. target e j old t angle.1) (sym deriv) step)
+
+abbrev pub Selected : J.Event → F.Result → List ℕ → Float → Type 0
+Selected e y ks old =
+    (p : F.Candidate) × (y ≡ F.offer p) × C.Member p.1 ks ×
+    let z = positions e p.1 in
+    S.Valid z × S.Near (donor e) z × S.Near (acceptor e) z ×
+    (S.Ramp (donor e) z (acceptor e) → Primary e p.1 old)
+
+resolve : (e : J.Event) (ks : List ℕ) (rows : U.Runs ks) (y : F.Result) (old : Float) →
+    let ps = U.packets ks rows in
+    J.Ready e → U.Observed (donor e) (positions e) (acceptor e) ks rows →
+    C.ids ps ≡ ks → F.Maximum F.seed ps y →
+    ((y ≡ F.seed) ⊎ C.Chosen (donor e) (positions e) (acceptor e) y) →
+    ¬ (y ≡ F.seed) → V.issued e ≡ R.receptor y → J.MainCall e old → Selected e y ks old
+resolve e ks rows y old ready obs order best (inl empty) win copied main = absurd (win empty)
+resolve e ks rows y old ready obs order best (inr (p, offer, active)) win copied main =
+    let ps = U.packets ks rows in
+    let member = C.member p ps y ks order (λ top. win ((F.retained F.seed y ps best).1 top)) best offer in
+    let domain = U.member_domain (donor e) (positions e) (acceptor e) ks rows p.1 obs member in
+    let put = one e p old ready active (copied ∙ ap R.receptor offer) main in
+    (p, offer, member, (domain.0, domain.1, domain.2, put domain.0 domain.1 domain.2))
+
+-- The first role is either disabled by the role test or backed by
+-- its own nonempty explicit scan at these same endpoints.
+abbrev pub Prior : J.Event → (ℕ → List ℕ) → F.Result → Bool → Type 0
+Prior e hydrogens x false = x ≡ F.seed
+Prior e hydrogens x true =
+    (j : ℕ) × (js : List ℕ) × (rows : U.Runs (j ∷ js)) ×
+    (answers : F.Replies (U.packets (j ∷ js) rows)) ×
+    let ps = U.packets (j ∷ js) rows in
+    ((j ∷ js) ≡ hydrogens e.key.0) ×
+    U.Observed (acceptor e) (J.positions e) (donor e) (j ∷ js) rows ×
+    F.Calls F.seed ps answers × (x ≡ F.winner F.seed ps answers)
+
+abbrev pub First : J.Event → (ℕ → List ℕ) → F.Result → Bool → Type 0
+First e hydrogens x false = x ≡ F.seed
+First e hydrogens x true =
+    (ps : List F.Candidate) × (C.ids ps ≡ hydrogens e.key.0) × F.Maximum F.seed ps x
+
+prior_bound : (e : J.Event) (hydrogens : ℕ → List ℕ) (x : F.Result) (a : Bool) →
+    S.Valid (acceptor e) → S.Valid (donor e) → Prior e hydrogens x a →
+    IsFinite x.0.weight × (F.score F.seed ≤ F.score (R.start a x)) × First e hydrogens x a
+prior_bound e hydrogens x false A D same =
+    (subst (λ z. IsFinite z.0.weight) (sym same) tt, ≤_refl ℚ_algebra (F.score F.seed), same)
+prior_bound e hydrogens x true A D (j, js, rows, answers, (order, obs, calls, same)) =
+    let ps = U.packets (j ∷ js) rows in
+    let proof = U.scan (acceptor e) (J.positions e) (donor e) (j ∷ js) rows answers A D obs calls in
+    let maximum : F.Maximum F.seed ps x = subst (F.Maximum F.seed ps) (sym same) proof.1 in
+    (maximum.0, maximum.1, (ps, proof.0 ∙ order, maximum))
+
+pub reverse_samples : (e : J.Event) (hydrogens : ℕ → List ℕ) (atoms : D.Atoms)
+    (enabled : Bool) (replies : A.Replies) (ks : List I.Key) (s score : Float)
+    (old : W.Point) (log : T.Journal (B.batch e.model B.scan ks))
+    (j : ℕ) (js : List ℕ) (samples : U.Runs (j ∷ js))
+    (answers : F.Replies (U.packets (j ∷ js) samples)) (x : F.Result) (a : Bool) →
+    let m = e.model in let k = e.key in let keys = k ∷ ks in
+    let l = (atoms.ligand k.0).marks in let r = (atoms.receptor k.1).marks in
+    let ps = U.packets (j ∷ js) samples in let y = F.winner F.seed ps answers in
+    let h = K.make e.extra (k, e.result) in
+    let hs = K.hits e.extra (K.items (B.batch m B.scan ks) log) in
+    let rows : T.Journal (B.batch m B.scan keys) =
+        ((e.delta, inr (e.surface, e.result), score), log) in
+    X.Receipt e old → X.Context e s score → T.Run score (B.batch m B.scan ks) log →
+    D.CallsFor m atoms keys rows → A.Receipts m enabled replies e.extra keys rows →
+    So (A.called (replies k)) → (j ∷ js) ≡ hydrogens k.1 →
+    U.Observed (donor e) (positions e) (acceptor e) (j ∷ js) samples →
+    F.Calls F.seed ps answers → Prior e hydrogens x a →
+    R.Receipts l r x y a (R.compare true) →
+    R.packet (A.selected (replies k)) ≡ R.receptor y →
+    X.Domain e old → W.SideCheck e.axis e.field (W.angular h) h.side →
+    W.Calls e.axis (h.updated e.axis).2 (W.scatter e.axis e.field h.side) hs →
+    A.Dispatch enabled l r e.surface.0 e.surface.1 × F.Maximum F.seed ps y ×
+    Y.Effect e.axis (old e.axis) e.field h hs (R.receptor y) ×
+    (W.scatter e.axis e.field h.side ≡ e.field) × First e hydrogens x a ×
+    Selected e y (hydrogens k.1) (old e.axis)
+reverse_samples e hydrogens atoms enabled replies ks s score old log j js samples answers x a
+    post ctx rest flags gates fired order obs comparisons first roles copied domain side later =
+    let m = e.model in let k = e.key in let h = K.make e.extra (k, e.result) in
+    let ps = U.packets (j ∷ js) samples in let y = F.winner F.seed ps answers in
+    let rows : T.Journal (B.batch m B.scan (k ∷ ks)) =
+        ((e.delta, inr (e.surface, e.result), score), log) in
+    let step = X.joint e old atoms ks s score log post ctx rest flags domain side later in
+    let run = step.0 in
+    let decisions = A.gate_batch m atoms enabled replies e.extra (k ∷ ks) s rows run step.1 gates in
+    let previous = prior_bound e hydrogens x a (ctx.0.0, ctx.0.1, ctx.0.2)
+        (ctx.0.3, ctx.0.4, ctx.0.5) first in
+    let full = Y.same_hit m atoms enabled replies e.extra k ks e.delta e.surface e.result score log
+        x y a (R.compare true) e.axis (old e.axis) e.field decisions fired previous.0 roles tt copied step.2 in
+    let inside = (T.strict_decision (B.prepare m k) e.delta run.0 run.1).0 run.2.0 in
+    let b = run.2.1 in let src = run.2.3 in
+    let ready : J.Ready e =
+        ((run.0.0, run.0.1, run.0.2), (run.0.3, run.0.4, run.0.5), inside,
+         b.0, b.1, b.2, b.3, b.4, b.5, b.6,
+         src.1, src.2, run.1, run.2.2, full.1, side) in
+    let scan = U.scan (donor e) (positions e) (acceptor e) (j ∷ js) samples answers
+        ready.1 ready.0 obs comparisons in
+    let better = full.2.0.0 refl in
+    let positive : ¬ (y ≡ F.seed) = λ tie.
+        better.1 (subst (λ z. F.score z ≤ F.score (R.start a x)) (sym tie) previous.1) in
+    let link : V.issued e ≡ R.receptor y = full.2.2 better in
+    let unchanged = Y.attachment e.axis e.field (W.angular h) h.side [] side ∙
+        ap (λ opt. Z.execute e.field (Y.pending e.axis (W.angular h) opt [])) (ap (λ c. c.2) link) in
+    let chosen = resolve e (j ∷ js) samples y (old e.axis) ready obs scan.0 scan.1 scan.2
+        positive link step.2.0 in
+    (full.0, scan.1, full.3, unchanged, previous.2, subst (λ ids. Selected e y ids (old e.axis)) order chosen)

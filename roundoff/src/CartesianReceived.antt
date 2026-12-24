@@ -1,0 +1,75 @@
+-- Check each append at the boundary between static preparation and the
+-- per-pose objective. No final energy comparison is needed for this step.
+from Prim.Native.Nat use ◌≤◌, ◌^◌
+use DockRoundoff.CartesianDispatch as C
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.InnerDispatch as Gate
+use DockRoundoff.IntraPrepared as P
+use DockRoundoff.IntraRotor as V
+use DockRoundoff.RotorRefine as R
+from std.Bool use Bool, false, true
+from std.List use List, [], cons-ne-nil, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev step : Bool → I.Key → (List I.Key → Type 0) → List I.Key → Type 0
+step false k rest actual = rest actual
+step true k rest [] = ⊥
+step true k rest (a ∷ tail) = (a ≡ k) × rest tail
+
+abbrev pub Pushes : List I.Key → List (List R.Entry) → List I.Key → Type 0
+Pushes [] calls actual = (calls ≡ []) × (actual ≡ [])
+Pushes (k ∷ ks) [] actual = ⊥
+Pushes (k ∷ ks) (cs ∷ rest) actual =
+    step (R.hit cs) k (Pushes ks rest) actual
+
+pub emitted : (ks : List I.Key) (calls : List (List R.Entry)) (actual : List I.Key) →
+    Pushes ks calls actual → R.replay ks calls ≡ actual
+emitted [] calls actual h = sym h.1
+emitted (k ∷ ks) [] actual h = absurd h
+emitted (k ∷ ks) (cs ∷ rest) actual h = go (R.hit cs) actual h (emitted ks rest)
+  where
+    go : (b : Bool) (out : List I.Key) → step b k (Pushes ks rest) out →
+        ((tail : List I.Key) → Pushes ks rest tail → R.replay ks rest ≡ tail) →
+        I.put b k (R.replay ks rest) ≡ out
+    go false out p ih = ih out p
+    go true [] p ih = absurd p
+    go true (a ∷ tail) p ih =
+        ap (λ key. key ∷ R.replay ks rest) (sym p.0) ∙
+        ap (λ after. a ∷ after) (ih tail p.1)
+
+abbrev pub Observed : C.Inputs → List U.Input → List (List R.Entry) → Type 0
+Observed i sites calls =
+    V.Legal (U.count sites) i.torsions ×
+    R.Run i.neighbors i.exclusions i.torsions (R.candidates sites) calls ×
+    Pushes (R.candidates sites) calls i.internal
+
+pub prepare : (i : C.Inputs) (sites : List U.Input) (calls : List (List R.Entry)) →
+    Observed i sites calls →
+    P.build sites i.neighbors i.exclusions i.torsions ≡ some i.internal
+prepare i sites calls h =
+    R.prepared sites i.neighbors i.exclusions i.torsions calls h.0 h.1 ∙
+    ap some (emitted (R.candidates sites) calls i.internal h.2)
+
+pub run : (box : Option Gate.Box) (i : C.Inputs) (sites : List U.Input)
+    (logs : B.Journals i.setup (Gate.ids sites)) (calls : List (List R.Entry)) →
+    U.count sites ≤ 2 ^ 53 → C.OuterReady i sites logs → Observed i sites calls →
+    C.Selected box i sites logs (Gate.dispatch box sites) ×
+    P.Matches i.setup.model sites i.neighbors i.exclusions i.torsions i.internal
+run box i sites logs calls small outer seen =
+    let q = C.run box i sites logs small (outer, prepare i sites calls seen) in
+    (q.0, q.2)
+
+abbrev yes : R.Entry
+yes = (true,true,true,false,true)
+
+pub missing : ¬ Pushes [ (0,3) ] [ [ yes ] ] []
+missing h = absurd h
+
+pub extra : ¬ Pushes [ (0,3) ] [ [] ] [ (0,3) ]
+extra h = cons-ne-nil _ _ h.1
+
+pub sequence : Pushes [ (0,3),(0,5),(3,5) ] [ [],[ yes ],[ yes ] ] [ (0,5),(3,5) ]
+sequence = (refl, (refl, (refl, refl)))

@@ -1,0 +1,105 @@
+-- Keep the two arguments and their variations independent of the proposed rows.
+use DockRoundoff.DihedralDifferentialPlane as P
+from DockRoundoff.DihedralDifferentialPlane use
+    V, change, cross, dot, minus, scale, triple, work
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, to_≡, ◌&◌
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- (x, y, dx, dy) for atan2(y,x), with i = 1 / |v|.
+abbrev pub Jet : Type 1
+Jet = ℝ × ℝ × ℝ × ℝ
+
+abbrev pub arguments : V → V → V → V → V → V → ℝ → Jet
+arguments u v w du dv dw i =
+    let a = cross u v in let b = cross v w in
+    let da = change u v du dv in let db = change v w dv dw in
+    let y = triple a b v * i in
+    let dY = triple da b v + triple a db v + triple a b dv in
+    (dot a b, y, dot da b + dot a db, (dY - y * (i * dot v dv)) * i)
+
+abbrev pub Rate : Jet → ℝ → ℝ → Type 1
+Rate z m ω =
+    ((z.0 * z.0 + z.1 * z.1) * m ≡ 𝟙) × ((z.0 * z.3 - z.1 * z.2) * m ≡ ω)
+
+auxiliary : (q c L i Y : ℝ) → L * L ≡ q → i * L ≡ 𝟙 → Y ≡ c * q → Y * i * i ≡ c
+auxiliary q c L i Y len inv proj =
+    to_≡ (lin (multiple (i * i) (of_≡ proj) & multiple (c * i * i) (of_≡ len)
+        & multiple (c * i * L + c) (of_≡ inv)) (reify atom) unfold follows in tt)
+
+orthogonalA : (u v : V) → dot (cross u v) v ≡ 𝟘
+orthogonalA u v = ring (reify atom) unfold alike in tt
+
+orthogonalB : (v w : V) → dot (cross v w) v ≡ 𝟘
+orthogonalB v w = ring (reify atom) unfold alike in tt
+
+parallel_square : (u v w : V) →
+    let a = cross u v in let b = cross v w in
+    dot (cross a b) (cross a b) ≡ triple a b v * triple u v w
+parallel_square u v w =
+    let z = cross (cross u v) (cross v w) in
+    P.parallel u v w z ∙ flip (triple u v w) v z
+  where
+    flip : (c : ℝ) (v z : V) → c * dot v z ≡ dot z v * c
+    flip c v z = ring (reify atom) unfold alike in tt
+
+factor : (s t j l : ℝ) → s * j ≡ 𝟙 → t * l ≡ 𝟙 → s * t * (j * l) ≡ 𝟙
+factor s t j l first last =
+    to_≡ (lin (multiple (t * l) (of_≡ first) & of_≡ last) (reify atom) unfold follows in tt)
+
+-- Eliminate both normal squares and the central length, after the two
+-- terms have been separated by the scalar triple-product identities.
+split : (m n s t j l i : ℝ) → s * j ≡ 𝟙 → t * l ≡ 𝟙 →
+    (neg (t * m) + s * n) * i * (j * l) ≡ neg (m * i) * j + (n * i) * l
+split m n s t j l i first last =
+    to_≡ (lin (multiple (n * i * l) (of_≡ first) & multiple (m * i * j) (of_≡ last))
+        (reify atom) unfold follows in tt)
+
+translate : (q f d e L i α : ℝ) → L * L ≡ q → i * L ≡ 𝟙 → α * q ≡ f →
+    (q * d - f * e) * i ≡ L * (d - α * e)
+translate q f d e L i α len inv ratio =
+    to_≡ (lin (multiple (e * i) (of_≡ ratio) & multiple ((d - α * e) * i) (of_≡ len)
+        & multiple (L * (d - α * e)) (of_≡ inv)) (reify atom) unfold follows in tt)
+
+backwards : (q f d e i : ℝ) → neg ((f * e - q * d) * i) ≡ (q * d - f * e) * i
+backwards q f d e i = ring (reify atom) unfold alike in tt
+
+contract : (a b du dv dw : V) (L j l α β : ℝ) →
+    let X = scale (neg L * j) a in let Z = scale (L * l) b in
+    L * (dot a du - α * dot a dv) * j + L * (dot b dw - β * dot b dv) * l ≡
+    neg (dot X du - α * dot X dv) + (dot Z dw - β * dot Z dv)
+contract a b du dv dw L j l α β = ring (reify atom) unfold alike in tt
+
+pub angular_work : (u v w p h k r : V) (L i j l α β : ℝ) →
+    let a = cross u v in let b = cross v w in
+    L * L ≡ dot v v → i * L ≡ 𝟙 → dot a a * j ≡ 𝟙 → dot b b * l ≡ 𝟙 →
+    α * dot v v ≡ dot u v → β * dot v v ≡ dot w v →
+    Rate (arguments u v w (minus h p) (minus k h) (minus r k) i) (j * l)
+        (work (scale (neg L * j) a) (scale (L * l) b) α β p h k r)
+angular_work u v w p h k r L i j l α β len inv first last av bv =
+    let a = cross u v in let b = cross v w in
+    let du = minus h p in let dv = minus k h in let dw = minus r k in
+    let da = change u v du dv in let db = change v w dv dw in
+    let c = triple u v w in let Y = triple a b v in let x = dot a b in
+    let s = dot a a in let t = dot b b in let q = dot v v in
+    let coeff = auxiliary q c L i Y len inv (P.parallel u v w v) in
+    let area = ap (λ z. x * x + z) (sym (parallel_square u v w)) ∙ P.area a b in
+    let denom = P.denominator x Y i c s t coeff area in
+    let axial = ap (λ z. z * dot v dv) coeff ∙ sym (P.parallel u v w dv) in
+    let m = triple a da v in let n = triple b db v in
+    let numer = P.quotient x Y i (dot v dv) (triple a b dv) (dot da b) (dot a db)
+        (triple da b v) (triple a db v) (neg (t * m)) (s * n) axial
+        (P.left a b v da (orthogonalB v w)) (P.right a b v db (orthogonalA u v)) in
+    let ra = ap (λ z. neg (z * i)) (P.turnA u v du dv)
+        ∙ backwards q (dot u v) (dot a du) (dot a dv) i
+        ∙ translate q (dot u v) (dot a du) (dot a dv) L i α len inv av in
+    let rb = ap (λ z. z * i) (P.turnB v w dv dw)
+        ∙ translate q (dot w v) (dot b dw) (dot b dv) L i β len inv bv in
+    let X = scale (neg L * j) a in let Z = scale (L * l) b in
+    (ap (λ z. z * (j * l)) denom ∙ factor s t j l first last,
+     ap (λ z. z * (j * l)) numer ∙ split m n s t j l i first last
+       ∙ (λ z. ra z * j + rb z * l)
+       ∙ contract a b du dv dw L j l α β ∙ sym (P.payment X Z p h k r α β))

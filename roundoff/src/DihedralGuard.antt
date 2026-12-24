@@ -1,0 +1,167 @@
+-- Classify the represented squared lengths of one native dihedral frame.
+-- Keep the table of positions fixed across the entire ordered strain pass.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.StrainFields as S
+use DockRoundoff.StrainRows as R
+use DockRoundoff.StrainSweep as X
+from Physics use product, zero
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use true_of_T, val_strict
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use stable
+from std.Bool use Bool, false, false≢true, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev cutoff : Float
+cutoff = fin false 2028240960365167 (negsuc 103)
+
+abbrev pub Points : Type 0
+Points = ℕ → Float × Float × Float
+
+pub record Frame : Type 0 where
+  pub ids : ℕ × ℕ × ℕ × ℕ
+  pub result : N.dihedral_frame_result
+
+abbrev pub Native : Points → Frame → Type 0
+Native x f =
+    let i = x f.ids.0 in let j = x f.ids.1 in
+    let k = x f.ids.2 in let l = x f.ids.3 in
+    N.dihedral_frame i.0 i.1 i.2 j.0 j.1 j.2 k.0 k.1 k.2 l.0 l.1 l.2 f.result
+
+abbrev Finite : Frame → Type 0
+Finite f =
+    IsFinite f.result.5.0 × IsFinite f.result.5.1 × IsFinite f.result.5.2
+
+abbrev pub Short : Frame → Type 0
+Short f =
+    (val f.result.5.0 < val cutoff) ⊎
+    ((val f.result.5.1 < val cutoff) ⊎ (val f.result.5.2 < val cutoff))
+
+abbrev pub Live : Frame → Type 0
+Live f =
+    (val cutoff ≤ val f.result.5.0) ×
+    (val cutoff ≤ val f.result.5.1) × (val cutoff ≤ val f.result.5.2)
+
+arms : (a b c : Bool) →
+    ((a ≡ true) ⊎ ((b ≡ true) ⊎ (c ≡ true))) × ((a || b || c) ≡ true) ⊎
+    (a ≡ false) × (b ≡ false) × (c ≡ false) × ((a || b || c) ≡ false)
+arms true b c = inl (inl refl, refl)
+arms false true c = inl (inr (inl refl), refl)
+arms false false true = inl (inr (inr refl), refl)
+arms false false false = inr (refl, refl, refl, refl)
+
+lower : (a : Float) → IsFinite a → lt a cutoff ≡ false → val cutoff ≤ val a
+lower a finite off = stable _ _ (λ bad.
+    false≢true (sym off ∙ true_of_T _ ((lt_iff a cutoff finite tt).1 bad)))
+
+pub classify : (x : Points) (f : Frame) → Native x f → Finite f →
+    (f.result.6 ≡ true) × Short f ⊎ (f.result.6 ≡ false) × Live f
+classify x f post finite =
+    let a = f.result.5.0 in let b = f.result.5.1 in let c = f.result.5.2 in
+    ⊎_elim
+      (λ on. inl (post.18 ∙ on.1,
+        ⊎_elim (λ i. inl (val_strict a cutoff finite.0 tt i))
+          (λ j. inr (⊎_elim (λ k. inl (val_strict b cutoff finite.1 tt k))
+                             (λ k. inr (val_strict c cutoff finite.2 tt k)) j)) on.0))
+      (λ off. inr (post.18 ∙ off.3, (lower a finite.0 off.0, lower b finite.1 off.1, lower c finite.2 off.2)))
+      (arms (lt a cutoff) (lt b cutoff) (lt c cutoff))
+
+pub data Decision : Type 1 where
+  drop : Frame → Decision
+  take : Frame → R.Term → Decision
+
+abbrev same_sites : Frame → R.Term → Type 0
+same_sites f t =
+    (t.a.index ≡ f.ids.0) × (t.b.index ≡ f.ids.1) ×
+    (t.c.index ≡ f.ids.2) × (t.d.index ≡ f.ids.3)
+
+abbrev pub rows : List Decision → List R.Row
+rows [] = []
+rows (drop f ∷ ds) = R.skipped ∷ rows ds
+rows (take f t ∷ ds) = R.active t ∷ rows ds
+
+abbrev pub Calls : Points → List Decision → Type 0
+Calls x [] = Unit
+Calls x (drop f ∷ ds) = Native x f × Finite f × (f.result.6 ≡ true) × Calls x ds
+Calls x (take f t ∷ ds) =
+    Native x f × Finite f × (f.result.6 ≡ false) × same_sites f t × Calls x ds
+
+abbrev pub Correct : List Decision → Type 0
+Correct [] = Unit
+Correct (drop f ∷ ds) = Short f × Correct ds
+Correct (take f t ∷ ds) =
+    Live f × ((t.a.index, t.b.index, t.c.index, t.d.index) ≡ f.ids) × Correct ds
+
+pub schedule : (x : Points) (ds : List Decision) → Calls x ds → Correct ds
+schedule x [] calls = tt
+schedule x (drop f ∷ ds) calls =
+    (⊎_elim (λ ok. ok.1) (λ off. absurd (false≢true (sym off.0 ∙ calls.2)))
+        (classify x f calls.0 calls.1), schedule x ds calls.3)
+schedule x (take f t ∷ ds) calls =
+    (⊎_elim (λ off. absurd (false≢true (sym calls.2 ∙ off.0))) (λ ok. ok.1)
+        (classify x f calls.0 calls.1),
+     rw (← calls.3.0, ← calls.3.1, ← calls.3.2, ← calls.3.3) refl, schedule x ds calls.4)
+
+-- Two independent projections of the decision log. Neither goes through
+-- rows. In particular the four destinations come from the frame inputs.
+abbrev pub energies : List Decision → List Float
+energies [] = []
+energies (drop f ∷ ds) = energies ds
+energies (take f t ∷ ds) = t.energy ∷ energies ds
+
+abbrev force : Float → G.Coordinate → ℕ → R.Site → Z.Write
+force scale a i site = (i, Z.plus (product scale (site.jac a)))
+
+abbrev pub changes : Float → G.Coordinate → List Decision → List Z.Write
+changes w a [] = []
+changes w a (drop f ∷ ds) = changes w a ds
+changes w a (take f t ∷ ds) =
+    let s = product w t.rate in
+    force s a f.ids.0 t.a ∷ force s a f.ids.1 t.b ∷
+    force s a f.ids.2 t.c ∷ force s a f.ids.3 t.d ∷ changes w a ds
+
+pub scores : (ds : List Decision) → E.terms (R.scores (rows ds)) ≡ energies ds
+scores [] = refl
+scores (drop f ∷ ds) = scores ds
+scores (take f t ∷ ds) = ap (λ tail. t.energy ∷ tail) (scores ds)
+
+pub writes : (x : Points) (w : Float) (a : G.Coordinate) (ds : List Decision) →
+    Calls x ds → R.increments w a (rows ds) ≡ changes w a ds
+writes x w a [] calls = refl
+writes x w a (drop f ∷ ds) calls = writes x w a ds calls.3
+writes x w a (take f t ∷ ds) calls =
+    let s = product w t.rate in
+    rw (calls.3.0, calls.3.1, calls.3.2, calls.3.3)
+        (ap (λ tail. force s a f.ids.0 t.a ∷ force s a f.ids.1 t.b ∷
+                      force s a f.ids.2 t.c ∷ force s a f.ids.3 t.d ∷ tail)
+            (writes x w a ds calls.4))
+
+pub finish : (x : Points) (ds : List Decision) (w old : Float) (r : N.strain_finish_result)
+    (p prior : F.Ref) (m : ℚ) (g : X.Field) (v : X.Reference) →
+    let rs = rows ds in
+    Calls x ds → R.Receipts w g zero Q.𝟘 rs → F.Tracks w p → E.State old m prior.0 prior.1 →
+    X.Matches g v → S.Room w (E.final zero (R.scores rs)) → E.Room m r.0 →
+    N.strain_finish old w (E.final zero (R.scores rs)) r →
+    let sum = E.final zero (R.scores rs) in let es = R.entries rs in
+    Correct ds × (sum ≡ full zero (energies ds)) ×
+    (r.0 ≡ product w sum) × S.Add old r.0 r.1 m prior (S.target w sum p (S.subtotal (R.scores rs))) ×
+    ((a : G.Coordinate) (i : ℕ) →
+        (X.final g es a i ≡ Z.fold (g a i) (Z.history i (changes w a ds))) ×
+        F.Tracks (X.final g es a i) (X.reference w p v es a i))
+finish x ds w old r p prior m g v calls receipts weight incoming field space room post =
+    let joint = R.finish (rows ds) w old r p prior m g v receipts weight incoming field space room post in
+    (schedule x ds calls, joint.0 ∙ ap (full zero) (scores ds), joint.1, joint.2,
+     λ a i. ((joint.3 a i).0 ∙ ap (λ xs. Z.fold (g a i) (Z.history i xs))
+                  (writes x w a ds calls), (joint.3 a i).1))

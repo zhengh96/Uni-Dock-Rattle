@@ -1,0 +1,265 @@
+-- The caller keeps all three tuples. Inactive stages still return the
+-- incoming energy and radial slope in the last two slots.
+from DockRoundoff.ContactBounds use after_hydro, after_repulsion, coefficient
+use DockRoundoff.Hbond as B
+use DockRoundoff.Hydrophobic as H
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairBinding as Base
+use DockRoundoff.PairNative as PairNative
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.RepulsionPair use pair_with_repulsion
+from Physics use
+    aromatic_component, bond_on, choose, hbond_angular, hbond_component, hbond_energy, hbond_lo,
+    hbond_radial, hydro_component, hydro_hi, hydro_lo, hydro_total, response, same, slope, zero
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat_mono
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Analysis.Exp use exp
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, min, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, leb, nat, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use leb→≤, ≤_trans, ≤→leb
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = PairNative.Result × H.Result × B.Result
+
+abbrev pub Domain : Float → Float → Float → Float → Float → Float → Float → Float → Type 0
+Domain d a b w h t k direction =
+    Bounded d (nat 6) × Bounded a (nat 1) × Bounded b (nat 1) × Bounded w (nat 1) ×
+    Bounded h (nat 1) × Bounded t (nat 1) × Bounded k (nat 1) × Bounded direction (nat 1)
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Result → Type 0
+Contract d a b w h t k direction hydro aromatic bond result =
+    PairNative.Native d a b w result.0 ×
+    (same result.1.0 (choose hydro (response d hydro_lo hydro_hi) zero) ×
+     same result.1.1 (choose hydro (slope d hydro_lo hydro_hi) zero) ×
+     same result.1.2 (choose hydro (hydro_component h result.1.0) zero) ×
+     same result.1.3 (choose hydro (aromatic_component aromatic t result.1.0) zero) ×
+     same result.1.4 (choose hydro (hydro_total aromatic h t result.0.1.1 result.1.0) result.0.1.1) ×
+     same result.1.5 (choose hydro (hydro_total aromatic h t result.0.1.2 result.1.1) result.0.1.2)) ×
+    (same result.2.0 (choose (bond_on bond d) (response d hbond_lo zero) zero) ×
+     same result.2.1 (choose (bond_on bond d) (slope d hbond_lo zero) zero) ×
+     same result.2.2 (choose (bond_on bond d) (hbond_angular k result.2.0) zero) ×
+     same result.2.3 (choose (bond_on bond d) (hbond_component result.2.2 direction) zero) ×
+     same result.2.4 (choose (bond_on bond d) (hbond_energy result.1.4 result.2.3) result.1.4) ×
+     same result.2.5 (choose (bond_on bond d) (hbond_radial result.1.5 k result.2.1 direction) result.1.5))
+
+pub guard_edges :
+    let minus_zero = fin true 0 (pos 0) in
+    let negative = fin true 1 (negsuc 1073) in
+    (bond_on true minus_zero ≡ false) × (bond_on true zero ≡ false) ×
+    (bond_on true negative ≡ true) × (bond_on false negative ≡ false) ×
+    (choose false zero minus_zero ≡ minus_zero) × (choose true negative zero ≡ negative)
+guard_edges = (refl, refl, refl, refl, refl, refl)
+
+-- The reference checks the sign of the exact rational input.
+abbrev pub active : Bool → Float → Bool
+active bond d = bond && not (leb Q.𝟘 (val d))
+
+negative : (d : Float) (left right : Bool) → Good d
+    → lt d zero ≡ left → leb Q.𝟘 (val d) ≡ right → left ≡ not right
+unfolding val tests
+negative d true true D l r =
+    absurd ((lt_iff d zero D.0 tt).0 (T_of_true _ l) (leb→≤ Q.𝟘 (val d) (T_of_true _ r)))
+negative d true false D l r = refl
+negative d false true D l r = refl
+negative d false false D l r =
+    absurd (false≢true (sym l ∙ true_of_T _ ((lt_iff d zero D.0 tt).1
+        (λ nonnegative. false≢true (sym r ∙ true_of_T _ (≤→leb Q.𝟘 (val d) nonnegative))))))
+
+pub guard : (bond : Bool) (d : Float) → Good d → bond_on bond d ≡ active bond d
+guard bond d D = ap (λ on. bond && on) (negative d _ _ D refl refl)
+
+abbrev pub Finite : H.Result → Type 0
+Finite r = Good r.0 × Good r.1 × Good r.2 × Good r.3 × Good r.4 × Good r.5
+
+abbrev Skip : Float → Float → H.Result → Type 0
+Skip e s r =
+    same r.0 zero × same r.1 zero × same r.2 zero × same r.3 zero × same r.4 e × same r.5 s
+
+-- Move the common branch flag outside the six IEEE postconditions.
+select : (on : Bool) (r : H.Result) (x y z t u v e s : Float)
+    → (same r.0 (choose on x zero) × same r.1 (choose on y zero) ×
+       same r.2 (choose on z zero) × same r.3 (choose on t zero) ×
+       same r.4 (choose on u e) × same r.5 (choose on v s))
+    → cond on (same r.0 x × same r.1 y × same r.2 z × same r.3 t × same r.4 u × same r.5 v) (Skip e s r)
+select true r x y z t u v e s c = c
+select false r x y z t u v e s c = c
+
+keep : (r x : Float) → Good x → same r x → Good r × (r ≡ x)
+keep r x X same_x =
+    let p = same_finite r x X.0 same_x in
+    (subst Good (sym p) X, p)
+
+skipped : (e s : Float) (r : H.Result) → Good e → Good s → Skip e s r
+    → Finite r × (r.2 ≡ zero) × (r.4 ≡ e) × (r.5 ≡ s)
+unfolding tests
+skipped e s r E S c =
+    let z : Good zero = (tt, tt) in
+    let (A, a) = keep r.2 zero z c.2 in
+    let (U, u) = keep r.4 e E c.4 in
+    let (R, v) = keep r.5 s S c.5 in
+    (((keep r.0 zero z c.0).0, (keep r.1 zero z c.1).0, A, (keep r.3 zero z c.3).0, U, R), a, u, v)
+
+widen : (x : Float) (p q : ℚ) → Bounded x p → p ≤ᵣ q → Bounded x q
+widen x p q X h = (X.0, ≤_trans (Q.abs (val x)) p q X.1 h)
+
+unchanged : (x : ℝ) (q : ℚ) → Q.𝟘 ≤ᵣ q → abs (x - (x + 𝟘)) ≤ rat q
+unchanged x q ok =
+    let h = rat_mono Q.𝟘 q ok in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+abbrev pub hydro_value : Float → Float → Float → Bool → Bool → ℝ
+hydro_value d h t hydro aromatic =
+    cond hydro (coefficient h t aromatic * rat (H.value (val d))) 𝟘
+
+abbrev pub hydro_rate : Float → Float → Float → Bool → Bool → ℝ
+hydro_rate d h t hydro aromatic =
+    cond hydro (coefficient h t aromatic * rat (H.gradient (val d))) 𝟘
+
+hydro_step : (d h t : Float) (hydro aromatic : Bool) (e s : Float) (r : H.Result)
+    → Bounded d (nat 6) → Bounded h (nat 1) → Bounded t (nat 1)
+    → Bounded e (nat 64) → Bounded s (nat 256)
+    → cond hydro (H.Contract d h t aromatic e s r) (Skip e s r)
+    → Finite r × Bounded r.4 (nat 128) × Bounded r.5 (nat 512) ×
+      (abs (real r.4 - (real e + hydro_value d h t hydro aromatic)) ≤ rat (bit 40)) ×
+      (abs (real r.5 - (real s + hydro_rate d h t hydro aromatic)) ≤ rat (bit 40))
+hydro_step d h t true aromatic e s r D X T E S c =
+    let (p, q) = H.hydrophobic_return d h t aromatic e s r D X T E S c in
+    let (u, v) = after_hydro d h t aromatic e s r D X T E S p q in
+    ((p.0, p.1, p.2, p.3, p.4, p.5), u, v, q.4, q.5)
+hydro_step d h t false aromatic e s r D X T E S c =
+    let (p, _, u, v) = skipped e s r E.0 S.0 c in
+    (p, rw u (widen e (nat 64) (nat 128) E (unfold computes in tt)),
+        rw v (widen s (nat 256) (nat 512) S (unfold computes in tt)),
+        rw u (unchanged (real e) (bit 40) (unfold computes in tt)),
+        rw v (unchanged (real s) (bit 40) (unfold computes in tt)))
+
+abbrev angular : Float → Float → Bool → ℝ
+angular d k on = cond on (real k * rat (B.value (val d))) 𝟘
+
+abbrev bond_value : Float → Float → Float → Bool → ℝ
+bond_value d k direction on = cond on (real k * rat (B.value (val d)) * real direction) 𝟘
+
+abbrev bond_rate : Float → Float → Float → Bool → ℝ
+bond_rate d k direction on = cond on (real k * rat (B.gradient (val d)) * real direction) 𝟘
+
+bond_step : (d k direction : Float) (on : Bool) (e s : Float) (r : B.Result)
+    → Bounded d (nat 6) → Bounded k (nat 1) → Bounded direction (nat 1)
+    → Bounded e (nat 128) → Bounded s (nat 512)
+    → cond on (B.Contract d k direction e s r) (Skip e s r)
+    → Finite r × (abs (real r.2 - angular d k on) ≤ rat (bit 41)) ×
+      (abs (real r.4 - (real e + bond_value d k direction on)) ≤ rat (bit 41)) ×
+      (abs (real r.5 - (real s + bond_rate d k direction on)) ≤ rat (bit 41))
+bond_step d k direction true e s r D K T E S c =
+    let (p, q) = B.hbond_return d k direction e s r D K T E S c in
+    ((p.0, p.1, p.2, p.3, p.4, p.5), q.2, q.4, q.5)
+bond_step d k direction false e s r D K T E S c =
+    let (p, a, u, v) = skipped e s r E.0 S.0 c in
+    let small = rat_mono Q.𝟘 (bit 41) (unfold computes in tt) in
+    let z : abs (𝟘 - 𝟘) ≤ rat (bit 41) = abs_le _ _
+        (lin small (reify atom) unfold follows in tt) (lin small (reify atom) unfold follows in tt) in
+    (p, rw a (unfold val computes in z),
+        rw u (unchanged (real e) (bit 41) (unfold computes in tt)),
+        rw v (unchanged (real s) (bit 41) (unfold computes in tt)))
+
+-- Analytic Gaussian and overlap terms on the supplied distance. The
+-- remaining terms use the physical switch values, including flat-side
+-- slope selection at each knot.
+abbrev near : Float → Float → ℝ
+near d a = real a * exp (rat (Q.neg (4 // 1) *ᵣ val d *ᵣ val d))
+
+abbrev far : Float → Float → ℝ
+far d b =
+    let y = val d -ᵣ (3 // 1) in
+    real b * exp (rat (Q.neg (1 // 4) *ᵣ y *ᵣ y))
+
+abbrev pub base_energy : Float → Float → Float → Float → ℝ
+base_energy d a b w =
+    let z = min (real d) 𝟘 in
+    near d a + far d b + real w * z * z
+
+abbrev pub base_rate : Float → Float → Float → Float → ℝ
+base_rate d a b w =
+    rat (Q.neg (8 // 1) *ᵣ val d) * near d a -
+      rat ((1 // 2) *ᵣ (val d -ᵣ (3 // 1))) * far d b +
+      rat (nat 2) * real w * min (real d) 𝟘
+
+abbrev pub energy : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → ℝ
+energy d a b w h t k direction hydro aromatic bond =
+    base_energy d a b w + hydro_value d h t hydro aromatic + bond_value d k direction (active bond d)
+
+abbrev pub radial : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → ℝ
+radial d a b w h t k direction hydro aromatic bond =
+    base_rate d a b w + hydro_rate d h t hydro aromatic + bond_rate d k direction (active bond d)
+
+abbrev pub directional : Float → Float → Bool → ℝ
+directional d k bond = angular d k (active bond d)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → B.Result → Type 0
+Errors d a b w h t k direction hydro aromatic bond r =
+    (abs (real r.4 - energy d a b w h t k direction hydro aromatic bond)
+       ≤ rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41)) ×
+    (abs (real r.5 - radial d a b w h t k direction hydro aromatic bond)
+       ≤ rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41)) ×
+    (abs (real r.2 - directional d k bond) ≤ rat (bit 41))
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Result → Type 1
+Guarantees d a b w h t k direction hydro aromatic bond result =
+    Base.Guarantees d a b w result.0 ×
+    Bounded result.0.1.1 (nat 64) × Bounded result.0.1.2 (nat 256) ×
+    Finite result.1 × Bounded result.1.4 (nat 128) × Bounded result.1.5 (nat 512) ×
+    Finite result.2 × Errors d a b w h t k direction hydro aromatic bond result.2
+
+chain : (x y z base contact hydrogen initial : ℝ)
+    → abs (x - base) ≤ initial
+    → abs (y - (x + contact)) ≤ rat (bit 40)
+    → abs (z - (y + hydrogen)) ≤ rat (bit 41)
+    → abs (z - (base + contact + hydrogen)) ≤ initial + rat (bit 40) + rat (bit 41)
+chain x y z base contact hydrogen initial a b c =
+    let h = of_abs_le _ _ a & of_abs_le _ _ b & of_abs_le _ _ c in
+    abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+
+pub pair_contacts_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool) (result : Result)
+    → Domain d a b w h t k direction
+    → Contract d a b w h t k direction hydro aromatic bond result
+    → Guarantees d a b w h t k direction hydro aromatic bond result
+pair_contacts_error d a b w h t k direction hydro aromatic bond result domain c =
+    let (D, A, B₀, W, H₀, T₀, K, L) = domain in
+    let (base, contacts, bonds) = result in
+    let (g, r) = base in
+    let (gc, rc) = Base.contracts d a b w base c.0 in
+    let first = Base.pair_base_error d a b w base (D, A, B₀, W) c.0 in
+    let (ge, gs, exact, local, _, _) = pair_with_repulsion d a b w g r D A B₀ W gc rc in
+    let (E, S) = after_repulsion d w g.6 g.7 r D W ge gs exact local in
+    let hc = select hydro contacts _ _ _ _ _ _ r.1 r.2 c.1 in
+    let (f, U, V, he, hs) = hydro_step d h t hydro aromatic r.1 r.2 contacts D H₀ T₀ E S hc in
+    let bc = select (bond_on bond d) bonds _ _ _ _ _ _ contacts.4 contacts.5 c.2 in
+    let selected = subst (λ on. cond on (B.Contract d k direction contacts.4 contacts.5 bonds)
+                                         (Skip contacts.4 contacts.5 bonds)) (guard bond d D.0) bc in
+    let on = active bond d in
+    let (j, angular_error, be, bs) = bond_step d k direction on contacts.4 contacts.5 bonds D K L U V selected in
+    let e = chain (real r.1) (real contacts.4) (real bonds.4) (base_energy d a b w)
+        (hydro_value d h t hydro aromatic) (bond_value d k direction on)
+        (rat (bit 39) + rat (bit 41)) first.7 he be in
+    let s = chain (real r.2) (real contacts.5) (real bonds.5) (base_rate d a b w)
+        (hydro_rate d h t hydro aromatic) (bond_rate d k direction on)
+        (rat (bit 35) + rat (bit 39)) first.8 hs bs in
+    (first, E, S, f, U, V, j, (e, s, angular_error))

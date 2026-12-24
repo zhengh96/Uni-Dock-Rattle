@@ -1,0 +1,148 @@
+-- Postconditions of displacement2 and contact_surface in return order.
+from DockRoundoff.Cap use Within
+from DockRoundoff.ContactRadiusBounds use interior_bounds
+from DockRoundoff.CoordinateChain use contact_inputs
+from DockRoundoff.Distance use exact2
+use DockRoundoff.Electrostatic as E
+use DockRoundoff.InternalGradient as I
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.SearchRadialGradient as S
+from DockRoundoff.Surface use Atomic
+from Physics use accumulate, diff, distance2, radius, same, unit, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.ErrorFree use Good, add_good, sub_good
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, square, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-square, abs-≤, ≤_of_squares
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+abbrev pub Displacement : Type 0
+Displacement = Float × Float × Float × Float
+
+abbrev pub SurfaceResult : Type 0
+SurfaceResult = Float × Float × Float
+
+abbrev pub DisplacementContract : Float → Float → Float → Float → Float → Float → Displacement → Type 0
+DisplacementContract a b c u v w result =
+    same result.0 (diff a u) ×
+    same result.1 (diff b v) ×
+    same result.2 (diff c w) ×
+    same result.3 (distance2 a b c u v w)
+
+abbrev pub SurfaceContract : Float → Float → Float → SurfaceResult → Type 0
+SurfaceContract s p q result =
+    same result.0 (radius s) ×
+    same result.1 (accumulate p q) ×
+    same result.2 (diff result.0 result.1)
+
+-- The x difference keeps its negative sign in both calls. Even when
+-- all differences are zero, their squared sum and the radius are +0.
+pub signed_displacements :
+    let m = fin true 0 (pos 0) in
+    let p = fin false 3 (negsuc 0) in
+    let q = fin false 1 (pos 1) in
+    let three = fin false 3 (pos 0) in
+    let four = fin false 1 (pos 2) in
+    let five = fin false 5 (pos 0) in
+    let sum = fin false 7 (negsuc 0) in
+    let a : Displacement = (m, three, fin true 1 (pos 2), fin false 25 (pos 0)) in
+    let b : Displacement = (m, zero, zero, zero) in
+    DisplacementContract m three zero zero zero four a ×
+    SurfaceContract a.3 p q (five, sum, p) ×
+    DisplacementContract m zero zero zero zero zero b ×
+    SurfaceContract b.3 p q (zero, sum, fin true 7 (negsuc 0))
+signed_displacements =
+    ((refl, refl, refl, refl), (refl, refl, refl),
+     (refl, refl, refl, refl), (refl, refl, refl))
+
+-- Float equality keeps the sign of a zero result. The surface kernel
+-- receives the returned squared distance and subtracts its own radii sum.
+abbrev pub Exact : Float → Float → Float → Float → Float → Float → Float → Float →
+    Displacement → SurfaceResult → Type 0
+Exact a b c u v w p q delta surface =
+    (delta.0 ≡ diff a u) × (delta.1 ≡ diff b v) × (delta.2 ≡ diff c w) ×
+    (delta.3 ≡ distance2 a b c u v w) × (surface.0 ≡ radius delta.3) ×
+    (surface.1 ≡ accumulate p q) × (surface.2 ≡ diff surface.0 surface.1)
+
+abbrev pub Finite : Displacement → SurfaceResult → Type 0
+Finite delta surface =
+    Good delta.0 × Good delta.1 × Good delta.2 × Good delta.3 ×
+    Good surface.0 × Good surface.1 × Good surface.2
+
+abbrev pub Inputs : Float → Float → Displacement → SurfaceResult → Type 0
+Inputs p q delta surface =
+    E.Radius surface.0 × S.Geometry surface.0 delta.0 delta.1 delta.2 ×
+    Bounded surface.2 (nat 6) × Within surface.2 (val surface.0 - (val p + val q)) (bit 47)
+
+-- Even the zero-radius branch must give three finite differences.
+pub axis_good : (a u : Float) → Good a → Good u
+    → (val a - val u) * (val a - val u) < nat 64 → Good (diff a u)
+axis_good a u A U below =
+    let x = val a - val u in
+    let limit = ≤_of_squares ℚ_algebra (abs x) (nat 8) (unfold computes in tt)
+        (lin (abs-square ℚ_algebra x & below) (reify atom) unfold follows in tt) in
+    (sub_good a u A U (lin limit (reify atom) unfold follows in tt)).0
+
+radii_good : (p q : Float) → Atomic p → Atomic q → Good (accumulate p q)
+radii_good p q left right =
+    let limits = left.1 & left.2 & right.1 & right.2 in
+    let room = abs-≤ ℚ_algebra (val p + val q) (nat 5)
+        (lin limits (reify atom) unfold follows in tt) (lin limits (reify atom) unfold follows in tt) in
+    (add_good p q left.0 right.0 (lin room (reify atom) unfold follows in tt)).0
+
+pub geometry_outputs : (a b c u v w p q : Float) (delta : Displacement) (surface : SurfaceResult)
+    → Good a → Good b → Good c → Good u → Good v → Good w
+    → exact2 a b c u v w < nat 64 → Atomic p → Atomic q
+    → DisplacementContract a b c u v w delta × SurfaceContract delta.3 p q surface
+    → Exact a b c u v w p q delta surface × Finite delta surface × Inputs p q delta surface
+geometry_outputs a b c u v w p q delta surface A B C U V W inside left right calls =
+    let nonnegative = square (val a - val u) & square (val b - val v) & square (val c - val w) in
+    let X = axis_good a u A U (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let Y = axis_good b v B V (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let Z = axis_good c w C W (lin (inside & nonnegative) (reify atom) unfold follows in tt) in
+    let D = (interior_bounds a b c u v w A B C U V W inside).0 in
+    let T = radii_good p q left right in
+    let geo = contact_inputs a b c u v w p q A B C U V W inside left right in
+    let x = same_finite delta.0 (diff a u) X.0 calls.0.0 in
+    let y = same_finite delta.1 (diff b v) Y.0 calls.0.1 in
+    let z = same_finite delta.2 (diff c w) Z.0 calls.0.2 in
+    let s = same_finite delta.3 (distance2 a b c u v w) D.0 calls.0.3 in
+    let r = same_finite surface.0 (radius delta.3) (rw s geo.0.0.0.0) calls.1.0 in
+    let t = same_finite surface.1 (accumulate p q) T.0 calls.1.1 in
+    let d = same_finite surface.2 (diff surface.0 surface.1) (rw (r, s, t) geo.2.0.0) calls.1.2 in
+    ((x, y, z, s, r, t, d),
+     (rw x X, rw y Y, rw z Z, rw s D, rw (r, s) geo.0.0.0, rw t T, rw (d, r, s, t) geo.2.0),
+     rw (d, r, s, t, x, y, z) geo)
+
+-- Internal contacts fix the aromatic weight to zero and direction to
+-- one. The gap, radius and projected displacement are the returned
+-- quantities, including on the singular branch.
+internal_constants : Bounded zero (nat 1) × Bounded unit (nat 1)
+unfolding tests val computes
+internal_constants = (((tt, tt), tt), ((tt, tt), tt))
+
+pub internal_outputs_error : (lx ly lz rx ry rz p q : Float) (delta : Displacement)
+    (surface : SurfaceResult) (a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra : Float) (result : I.Result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Atomic p → Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1)
+    → Bounded h (nat 1) → Bounded k (nat 1) → Bounded intra (nat 1)
+    → DisplacementContract lx ly lz rx ry rz delta × SurfaceContract delta.3 p q surface
+    → I.Contract surface.2 a b w h k hydro aromatic bond intra surface.0 delta.0 delta.1 delta.2 result
+    → I.Guarantees surface.2 a b w h k hydro aromatic bond intra surface.0 delta.0 delta.1 delta.2 result
+internal_outputs_error lx ly lz rx ry rz p q delta surface a b w h k hydro aromatic bond intra result
+                       Lx Ly Lz Rx Ry Rz inside left right A B W H K scale calls contact =
+    let geo = (geometry_outputs lx ly lz rx ry rz p q delta surface
+        Lx Ly Lz Rx Ry Rz inside left right calls).2 in
+    I.internal_gradient_error surface.2 a b w h k hydro aromatic bond intra surface.0
+        delta.0 delta.1 delta.2 result
+        (geo.2, A, B, W, H, internal_constants.0, K, internal_constants.1)
+        scale geo.0 geo.1 contact

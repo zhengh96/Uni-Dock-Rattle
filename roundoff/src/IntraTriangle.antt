@@ -1,0 +1,130 @@
+-- Triangular ligand scan in topology::internal_pairs. No symmetry
+-- assumption on keep is needed: it is queried only at i < j.
+from Prim.Native.Nat use ℕ, suc, ◌<◌, ◌≤◌
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianLigandRows as M
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRows as R
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+abbrev pub scan : List ℕ → List I.Key
+scan [] = []
+scan (i ∷ is) = I.row i is ++ scan is
+
+abbrev pub pairs : List U.Input → (I.Key → Bool) → List I.Key
+pairs sites keep = I.selected keep (scan (I.indices 0 (M.mask sites)))
+
+abbrev pub Asc : List ℕ → Type 0
+Asc [] = Unit
+Asc (i ∷ is) = ((j : ℕ) → I.Has j is → i < j) × Asc is
+
+lower : (n : ℕ) (bs : List Bool) (x : ℕ) → I.Live n bs x → n ≤ x
+lower n [] x h = absurd h
+lower n (b ∷ bs) x (inl h) = omega (h.0)
+lower n (b ∷ bs) x (inr h) = omega (lower (suc n) bs x h)
+
+pub asc : (n : ℕ) (bs : List Bool) → Asc (I.indices n bs)
+asc n [] = tt
+asc n (false ∷ bs) = asc (suc n) bs
+asc n (true ∷ bs) =
+    (λ j h. omega (lower (suc n) bs j (I.index_sound (suc n) bs j h)), asc (suc n) bs)
+
+-- Separate the active row from all remaining rows without an equality
+-- test on the (possibly repeated) score or on any coordinates.
+split : (x y i : ℕ) (js : List ℕ) (rest : List I.Key) →
+    I.Has (x,y) (I.row i js ++ rest) → ((x ≡ i) × I.Has y js) ⊎ I.Has (x,y) rest
+split x y i [] rest h = inr h
+split x y i (j ∷ js) rest (inl eq) =
+    inl (ap (λ (k : I.Key). k.0) eq, inl (ap (λ (k : I.Key). k.1) eq))
+split x y i (j ∷ js) rest (inr h) =
+    ⊎_elim (λ r. inl (r.0, inr r.1)) inr (split x y i js rest h)
+
+start : (i y : ℕ) (js : List ℕ) (rest : List I.Key) →
+    I.Has y js → I.Has (i,y) (I.row i js ++ rest)
+start i y [] rest h = absurd h
+start i y (j ∷ js) rest (inl eq) = inl (ap (λ z. (i,z)) eq)
+start i y (j ∷ js) rest (inr h) = inr (start i y js rest h)
+
+later : (x y i : ℕ) (js : List ℕ) (rest : List I.Key) →
+    I.Has (x,y) rest → I.Has (x,y) (I.row i js ++ rest)
+later x y i [] rest h = h
+later x y i (j ∷ js) rest h = inr (later x y i js rest h)
+
+pub sound : (is : List ℕ) (x y : ℕ) → Asc is → I.Has (x,y) (scan is) →
+    I.Has x is × I.Has y is × (x < y)
+sound [] x y a h = absurd h
+sound (i ∷ is) x y a h =
+    ⊎_elim (λ r. (inl r.0, inr r.1, omega (r.0, a.0 y r.1)))
+        (λ k. let u = sound is x y a.1 k in (inr u.0, inr u.1, u.2))
+        (split x y i is (scan is) h)
+
+pub complete : (is : List ℕ) (x y : ℕ) → Asc is → I.Has x is → I.Has y is →
+    x < y → I.Has (x,y) (scan is)
+complete [] x y a h k lt = absurd h
+complete (i ∷ is) x y a (inl h) (inl k) lt = absurd (omega (h, k, lt))
+complete (i ∷ is) x y a (inl h) (inr k) lt =
+    subst (λ j. I.Has (j,y) (scan (i ∷ is))) (sym h) (start i y is (scan is) k)
+complete (i ∷ is) x y a (inr h) (inl k) lt = absurd (omega (k, lt, a.0 x h))
+complete (i ∷ is) x y a (inr h) (inr k) lt =
+    later x y i is (scan is) (complete is x y a.1 h k lt)
+
+abbrev pub Before : I.Key → ℕ → ℕ → Type 0
+Before k x y = (k.0 < x) ⊎ ((k.0 ≡ x) × (k.1 < y))
+
+abbrev pub Ordered : List I.Key → Type 0
+Ordered [] = Unit
+Ordered (k ∷ ks) = ((x y : ℕ) → I.Has (x,y) ks → Before k x y) × Ordered ks
+
+join : (i : ℕ) (js : List ℕ) (rest : List I.Key) → Asc js → Ordered rest →
+    ((x y : ℕ) → I.Has (x,y) rest → i < x) → Ordered (I.row i js ++ rest)
+join i [] rest a ord bound = ord
+join i (j ∷ js) rest a ord bound =
+    (λ x y h. ⊎_elim (λ r. inr (sym r.0, a.0 y r.1))
+        (λ s. inl (bound x y s)) (split x y i js rest h),
+     join i js rest a.1 ord bound)
+
+pub ordered : (is : List ℕ) → Asc is → Ordered (scan is)
+ordered [] a = tt
+ordered (i ∷ is) a = join i is (scan is) a.1 (ordered is a.1)
+    (λ x y h. a.0 x (sound is x y a.1 h).0)
+
+stable : (f : I.Key → Bool) (ks : List I.Key) → Ordered ks → Ordered (I.selected f ks)
+stable f [] h = tt
+stable f (k ∷ ks) h = push (f k) (stable f ks h.1)
+  where
+    push : (b : Bool) → Ordered (I.selected f ks) → Ordered (I.put b k (I.selected f ks))
+    push false tail = tail
+    push true tail = (λ x y m. h.0 x y (I.selected_sound f (x,y) ks m).0, tail)
+
+pub unique : (ks : List I.Key) → Ordered ks → I.Distinct ks
+unique [] h = tt
+unique ((i,j) ∷ ks) h =
+    (λ m. ⊎_elim (λ bad. omega only bad) (λ same. omega (same.1)) (h.0 i j m), unique ks h.1)
+
+pub roster : (m : R.Model) (sites : List U.Input) (f : I.Key → Bool) →
+    let ks = pairs sites f in
+    M.Aligned m 0 sites → Ordered ks × I.Distinct ks ×
+    ((x y : ℕ) → I.Has (x,y) ks →
+        (x < y) × (y < U.count sites) × M.Source m 0 sites x × M.Source m 0 sites y × (f (x,y) ≡ true)) ×
+    ((x y : ℕ) → x < y → M.Source m 0 sites x → M.Source m 0 sites y → f (x,y) ≡ true → I.Has (x,y) ks)
+roster m sites f aligned =
+    let bs = M.mask sites in let is = I.indices 0 bs in let keys = scan is in
+    let a = asc 0 bs in let order = stable f keys (ordered is a) in
+    (order, unique (pairs sites f) order,
+     λ x y hit.
+        let keep = I.selected_sound f (x,y) keys hit in
+        let both = sound is x y a keep.0 in
+        let u = M.present m 0 sites x aligned (I.index_sound 0 bs x both.0) in
+        let v = M.present m 0 sites y aligned (I.index_sound 0 bs y both.1) in
+        (both.2, omega (v.0), u.1, v.1, keep.1),
+     λ x y lt left right keep. I.selected_complete f (x,y) keys
+        (complete is x y a (I.index_complete 0 bs x (M.included m 0 sites x left))
+            (I.index_complete 0 bs y (M.included m 0 sites y right)) lt) keep)
+
+pub sparse :
+    scan (I.indices 0 [ true, false, true, true, false, true ]) ≡
+    [ (0,2), (0,3), (0,5), (2,3), (2,5), (3,5) ]
+sparse = refl

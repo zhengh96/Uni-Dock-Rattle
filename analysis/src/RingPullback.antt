@@ -1,0 +1,313 @@
+-- One active ring, with a signed amplitude, a fixed center and a fixed normal.
+from DockAnalysis.Displacement use offset
+from DockAnalysis.ExplicitDifferential use ray, ray_velocity, scale
+from DockAnalysis.GaussianAnchor use reciprocal
+from DockAnalysis.Geometry use Curve, Regular, ScalarPath, Vector, Velocity, dot, norm, norm_slope
+use DockAnalysis.Geometry as G
+use DockAnalysis.RingArea as A
+use DockAnalysis.RingNormal as N
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.Exp use exp, exp-neg, exp_nonneg, exp_deriv
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same, inv_deriv
+from reals.Analysis.Sqrt use sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use add-lt-add, add-zero, algebra, fold-rat, mul-inv, mul-pos, reify, zero-add
+from reals.Field.Size use square_nonneg, ½-pos
+from reals.Field.Strict use add-lt-add_of_<_of_≤, inv_unique, zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use over, with
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.List use List, [], ◌∷◌
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub positive : (z : ℝ) → 𝟘 < 𝟙 + exp z
+positive z =
+    let h = add-lt-add_of_<_of_≤ _ _ _ _ (zero-lt-one ℝ) (exp_nonneg z) in
+    rw (add-zero 𝟘) at h
+
+abbrev pub response : ℝ → ℝ
+response z = reciprocal (𝟙 + exp z) (positive z)
+
+abbrev pub sensitivity : ℝ → ℝ
+sensitivity z = exp z * (response z * response z)
+
+-- The branch using exp(-z) has the same value and slope factor.
+pub tail : (z : ℝ) →
+    (response z ≡ exp (neg z) * response (neg z)) ×
+    (sensitivity z ≡ sensitivity (neg z))
+tail z =
+    let e = exp z in let u = exp (neg z) in let j = response (neg z) in
+    let id = exp-neg z in
+    let times : (𝟙 + e) * (u * j) ≡ 𝟙 =
+        move e u j ∙ rw id (mul-inv (𝟙 + u) (inr (positive (neg z)))) in
+    let p = inv_unique (𝟙 + e) (u * j) (inr (positive z)) times in
+    (p, ap (λ i. e * (i * i)) p ∙ regroup e u j ∙ rw id (finish u j))
+  where
+    move : (e u j : ℝ) → (𝟙 + e) * (u * j) ≡ (e * u + u) * j
+    move = over (algebra ℝ) 3 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    regroup : (e u j : ℝ) → e * (u * j * (u * j)) ≡ e * u * (u * (j * j))
+    regroup = over (algebra ℝ) 3 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+    finish : (u j : ℝ) → 𝟙 * (u * (j * j)) ≡ u * (j * j)
+    finish = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub factor : ℝ → ℝ → ℝ → ℝ → ℝ
+factor a s m d = a * response (s * (d - m))
+
+abbrev pub rate : ℝ → ℝ → ℝ → ℝ → ℝ
+rate a s m d = neg a * s * sensitivity (s * (d - m))
+
+mod _ {κ} {D : ℝ → Type κ} where
+  fixed : (b x : ℝ) (h : D x) → DerivAt (λ y (z : D y). b) x h 𝟘
+  fixed b x h = DerivAt-of_DerivEverywhere (λ _. b) (λ _. 𝟘) (λ l u. constant b) x h
+
+  pub sigmoid : (a s m : ℝ) (R : ScalarPath) (x : ℝ) (h : D x) (u : ℝ) →
+      DerivAt R x h u →
+      DerivAt (λ y z. factor a s m (R y z)) x h (rate a s m (R x h) * u)
+  sigmoid a s m R x h u velocity =
+      let Z : ScalarPath {D = D} = λ y z. s * (R y z - m) in
+      let C : ScalarPath {D = D} = λ y z. 𝟙 + exp (Z y z) in
+      let dz = DerivAt-mul (λ y z. s) (λ y z. R y z - m) x h _ _ (fixed s x h)
+          (DerivAt-add R (λ y z. neg m) x h _ _ velocity (fixed (neg m) x h)) in
+      let de = DerivAt-after (λ v (k : v ≡ v). exp v) Z (λ y z. refl) x h _ _
+          (DerivAt-of_DerivEverywhere exp exp exp_deriv (Z x h) refl) dz in
+      let dc = DerivAt-add (λ y z. 𝟙) (λ y z. exp (Z y z)) x h _ _ (fixed 𝟙 x h) de in
+      let df = DerivAt-after inv C (λ y z. inr (positive (Z y z))) x h _ _
+          (inv_deriv _ (inr (positive (Z x h)))) dc in
+      let raw = DerivAt-mul (λ y z. a) (λ y z. response (Z y z)) x h _ _ (fixed a x h) df in
+      DerivAt-same _ x h _ _ (simplify a s (R x h - m) (exp (Z x h)) (response (Z x h)) u) raw
+    where
+      simplify : (a s d e w u : ℝ) →
+          𝟘 * w + a * (neg (w * w) * (𝟘 + e * (𝟘 * d + s * (u + 𝟘)))) ≡
+          neg a * s * (e * (w * w)) * u
+      simplify = over (algebra ℝ) 6 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+  pub radial : (a s m : ℝ) (R : Curve) (positive : Regular R)
+      (x : ℝ) (h : D x) (v : Vector) → Velocity R x h v →
+      let w = rate a s m (norm (R x h)) in let i = G.reciprocal R positive x h in
+      DerivAt (λ y z. factor a s m (norm (R y z))) x h (dot (scale (w * i) (R x h)) v)
+  radial a s m R positive x h v velocity =
+      let w = rate a s m (norm (R x h)) in let i = G.reciprocal R positive x h in
+      let d = norm_slope R positive x h v velocity in
+      let slope = sigmoid a s m (λ y z. norm (R y z)) x h _ d in
+      DerivAt-same _ x h _ _
+        (group w i (R x h).0 (R x h).1 (R x h).2 v.0 v.1 v.2) slope
+    where
+      group : (w i x y z u v k : ℝ) →
+          let a : Vector = (x,y,z) in let b : Vector = (u,v,k) in
+          w * (½ * i * (dot b a + dot a b)) ≡ dot (scale (w * i) a) b
+      group = over (algebra ℝ) 8 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- Store the exact size with the order. There is no externally supplied divisor.
+pub data Cycle {ℓ} (I : Type ℓ) : Type ℓ where
+  five : I → I → I → I → I → Cycle I
+  six : I → I → I → I → I → I → Cycle I
+
+mod _ {ℓ} {I : Type ℓ} where
+  abbrev pub first : Cycle I → I
+  first (five a b c d e) = a
+  first (six a b c d e f) = a
+
+  abbrev pub rest : Cycle I → List I
+  rest (five a b c d e) = [ b, c, d, e ]
+  rest (six a b c d e f) = [ b, c, d, e, f ]
+
+  abbrev pub share : Cycle I → ℝ
+  share (five a b c d e) = rat (1 // 5)
+  share (six a b c d e f) = rat (1 // 6)
+
+  pub order5 : (a b c d e : I) →
+      let row = five a b c d e in
+      (first row ∷ rest row ≡ [ a, b, c, d, e ]) × (share row ≡ rat (1 // 5))
+  order5 a b c d e = (refl, refl)
+
+  pub order6 : (a b c d e f : I) →
+      let row = six a b c d e f in
+      (first row ∷ rest row ≡ [ a, b, c, d, e, f ]) × (share row ≡ rat (1 // 6))
+  order6 a b c d e f = (refl, refl)
+
+-- Pair the radial term returned before angular weighting with the center velocity.
+multiply : (w i c : ℝ) (d v : Vector) →
+    dot (scale (w * i) d) v * (c * c) ≡ dot (scale (w * (c * c) * i) d) v
+multiply w i c d v =
+    rw (N.scaled_dot (w * i) d v, N.scaled_dot (w * (c * c) * i) d v)
+        (order w i c (dot d v))
+  where
+    order : (w i c x : ℝ) → w * i * x * (c * c) ≡ w * (c * c) * i * x
+    order = over (algebra ℝ) 4 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  translated : (C : Curve) (target : Vector) (x : ℝ) (h : D x) (v : Vector) →
+      Velocity C x h v → Velocity (ray C (λ y z. target)) x h v
+  translated C target x h v dc =
+      let d = ray_velocity C (λ y z. target) x h v (𝟘,𝟘,𝟘) dc
+          (fixed target.0 x h, fixed target.1 x h, fixed target.2 x h) in
+      let stationary : offset v (𝟘,𝟘,𝟘) ≡ v =
+          λ k. (same v.0 k, same v.1 k, same v.2 k) in
+      subst (Velocity (ray C (λ y z. target)) x h) stationary d
+    where
+      same : (u : ℝ) → u - 𝟘 ≡ u
+      same = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+-- A signed amplitude a, slope s, midpoint m, target normal b, offset d and area w.
+abbrev pub loads : ℝ → ℝ → ℝ → Vector → (d w : Vector) →
+    𝟘 < dot d d → 𝟘 < dot w w → Vector × Vector
+loads a s m b d w distance normal =
+    let i = reciprocal (norm d) (sqrt-pos _ distance) in
+    let c = N.cosine b w (reciprocal (norm w) (sqrt-pos _ normal)) in
+    let g = scale (rate a s m (norm d) * (c * c) * i) d in
+    let t = scale (factor a s m (norm d)) (N.tangent b w (norm w) (sqrt-pos _ normal)) in
+    (g,t)
+
+mod _ {ℓ κ} {I : Type ℓ} {D : ℝ → Type κ} where
+  abbrev pub centroid : Cycle I → (I → Curve {D = D}) → Curve {D = D}
+  centroid e P y z = A.center (share e) (λ i. P i y z) (first e) (rest e)
+
+  abbrev pub delta : Vector → Cycle I → (I → Curve {D = D}) → Curve {D = D}
+  delta target e P = ray (centroid e P) (λ y z. target)
+
+  abbrev pub polygon : Cycle I → (I → Curve {D = D}) → Curve {D = D}
+  polygon e P y z = A.area (λ i. P i y z) (centroid e P y z) (first e) (rest e) (first e)
+
+  abbrev pub energy : ℝ → ℝ → ℝ → Vector → Vector → (e : Cycle I) →
+      (P : I → Curve {D = D}) → Regular (polygon e P) → ScalarPath {D = D}
+  energy a s m target b e P ok y z =
+      factor a s m (norm (delta target e P y z)) * N.score b (polygon e P) ok y z
+
+  pub value : (a s m : ℝ) (target b : Vector) (e : Cycle I) (P : I → Curve)
+      (ok : Regular (polygon e P)) (x : ℝ) (h : D x) →
+      let w = polygon e P x h in
+      let c = N.cosine b w (reciprocal (norm w) (sqrt-pos _ (ok x h))) in
+      let z = s * (norm (delta target e P x h) - m) in
+      energy a s m target b e P ok x h ≡ a * response z * c * c
+  value a s m target b e P ok x h =
+      let w = polygon e P x h in
+      let c = N.cosine b w (reciprocal (norm w) (sqrt-pos _ (ok x h))) in
+      let f = factor a s m (norm (delta target e P x h)) in
+      ap (λ y. f * y) (N.square b (polygon e P) ok x h) ∙ group f c
+    where
+      group : (f c : ℝ) → f * (c * c) ≡ f * c * c
+      group = over (algebra ℝ) 2 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  abbrev pub updates : ℝ → ℝ → ℝ → (target b : Vector) → (e : Cycle I) →
+      (P : I → Curve {D = D}) → (v : I → Vector) → (x : ℝ) → (h : D x) →
+      Regular (delta target e P) → Regular (polygon e P) → ℝ
+  updates a s m target b e P v x h dist ok =
+      let rows = loads a s m b (delta target e P x h) (polygon e P x h) (dist x h) (ok x h) in
+      let j = first e in let xs = rest e in
+      A.paired (scale (share e) rows.0) rows.1 (λ i. P i x h) v (A.last j xs) j xs j
+
+  pub assembled : (a s m : ℝ) (target b : Vector) (e : Cycle I) (P : I → Curve)
+      (v : I → Vector) (x : ℝ) (h : D x)
+      (dist : Regular (delta target e P)) (ok : Regular (polygon e P)) →
+      ((i : I) → Velocity (P i) x h (v i)) →
+      DerivAt (energy a s m target b e P ok) x h (updates a s m target b e P v x h dist ok)
+  assembled a s m target b e P v x h dist ok velocity =
+      let r = share e in let j = first e in let xs = rest e in
+      let O = centroid e P in let R = delta target e P in let B = polygon e P in
+      let F : ScalarPath {D = D} = λ y z. factor a s m (norm (R y z)) in
+      let q : I → Vector = λ i. P i x h in
+      let u = A.center r v j xs in let w = A.component_work q v (A.last j xs) j xs j in
+      let dcenter = A.centroid_velocity r P v x h velocity j xs in
+      let db = A.area_velocity O P v x h velocity j xs in
+      let dr = translated O target x h u dcenter in
+      let df = radial a s m R dist x h u dr in
+      let total = N.weighted b B ok F x h w _ db df in
+      let rows = loads a s m b (R x h) (B x h) (dist x h) (ok x h) in
+      let c = N.cosine b (B x h) (reciprocal (norm (B x h)) (sqrt-pos _ (ok x h))) in
+      let radial_work = multiply (rate a s m (norm (R x h))) (G.reciprocal R dist x h) c (R x h) u in
+      DerivAt-same _ x h _ _
+        (ap (λ f. f + dot rows.1 w) radial_work ∙ A.assemble r rows.0 rows.1 q v j xs) total
+
+-- Strictly active open interval. Neither the equality at the gate nor
+-- the radial convention at the target is asserted to be differentiable.
+pub active {ℓ} : {I : Type ℓ} (x width gate a s m : ℝ) (h : N.Window x width x)
+    (target b : Vector) (e : Cycle I) (P : I → Curve {D = N.Window x width}) (v : I → Vector)
+    (dist : Regular (delta target e P)) (away : N.Above gate (polygon e P)) →
+    ((i : I) → Velocity (P i) x h (v i)) →
+    let ok = N.regular gate (polygon e P) away in
+    DerivAt (energy a s m target b e P ok) x h (updates a s m target b e P v x h dist ok)
+active x width gate a s m h target b e P v dist away velocity =
+    assembled a s m target b e P v x h dist (N.regular gate (polygon e P) away) velocity
+
+-- A moving five-site polygon. Its oriented area is (1,x,0) on (0,2).
+abbrev pub Example : ℝ → Type 0
+Example = N.Window 𝟙 𝟙
+
+abbrev pub cycle : Cycle (ℝ × ℝ)
+cycle = five (𝟘,𝟘) (½,𝟘) (𝟙,𝟘) (½,½) (𝟘,𝟙)
+
+abbrev pub shear : (ℝ × ℝ) → Curve {D = Example}
+shear p x h = (neg p.0 * x, p.0, p.1)
+
+abbrev pub speed : (ℝ × ℝ) → Vector
+speed p = (neg p.0, 𝟘, 𝟘)
+
+abbrev pub origin : Vector
+origin = (𝟘,𝟘,𝟘)
+
+abbrev pub axis : Vector
+axis = (𝟙,𝟘,𝟘)
+
+pub inside : Example 𝟙
+inside =
+    let p = zero-lt-one ℝ in
+    let q = (add-lt-add 𝟘 𝟙 𝟙).0 p in
+    (rw same p, rw (zero-add 𝟙) at q)
+  where
+    same : 𝟙 - 𝟙 ≡ 𝟘 {R = ℝ}
+    same = with (algebra ℝ) [] λ ρ _. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub moving : (p : ℝ × ℝ) → Velocity (shear p) 𝟙 inside (speed p)
+moving p =
+    let step = DerivAt-of_DerivEverywhere (λ y. y) (λ _. 𝟙) (λ l r. identity) 𝟙 inside in
+    let du = DerivAt-mul (λ y z. neg p.0) (λ y z. y) 𝟙 inside _ _ (fixed (neg p.0) 𝟙 inside) step in
+    (DerivAt-same _ 𝟙 inside _ _ (tidy p.0) du, fixed p.0 𝟙 inside, fixed p.1 𝟙 inside)
+  where
+    tidy : (a : ℝ) → 𝟘 * 𝟙 + neg a * 𝟙 ≡ neg a
+    tidy = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev position : ℝ → (ℝ × ℝ) → Vector
+position x p = (neg p.0 * x, p.0, p.1)
+
+abbrev example_area : ℝ → Vector
+example_area x =
+    let q = position x in let j = first cycle in let xs = rest cycle in
+    A.area q (A.center (share cycle) q j xs) j xs j
+
+pub shear_area : (x : ℝ) (h : Example x) → polygon cycle shear x h ≡ (𝟙,x,𝟘)
+shear_area x h = λ k. (a x k, b x k, c x k)
+  where
+    a : (x : ℝ) → (example_area x).0 ≡ 𝟙
+    a = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    b : (x : ℝ) → (example_area x).1 ≡ x
+    b = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+    c : (x : ℝ) → (example_area x).2 ≡ 𝟘
+    c = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub separated : N.Above ½ (polygon cycle shear)
+separated = (N.separated.0, λ x h.
+    subst (λ a. ½ < norm a) (sym (shear_area x h)) (N.separated.1 x tt))
+
+pub displaced : Regular (delta origin cycle shear)
+displaced x h =
+    let a = rat (2 // 5) * x in
+    let positive = mul-pos _ _ (½-pos ℝ) (½-pos ℝ) in
+    let bound = add-lt-add_of_<_of_≤ _ _ _ _ positive (square_nonneg a) in
+    rw (square x) (rw (zero-add 𝟘) at bound)
+  where
+    square : (s : ℝ) →
+        let d = offset (A.center (share cycle) (position s) (first cycle) (rest cycle)) origin in
+        let a = rat (2 // 5) * s in
+        dot d d ≡ ½ * ½ + a * a
+    square = over (algebra ℝ) 1 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+pub witness :
+    let ok = N.regular ½ (polygon cycle shear) separated in
+    DerivAt (energy 𝟙 𝟙 𝟘 origin axis cycle shear ok) 𝟙 inside
+      (updates 𝟙 𝟙 𝟘 origin axis cycle shear speed 𝟙 inside displaced ok)
+witness = active 𝟙 𝟙 ½ 𝟙 𝟙 𝟘 inside origin axis cycle shear speed displaced separated moving

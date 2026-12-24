@@ -1,0 +1,14 @@
+{
+  "name": "CoreSpec",
+  "src": "../../../toolchain/rattle/library/core/specs",
+  "mounts": {
+    "Rattle.core.specs": ".",
+    "std": "../../../toolchain/antt/lib",
+    "reals": "../../../toolchain/antt/lib/reals",
+    "native": "../../../toolchain/antt/lib/native",
+    "RattleFloats": "../../../toolchain/rattle/logic/floats",
+    "RattleIeee": "../../../toolchain/rattle/logic/semantics/ieee",
+    "RattleIntegers": "../../../toolchain/rattle/logic/semantics/integers"
+  },
+  "native-extensions": ["nat"]
+}

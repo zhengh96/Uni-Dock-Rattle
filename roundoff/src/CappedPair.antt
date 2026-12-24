@@ -1,0 +1,122 @@
+-- From the 31 fields of pair_interaction and the three postconditions
+-- of curl to one capped intermolecular energy and its two partials.
+-- Gap and radius are supplied binary64 inputs, as in PairInteraction.
+from DockRoundoff.CappedPairBounds use Inputs, ranges
+from DockRoundoff.CappedPairRoundoff use returned
+use DockRoundoff.CappedPairTransfer as T
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+from Physics use energy, partial, same
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use abs_le, of_abs_le
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ, ◌//◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatLaws use ≤_trans
+from std.Bool use Bool
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float
+
+abbrev pub Curl : I.Result → Result → Type 0
+Curl z out =
+    same out.0 (energy z.1.6) ×
+    same out.1 (partial z.1.6 z.1.7) ×
+    same out.2 (partial z.1.6 z.0.2.2)
+
+abbrev pub Errors : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Result → Type 0
+Errors d a b w h t k direction hydro aromatic bond r f q out =
+    let e = C.energy d a b w h t k direction hydro aromatic bond + I.potential r f q in
+    let s = C.radial d a b w h t k direction hydro aromatic bond + I.rate r f q in
+    let g = C.directional d k bond in
+    (abs (real out.0 - T.capped e) ≤ rat (bit 30)) ×
+    (abs (real out.1 - T.partial e s) ≤ rat (bit 21)) ×
+    (abs (real out.2 - T.partial e g) ≤ rat (bit 30))
+
+-- The site-to-site product adds at most 2^-41 to the energy error
+-- and 2^-40 to the radial error. A supplied pair charge needs neither.
+abbrev energy_error : ℝ
+energy_error = rat (bit 39) + rat (bit 41) + rat (bit 40) + rat (bit 41) + rat (bit 31) + rat (bit 41)
+
+abbrev radial_error : ℝ
+radial_error = rat (bit 35) + rat (bit 39) + rat (bit 40) + rat (bit 41) + rat (bit 29) + rat (bit 40)
+
+-- Split the partial at g*T(y)^2, using only a bound on the represented
+-- input g. The ideal partial may exceed the represented range.
+transfer : (x y g h z limit tolerance : ℝ) → abs (x - y) ≤ energy_error
+    → abs g ≤ limit → abs (g - h) ≤ tolerance
+    → abs (z - T.partial x g) ≤ rat (bit 31)
+    → abs (z - T.partial y h) ≤ rat (bit 31) + limit * (rat (1 // 5) * energy_error) + tolerance
+transfer x y g h z limit tolerance close bound initial local =
+    let delta = product _ _ _ _ bound (T.sensitivity x y energy_error close) in
+    let unit = T.unit y in
+    let incoming = product _ _ _ _ initial (product _ _ _ _ unit unit) in
+    let facts = of_abs_le _ _ local & of_abs_le _ _ delta & of_abs_le _ _ incoming in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+widen : (x : Float) (b : ℚ) → Bounded x b → b ≤ᵣ nat 8192 → Bounded x (nat 8192)
+widen x b X small = (X.0, ≤_trans (Q.abs (val x)) b (nat 8192) X.1 small)
+
+-- Share the IEEE and real transfer with the target defined on the
+-- original site charges. Tie the curl postconditions to the same inputs.
+abbrev pub Estimate : Result → ℝ → ℝ → ℝ → Type 0
+Estimate out target slope angle =
+    (abs (real out.0 - T.capped target) ≤ rat (bit 30)) ×
+    (abs (real out.1 - T.partial target slope) ≤ rat (bit 21)) ×
+    (abs (real out.2 - T.partial target angle) ≤ rat (bit 30))
+
+pub finish : (u r a : Float) (out : Result) (y s g : ℝ)
+    → Bounded u (nat 2048) → Bounded r (nat 4352) → Bounded a (nat 2)
+    → same out.0 (energy u) → same out.1 (partial u r) → same out.2 (partial u a)
+    → (abs (real u - y) ≤ energy_error) × (abs (real r - s) ≤ radial_error) ×
+      (abs (real a - g) ≤ rat (bit 41))
+    → Good out.0 × Good out.1 × Good out.2 × Estimate out y s g
+finish u r a out y s g U R A e₀ dr₀ da₀ error =
+    let radial = returned u r out.0 out.1 U (widen _ _ R (unfold computes in tt)) e₀ dr₀ in
+    let angular = returned u a out.0 out.2 U (widen _ _ A (unfold computes in tt)) e₀ da₀ in
+    let x = real u in
+    let e = of_abs_le _ _ radial.2 & of_abs_le _ _ (T.contraction x y energy_error error.0) in
+    let dr = of_abs_le _ _ (transfer x y (real r) s (real out.1) (rat (nat 4352)) radial_error
+        error.0 (size _ _ R) error.1 radial.3) in
+    let da = of_abs_le _ _ (transfer x y (real a) g (real out.2) (rat (nat 2)) (rat (bit 41))
+        error.0 (size _ _ A) error.2 angular.3) in
+    (radial.0, radial.1, angular.1,
+     (abs_le _ _ (lin e (reify atom) unfold follows in tt) (lin e (reify atom) unfold follows in tt),
+      abs_le _ _ (lin dr (reify atom) unfold follows in tt) (lin dr (reify atom) unfold follows in tt),
+      abs_le _ _ (lin da (reify atom) unfold follows in tt) (lin da (reify atom) unfold follows in tt)))
+
+abbrev pub Guarantees : Float → Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → I.Result → Result → Type 1
+Guarantees d a b w h t k direction hydro aromatic bond r f q z out =
+    I.Guarantees d a b w h t k direction hydro aromatic bond r f q z × Inputs z ×
+    Good out.0 × Good out.1 × Good out.2 ×
+    Errors d a b w h t k direction hydro aromatic bond r f q out
+
+pub capped_pair_error : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f q : Float) (z : I.Result) (out : Result)
+    → C.Domain d a b w h t k direction → E.Radius r → Bounded f (nat 1) → Bounded q (nat 16)
+    → I.Contract d a b w h t k direction hydro aromatic bond r f q z → Curl z out
+    → Guarantees d a b w h t k direction hydro aromatic bond r f q z out
+capped_pair_error d a b w h t k direction hydro aromatic bond r f q z out domain R F Q pair curl =
+    let p = I.pair_interaction_error d a b w h t k direction hydro aromatic bond r f q z
+        domain R F Q pair in
+    let bounds = ranges d a b w h t k direction hydro aromatic bond r f q z domain.6 F Q p in
+    let e = C.energy d a b w h t k direction hydro aromatic bond + I.potential r f q in
+    let s = C.radial d a b w h t k direction hydro aromatic bond + I.rate r f q in
+    let g = C.directional d k bond in
+    let ok = finish z.1.6 z.1.7 z.0.2.2 out e s g bounds.0 bounds.1 bounds.2
+        curl.0 curl.1 curl.2
+        (lin p.4.0 (reify atom) unfold follows in tt,
+         lin p.4.1 (reify atom) unfold follows in tt, p.4.2) in
+    (p, bounds, ok.0, ok.1, ok.2, ok.3)

@@ -1,0 +1,222 @@
+-- A local ramp on the two sides of trans. The caller supplies the exact
+-- side and coplanarity bits independently of the rounded angular offset.
+use DockRoundoff.GradientNative as N
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.StrainOverflow use positive_step
+from DockRoundoff.StrainRamp use ratio
+from Physics use cut_energy, cut_flat, cut_rate, diff, product, quotient, same, unit, zero
+from RattleFloats.Ieee use Float, binary64, fin, lt, neg as flip
+from RattleFloats.Proofs.Bounds use T_of_true
+from RattleFloats.Proofs.ErrorFree use in_range
+from RattleFloats.Proofs.Exact use fl-val
+from RattleFloats.Proofs.FloatOps use div_val, lt_iff, mul_val, neg_val, sub_val, val-zero
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.Rounding use fl-neg, fl_error, fl_nonneg
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use HasVal, IsFinite, fl, signed, val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌/◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-neg, abs-≤, abs_of_nonneg, mul_cancel, mul_mono₂, neg-neg
+from std.Bool use Bool, false, true
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev pub Domain : Float → Float → Float → Type 0
+Domain h t s =
+    Good h × Good t × Good s × (val t ≡ 𝟘) ×
+    (𝟙 ≤ val h) × (val h ≤ 7 // 4) × (𝟘 ≤ val s) × (val s ≤ nat 16777216)
+
+pub coplanar : (d : Float) (side : Bool) (h t s : Float) (r : N.cut_ramp_result) →
+    N.cut_ramp d side true h t s r → (r.2 ≡ zero) × (r.3 ≡ zero)
+coplanar d side h t s r post =
+    (same_finite _ zero tt post.2, same_finite _ zero tt post.3)
+
+off : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+off true bad = absurd (bad refl)
+off false _ = refl
+
+active : (d t : Float) → Good t → val t ≡ 𝟘 → cut_flat d false t ≡ false
+active d t T flat =
+    let low = off (lt zero t) λ h.
+        let bad = (lt_iff zero t tt T.0).0 (T_of_true _ h) in
+        bad (rw flat (unfold computes val in tt)) in
+    rw low refl
+
+subtract_zero : (x t y : Float) → Good x → Good t → val t ≡ 𝟘 → same y (diff x t) →
+    HasVal y (val x)
+subtract_zero x t y X T flat post =
+    let clean : val x - val t ≡ val x = lin flat (reify atom) unfold follows in tt in
+    let op = sub_val binary64 x t X.0 T.0 (rw clean (Good_in_range x X)) in
+    let word = same_finite y _ op.0 post in
+    (rw word op.0, ap val word ∙ op.1 ∙ ap (fl binary64) clean ∙ fl-val binary64 x X.1 X.0)
+
+-- A nonnegative dividend contracts on division by the stored half-period.
+contract : (x h : ℚ) → 𝟘 ≤ x → 𝟙 ≤ h →
+    let q = x / h in (q * h ≡ x) × (𝟘 ≤ q) × (q ≤ x)
+contract x h low high =
+    let q = x / h in
+    let positive : 𝟘 < h = lin high (reify atom) unfold follows in tt in
+    let eq : q * h ≡ x =
+        lin (multiple x (mul-inv_of_pos h positive)) (reify atom) unfold follows in tt in
+    let bound : 𝟘 ≤ q = mul_cancel ℚ_algebra _ _ h positive
+        (lin (eq & low) (reify atom) unfold follows in tt) in
+    (eq, bound, lin (eq & bound ✕ high) (reify atom) unfold follows in tt)
+
+divide : (x w : Float) (n h : ℚ) → HasVal x n → HasVal w h → 𝟙 ≤ h →
+    abs (n / h) ≤ nat 33554432 → HasVal (quotient x w) (fl binary64 (n / h))
+divide x w n h X W high bound =
+    let positive : 𝟘 < val w = lin (W.1 & high) (reify atom) unfold follows in tt in
+    let apart : ¬ (val w ≡ 𝟘) = λ eq. positive (rw eq (unfold computes in tt)) in
+    let room = in_range (val x / val w)
+        (rw (X.1, W.1) (lin bound (reify atom) unfold follows in tt)) in
+    let op = div_val binary64 x w X.0 W.0 apart room in
+    (op.0, rw (← X.1, ← W.1) op.1)
+
+slope : (side : Bool) (s w : Float) (h : ℚ) → IsFinite s → HasVal w h → 𝟙 ≤ h →
+    abs (val s / h) ≤ nat 33554432 →
+    HasVal (cut_rate s side w false) (signed side (fl binary64 (val s / h)))
+slope false s w h S W high bound = divide s w _ h (S, refl) W high bound
+slope true s w h S W high bound =
+    let q = val s / h in
+    let reverse : neg (val s) / h ≡ neg q = ring (reify atom) unfold alike in tt in
+    let op = divide (flip s) w _ h (neg_val s S) W high
+        (rw (reverse, abs-neg ℚ_algebra q) bound) in
+    (op.0, op.1 ∙ ap (fl binary64) reverse ∙ fl-neg binary64 q)
+
+-- A strictly positive represented share is at least one subnormal step.
+-- At the widest permitted half-period the exact quotient still exceeds half a step.
+pub tiny : (h s : Float) → Good s → 𝟙 ≤ val h → val h ≤ 7 // 4 → 𝟘 < val s →
+    𝟘 < fl binary64 (ratio s h)
+tiny h s S low high positive =
+    let q = ratio s h in
+    let first = positive_step s S positive in
+    let nonneg : 𝟘 ≤ val s = lin first (reify atom) unfold follows in tt in
+    let bound = contract (val s) (val h) nonneg low in
+    let err = fl_error binary64 q & abs_of_nonneg ℚ_algebra q bound.1 in
+    lin (first & bound.0 & bound.1 ✕ high & err) (reify atom) unfold follows in tt
+
+sign : (side : Bool) (q : ℚ) → signed side (signed side q) ≡ q
+sign false q = refl
+sign true q = neg-neg ℚ_algebra q
+
+error : (side : Bool) (q : ℚ) → 𝟘 ≤ q →
+    abs (signed side (fl binary64 q) - signed side q) ≤ bit 53 * q + bit 1075
+error false q low =
+    let facts = fl_error binary64 q & abs_of_nonneg ℚ_algebra q low in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                         (lin facts (reify atom) unfold follows in tt)
+error true q low =
+    let facts = fl_error binary64 q & abs_of_nonneg ℚ_algebra q low in
+    abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                         (lin facts (reify atom) unfold follows in tt)
+
+pub directed : (d : Float) (side : Bool) (h t s : Float) (r : N.cut_ramp_result) →
+    Domain h t s → N.cut_ramp d side false h t s r →
+    HasVal r.3 (signed side (fl binary64 (ratio s h))) ×
+    (abs (val r.3 - signed side (ratio s h)) ≤ bit 53 * ratio s h + bit 1075) ×
+    (abs (val r.3 - signed side (ratio s h)) ≤ bit 28) ×
+    (𝟘 < val s → 𝟘 < signed side (val r.3))
+directed d side h t s r dom post =
+    let (H, T, S, flat, low, high, nonneg, limit) = dom in
+    let W = subtract_zero h t r.0 H T flat post.0 in
+    let q = ratio s h in
+    let bound = contract (val s) (val h) nonneg low in
+    let upper : q ≤ nat 16777216 = lin (bound.2 & limit) (reify atom) unfold follows in tt in
+    let op = slope side s r.0 (val h) S.0 W low
+        (lin (abs_of_nonneg ℚ_algebra q bound.1 & upper) (reify atom) unfold follows in tt) in
+    let eq = subst (λ b. same r.3 (cut_rate s side r.0 b)) (active d t T flat) post.3 in
+    let word = same_finite _ _ op.0 eq in
+    let value = ap val word ∙ op.1 in
+    let near = error side q bound.1 in
+    ((rw word op.0, value), rw value near,
+     rw value (lin (near & upper) (reify atom) unfold follows in tt),
+     λ positive. rw (value, sign side (fl binary64 q)) (tiny h s S low high positive))
+
+-- The two rounded operations in share * height / width have distinct errors.
+-- The first one is attenuated by division by a width of at least one.
+rounded_energy : (x h : ℚ) → 𝟘 ≤ x → x ≤ nat 29360128 → 𝟙 ≤ h →
+    let p = fl binary64 x in let q = p / h in
+    (abs q ≤ nat 33554432) × (𝟘 ≤ fl binary64 q) × (abs (fl binary64 q - x / h) ≤ bit 27)
+rounded_energy x h low cap width =
+    let p = fl binary64 x in let q = p / h in let ideal = x / h in
+    let first = fl_error binary64 x & abs_of_nonneg ℚ_algebra x low & cap in
+    let limit : p ≤ nat 30000000 = lin first (reify atom) unfold follows in tt in
+    let rounded = contract p h (fl_nonneg binary64 x low) width in
+    let exact = contract x h low width in
+    let gap = first & width & rounded.0 & exact.0 in
+    let above : q - ideal ≤ bit 28 = mul_cancel ℚ_algebra _ _ h
+        (lin width (reify atom) unfold follows in tt) (lin gap (reify atom) unfold follows in tt) in
+    let below : ideal - q ≤ bit 28 = mul_cancel ℚ_algebra _ _ h
+        (lin width (reify atom) unfold follows in tt) (lin gap (reify atom) unfold follows in tt) in
+    let size = abs_of_nonneg ℚ_algebra q rounded.1 & rounded.2 & limit in
+    let both = fl_error binary64 q & size & above & below in
+    (lin size (reify atom) unfold follows in tt, fl_nonneg binary64 q rounded.1,
+     abs-≤ ℚ_algebra _ _ (lin both (reify atom) unfold follows in tt)
+                          (lin both (reify atom) unfold follows in tt))
+
+pub energy : (d : Float) (side : Bool) (h t s : Float) (r : N.cut_ramp_result) →
+    Domain h t s → Good d → 𝟘 ≤ val d → val d ≤ val h → N.cut_ramp d side false h t s r →
+    IsFinite r.2 × (𝟘 ≤ val r.2) × (abs (val r.2 - val s * ratio d h) ≤ bit 27)
+energy d side h t s r dom D start stop post =
+    let (H, T, S, flat, low, high, nonneg, limit) = dom in
+    let W = subtract_zero h t r.0 H T flat post.0 in
+    let Y = subtract_zero d t r.1 D T flat post.1 in
+    let x = val s * val d in
+    let small : val d ≤ 7 // 4 = lin (stop & high) (reify atom) unfold follows in tt in
+    let cap = mul_mono₂ ℚ_algebra _ _ _ _ nonneg start limit small in
+    let lower : 𝟘 ≤ x = lin (nonneg ✕ start) (reify atom) unfold follows in tt in
+    let upper : x ≤ nat 29360128 = lin cap (reify atom) unfold follows in tt in
+    let room = in_range (val s * val r.1)
+        (rw Y.1 (lin (abs_of_nonneg ℚ_algebra x lower & upper) (reify atom) unfold follows in tt)) in
+    let m = mul_val binary64 s r.1 S.0 Y.0 room in
+    let P : HasVal (product s r.1) (fl binary64 x) = (m.0, rw (← Y.1) m.1) in
+    let (span, positive, near) = rounded_energy x (val h) lower upper low in
+    let op = divide (product s r.1) r.0 _ _ P W low span in
+    let eq = subst (λ b. same r.2 (cut_energy s r.1 r.0 b)) (active d t T flat) post.2 in
+    let word = same_finite _ _ op.0 eq in
+    let value = ap val word ∙ op.1 in
+    let target : val s * ratio d h ≡ x / val h = ring (reify atom) unfold alike in tt in
+    let bound : abs (val r.2 - val s * ratio d h) ≤ bit 27 =
+        rw (value, target) near in
+    (rw word op.0, rw value positive, bound)
+
+-- A common +0 offset word with opposite open-side rates and the coplanar convention.
+pub zero_offset :
+    Domain unit zero unit ×
+    N.cut_ramp zero true false unit zero unit (unit, zero, zero, flip unit) ×
+    N.cut_ramp zero false false unit zero unit (unit, zero, zero, unit) ×
+    N.cut_ramp zero true true unit zero unit (unit, zero, zero, zero)
+unfolding tests val computes
+zero_offset = (((tt, tt), (tt, tt), (tt, tt), refl, tt, tt, tt, tt),
+    (refl, refl, refl, refl), (refl, refl, refl, refl), (refl, refl, refl, refl))
+
+-- Even the least positive share has a nonzero open-side result at H = 7/4.
+pub last_step :
+    let s = fin false 1 (negsuc 1073) in let h = fin false 7 (negsuc 1) in
+    Domain h zero s × N.cut_ramp zero true false h zero s (h, zero, zero, flip s)
+unfolding tests val computes
+last_step = (((tt, tt), (tt, tt), (tt, tt), refl, tt, tt, tt, tt), (refl, refl, refl, refl))
+
+-- H=3/2, tolerance=-0, S=3, offset=1/2. The share scales both outputs.
+pub nonzero :
+    let h = fin false 3 (negsuc 0) in let s = fin false 3 (pos 0) in
+    let d = fin false 1 (negsuc 0) in
+    Domain h (flip zero) s × Good d × (𝟘 ≤ val d) × (val d ≤ val h) ×
+    N.cut_ramp d true false h (flip zero) s (h, d, unit, fin true 1 (pos 1))
+unfolding tests val computes
+nonzero = (((tt, tt), (tt, tt), (tt, tt), val-zero true (pos 0), tt, tt, tt, tt),
+    (tt, tt), tt, tt, (refl, refl, refl, refl))
+
+-- For m = 2^-1074, (3m * 1/2) rounds to 2m before division by 5/4.
+pub double_round :
+    let s = fin false 3 (negsuc 1073) in let h = fin false 5 (negsuc 1) in
+    let d = fin false 1 (negsuc 0) in let two = fin false 1 (negsuc 1072) in
+    Domain h zero s × Good d × (𝟘 ≤ val d) × (val d ≤ val h) ×
+    N.cut_ramp d false false h zero s (h, d, two, two)
+unfolding tests val computes
+double_round = (((tt, tt), (tt, tt), (tt, tt), refl, tt, tt, tt, tt),
+    (tt, tt), tt, tt, (refl, refl, refl, refl))

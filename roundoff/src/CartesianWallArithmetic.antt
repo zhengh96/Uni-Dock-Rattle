@@ -1,0 +1,80 @@
+-- Stored coordinates and faces are in [-16384,16384] angstrom.
+-- Compute the difference before the accumulation. Apply 10 only once.
+from DockRoundoff.Cap use Within
+from DockRoundoff.Distance use Coordinate
+from DockRoundoff.Optimization use Bounded
+from Physics use accumulate, diff
+from RattleFloats.Ieee use Float, binary64, fin, mul
+from RattleFloats.Proofs.ErrorFree use add_good, mul_good, sub_good
+from RattleFloats.Proofs.Rounding use fl_error_in_binade
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Rational.Rat use abs, nat, neg, ℚ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, neg-≤-abs, ≤-abs
+from std.Bool use false
+from std.Path use refl, ◌≡◌
+
+abbrev pub slope : Float
+slope = fin false 5 (pos 1)
+
+abbrev pub allowance : ℚ
+allowance = nat 3 * bit 38
+
+pub sides : (x : ℚ) → (x ≤ abs x) × (neg x ≤ abs x)
+sides x = (≤-abs ℚ_algebra x, neg-≤-abs ℚ_algebra x)
+
+-- |a-b| ≤ 2^15. The binade with reach 2^16 covers the endpoint too.
+pub subtract : (a b : Float) → Coordinate a → Coordinate b
+    → Within (diff a b) (val a - val b) (bit 38)
+subtract a b A B =
+    let q = val a - val b in
+    let h = A.1 & B.1 & sides (val a) & sides (val b) in
+    let bound = abs-≤ ℚ_algebra q (nat 32768)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let op = sub_good a b A.0 B.0 (lin bound (reify atom) unfold follows in tt) in
+    let near = fl_error_in_binade binary64 1037 q (lin bound (reify atom) unfold follows in tt) in
+    (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin near (reify atom) unfold follows in tt) (lin near (reify atom) unfold follows in tt)))
+
+-- A step adds at most 32769 in magnitude. Two prior steps therefore
+-- fit the incoming bound without a hypothesis on any returned word.
+pub outside : (prior a b : Float)
+    → Bounded prior (nat 65538) → Coordinate a → Coordinate b
+    → let z = accumulate prior (diff a b) in
+      Bounded z (abs (val prior) + nat 32769) ×
+      Within z (val prior + (val a - val b)) allowance
+outside prior a b P A B =
+    let delta = diff a b in
+    let d = subtract a b A B in
+    let want = val a - val b in
+    let h = A.1 & B.1 & sides (val a) & sides (val b) & sides (val delta - want) & d.1 in
+    let q = val prior + val delta in
+    let range = h & sides (val prior) & P.1 in
+    let bound = abs-≤ ℚ_algebra q (nat 98307)
+        (lin range (reify atom) unfold follows in tt) (lin range (reify atom) unfold follows in tt) in
+    let op = add_good prior delta P.0 d.0 (lin bound (reify atom) unfold follows in tt) in
+    let near = fl_error_in_binade binary64 1038 q (lin bound (reify atom) unfold follows in tt) in
+    let facts = range & near in
+    ((op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))),
+     (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt))))
+
+-- 10 * 98307 < 2^20, so the last rounding costs at most 2^-34.
+pub scale : (s : Float) → Bounded s (nat 98307)
+    → Within (mul binary64 slope s) (nat 10 * val s) (bit 34)
+scale s input =
+    let ten : val slope ≡ nat 10 = unfold val in refl in
+    let q = nat 10 * val s in
+    let h = input.1 & sides (val s) in
+    let bound = abs-≤ ℚ_algebra q (nat 983070)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let op = mul_good slope s (unfold tests in (tt, tt)) input.0
+        (rw ten (lin bound (reify atom) unfold follows in tt)) in
+    let near = fl_error_in_binade binary64 1041 q (lin bound (reify atom) unfold follows in tt) in
+    (op.0, rw (op.1, ten) (abs-≤ ℚ_algebra _ _
+        (lin near (reify atom) unfold follows in tt) (lin near (reify atom) unfold follows in tt)))

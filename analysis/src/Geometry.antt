@@ -1,0 +1,101 @@
+-- Differential of the three-dimensional distance and a donor angle. Components
+-- are paths on an arbitrary common domain. The angle is regular only when the
+-- lengths of both vectors are positive.
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-same, inv_deriv
+from reals.Analysis.PartialReal use sqrt_deriv
+from reals.Analysis.Sqrt use sqrt, sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, 𝟘, ◌*◌, ◌+◌, ◌<◌
+from reals.Field.FieldLaws use algebra, reify
+from reals.Field.Size use ½
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Logic use inr
+from std.Path use ◌≡◌
+
+abbrev pub Vector : Type 1
+Vector = ℝ × ℝ × ℝ
+
+abbrev pub dot : Vector → Vector → ℝ
+dot a b = a.0 * b.0 + a.1 * b.1 + a.2 * b.2
+
+abbrev pub norm : Vector → ℝ
+norm a = sqrt (dot a a)
+
+mod _ {κ} {D : ℝ → Type κ} where
+  abbrev pub ScalarPath : Type (1 ⊔ κ)
+  ScalarPath = (x : ℝ) → D x → ℝ
+
+  abbrev pub Curve : Type (1 ⊔ κ)
+  Curve = (x : ℝ) → D x → Vector
+
+  abbrev pub Velocity : Curve → (x : ℝ) → D x → Vector → Type (1 ⊔ κ)
+  Velocity a x h v =
+      DerivAt (λ y k. (a y k).0) x h v.0
+      × DerivAt (λ y k. (a y k).1) x h v.1
+      × DerivAt (λ y k. (a y k).2) x h v.2
+
+  pub dot_slope : (a b : Curve) (x : ℝ) (h : D x) (u v : Vector)
+      → Velocity a x h u → Velocity b x h v
+      → DerivAt (λ y k. dot (a y k) (b y k)) x h (dot u (b x h) + dot (a x h) v)
+  dot_slope a b x h u v da db =
+      DerivAt-same _ x h _ _ (group _ _ _ _ _ _) (
+        DerivAt-add _ _ x h _ _
+          (DerivAt-add _ _ x h _ _
+            (DerivAt-mul (λ y k. (a y k).0) (λ y k. (b y k).0) x h _ _ da.0 db.0)
+            (DerivAt-mul (λ y k. (a y k).1) (λ y k. (b y k).1) x h _ _ da.1 db.1))
+          (DerivAt-mul (λ y k. (a y k).2) (λ y k. (b y k).2) x h _ _ da.2 db.2))
+    where
+      group : (a b c d e f : ℝ)
+          → (a + d) + (b + e) + (c + f) ≡ (a + b + c) + (d + e + f)
+      group = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+  abbrev pub Regular : Curve → Type (1 ⊔ κ)
+  Regular a = (y : ℝ) (k : D y) → 𝟘 < dot (a y k) (a y k)
+
+  abbrev pub reciprocal : (a : Curve) → Regular a → ScalarPath
+  reciprocal a ok y k = inv (norm (a y k)) (inr (sqrt-pos _ (ok y k)))
+
+  abbrev pub speed : (a : Curve) → Regular a → (x : ℝ) → D x → Vector → ℝ
+  speed a ok x h u = (½ * reciprocal a ok x h) * (dot u (a x h) + dot (a x h) u)
+
+  pub norm_slope : (a : Curve) (ok : Regular a) (x : ℝ) (h : D x) (u : Vector)
+      → Velocity a x h u
+      → DerivAt (λ y k. norm (a y k)) x h (speed a ok x h u)
+  norm_slope a ok x h u du =
+      DerivAt-after (λ y (k : 𝟘 < y). sqrt y) (λ y k. dot (a y k) (a y k)) ok x h _ _
+        (sqrt_deriv _ (ok x h)) (dot_slope a a x h u u du du)
+
+  pub reciprocal_slope : (a : Curve) (ok : Regular a) (x : ℝ) (h : D x) (u : Vector)
+      → Velocity a x h u
+      → DerivAt (reciprocal a ok) x h
+          (neg (reciprocal a ok x h * reciprocal a ok x h) * speed a ok x h u)
+  reciprocal_slope a ok x h u du =
+      DerivAt-after inv (λ y k. norm (a y k)) (λ y k. inr (sqrt-pos _ (ok y k))) x h _ _
+        (inv_deriv _ (inr (sqrt-pos _ (ok x h)))) (norm_slope a ok x h u du)
+
+  abbrev pub cosine : (a b : Curve) → Regular a → Regular b → ScalarPath
+  cosine a b p q y k = dot (a y k) (b y k) * (reciprocal a p y k * reciprocal b q y k)
+
+  pub cosine_slope : (a b : Curve) (p : Regular a) (q : Regular b)
+      (x : ℝ) (h : D x) (u v : Vector)
+      → Velocity a x h u → Velocity b x h v
+      → DerivAt (cosine a b p q) x h
+          ((dot u (b x h) + dot (a x h) v) * (reciprocal a p x h * reciprocal b q x h)
+           + neg (cosine a b p q x h * (speed a p x h u * reciprocal a p x h
+                                      + speed b q x h v * reciprocal b q x h)))
+  cosine_slope a b p q x h u v du dv =
+      DerivAt-same _ x h _ _ (group _ _ _ _ _ _) (
+        DerivAt-mul (λ y k. dot (a y k) (b y k))
+          (λ y k. reciprocal a p y k * reciprocal b q y k) x h _ _
+          (dot_slope a b x h u v du dv)
+          (DerivAt-mul (reciprocal a p) (reciprocal b q) x h _ _
+            (reciprocal_slope a p x h u du) (reciprocal_slope b q x h v dv)))
+    where
+      group : (d e i j s t : ℝ)
+          → e * (i * j) + d * ((neg (i * i) * s) * j + i * (neg (j * j) * t))
+          ≡ e * (i * j) + neg (d * (i * j) * (s * i + t * j))
+      group = over (algebra ℝ) 6 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)

@@ -1,0 +1,128 @@
+-- The six outer coordinates of the signed dihedral Jacobian, in rad/Å.
+from DockRoundoff.Cap use Within
+from DockRoundoff.CartesianWallArithmetic use sides
+use DockRoundoff.DihedralAxial as A
+use DockRoundoff.DihedralGains as G
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralMinor as M
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.Exponential use lift_error, product as multiply
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+from Physics use product, same
+from RattleFloats.Ieee use Float, binary64
+from RattleFloats.Proofs.ErrorFree use Good, mul_good
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_mono, ℝ_algebra
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Rat use ◌&◌ as ◌&ᵣ◌
+from RattleFloats.Solve.Real use atom, follows, lin, multiple, of_≡, ◌&◌
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field, ℝ_archimedean, ℝ_complete
+from reals.Field.CompleteField use abs, neg, rat, ◌*◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    inv, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌,
+    ◌<◌ as ◌<ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs-≤, mul_cancel
+from std.Path use ap, ◌≡◌
+
+-- t is the signed exact central length, x one exact normal component,
+-- and q the squared length of that same exact normal.
+abbrev pub target : ℝ → ℚ → ℚ → ℝ
+target t x q = t * rat (x *ᵣ inv q)
+
+abbrev pub Component : Float → ℝ → ℚ → ℚ → Type 0
+Component j t x q = Good j × (abs (real j - target t x q) ≤ rat (bit 36))
+
+-- (x ± 1/2)² and q ≥ 1/4 give |x| ≤ 2q.
+pub fraction : (x q : ℚ) → bit 2 ≤ᵣ q → x *ᵣ x ≤ᵣ q →
+    let p = x *ᵣ inv q in (Q.abs p ≤ᵣ nat 2) × (p *ᵣ q ≡ x)
+fraction x q low part =
+    let pos : Q.𝟘 <ᵣ q = S.lin low (reify S.atom) unfold S.follows in tt in
+    let p = x *ᵣ inv q in
+    let exact : p *ᵣ q ≡ x =
+        S.lin (S.multiple x (mul-inv_of_pos q pos)) (reify S.atom) unfold S.follows in tt in
+    let limits = exact &ᵣ low &ᵣ part &ᵣ S.square (x +ᵣ bit 1) &ᵣ S.square (x -ᵣ bit 1) in
+    let bound = abs-≤ ℚ_algebra p (nat 2)
+        (mul_cancel ℚ_algebra _ _ q pos (S.lin limits (reify S.atom) unfold S.follows in tt))
+        (mul_cancel ℚ_algebra _ _ q pos (S.lin limits (reify S.atom) unfold S.follows in tt)) in
+    (bound, exact)
+
+-- Scale the gain residual by x/q before taking absolute values.
+transfer : (g t : ℝ) (x q : ℚ) → bit 2 ≤ᵣ q → x *ᵣ x ≤ᵣ q →
+    abs (g * rat q - t) ≤ rat (bit 38) →
+    abs (g * rat x - target t x q) ≤ rat (bit 37)
+transfer g t x q low part gain =
+    let p = x *ᵣ inv q in
+    let (bound, exact) = fraction x q low part in
+    let size : abs (rat {R = ℝ} p) ≤ rat (nat 2) =
+        rw (← rat-abs ℝ_algebra p) (rat_mono _ _ bound) in
+    let equation : rat {R = ℝ} p * rat q ≡ rat x =
+        rw (← rat-mul p q) (ap (rat {R = ℝ}) exact) in
+    let facts = multiple g (of_≡ equation) & of_abs_le _ _ (multiply _ _ _ _ gain size) in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)
+
+-- Keep the rounded normal and the exact determinant distinct. The
+-- component error is amplified by at most 64, even at a zero crossing.
+rounded : (g n j : Float) (x : ℚ) → Bounded g (nat 64) → M.Normal n x →
+    same j (product g n) → Within j (val g *ᵣ x) (bit 37)
+rounded g n j x gain normal post =
+    let p = val g *ᵣ val n in
+    let size = M.times (val g) (val n) _ _ gain.1 normal.1 in
+    let op = mul_good g n gain.0 normal.0 (S.lin size (reify S.atom) unfold S.follows in tt) in
+    let word = same_finite j (product g n) op.0.0 post in
+    let error = M.times (val g) (val n -ᵣ x) _ _ gain.1 normal.2 in
+    let facts = size &ᵣ fl_error binary64 p &ᵣ error &ᵣ sides (val g *ᵣ (val n -ᵣ x)) in
+    rw word (op.0, rw op.1 (abs-≤ ℚ_algebra _ _
+        (S.lin facts (reify S.atom) unfold S.follows in tt)
+        (S.lin facts (reify S.atom) unfold S.follows in tt)))
+
+pub component : (g n j : Float) (t : ℝ) (x q : ℚ) →
+    bit 2 ≤ᵣ q → x *ᵣ x ≤ᵣ q → G.Gain g t q → M.Normal n x →
+    same j (product g n) → Component j t x q
+component g n j t x q low part gain normal post =
+    let op = rounded g n j x gain.0 normal post in
+    let a : abs (real j - real g * rat x) ≤ rat (bit 37) =
+        rw (← rat-mul (val g) x) (lift_error _ _ _ op) in
+    let b = transfer (real g) t x q low part gain.1 in
+    let facts = of_abs_le _ _ a & of_abs_le _ _ b in
+    (op.0, abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                      (lin facts (reify atom) unfold follows in tt))
+
+abbrev pub End : (Float × Float × Float) → ℝ → T.Vector → ℚ → Type 0
+End j t n q = Component j.0 t n.0 q × Component j.1 t n.1 q × Component j.2 t n.2 q
+
+pub vector : (g : Float) (r j : Float × Float × Float) (t : ℝ) (n : T.Vector) →
+    bit 2 ≤ᵣ T.square n → G.Gain g t (T.square n) → T.Components r n →
+    same j.0 (product g r.0) → same j.1 (product g r.1) → same j.2 (product g r.2) →
+    End j t n (T.square n)
+vector g r j t n low gain normal X Y Z =
+    let facts = S.square n.0 &ᵣ S.square n.1 &ᵣ S.square n.2 in
+    (component g r.0 j.0 t n.0 (T.square n) low
+        (S.lin facts (reify S.atom) unfold S.follows in tt) gain normal.0 X,
+     component g r.1 j.1 t n.1 (T.square n) low
+        (S.lin facts (reify S.atom) unfold S.follows in tt) gain normal.1 Y,
+     component g r.2 j.2 t n.2 (T.square n) low
+        (S.lin facts (reify S.atom) unfold S.follows in tt) gain normal.2 Z)
+
+pub ends : (x : D.Points) (f : D.Frame) (uv wv : Float) (J : N.dihedral_jacobian_result) →
+    T.Domain x f → D.Native x f → A.Jacobian f uv wv J →
+    let q = T.exact x f in
+    Q.𝟙 ≤ᵣ q.0 → q.0 ≤ᵣ nat 4 → bit 2 ≤ᵣ q.1 → bit 2 ≤ᵣ q.2 →
+    let length = sqrt (rat q.0) in
+    End J.5 (neg length) (T.left_normal x f) q.1 × End J.6 length (T.right_normal x f) q.2
+ends x f uv wv J h post jac lo hi left right =
+    let length = sqrt (rat {R = ℝ} (T.exact x f).0) in
+    let normals = T.normals x f h post in
+    let gains = G.gains x f uv wv J h post jac lo hi left right in
+    (vector J.1 f.result.3 J.5 (neg length) (T.left_normal x f) left gains.0 normals.0 jac.5 jac.6 jac.7,
+     vector J.2 f.result.4 J.6 length (T.right_normal x f) right gains.1 normals.1 jac.8 jac.9 jac.10)

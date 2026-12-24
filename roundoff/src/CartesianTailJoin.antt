@@ -1,0 +1,343 @@
+-- Joint projections of the actual suffix occurrences. The score and
+-- field proofs cannot select different orders, modes, or penalty rates.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianEnergyEnd as C
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianTail as T
+use DockRoundoff.CartesianTailField as H
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+use DockRoundoff.StrainFields as W
+use DockRoundoff.StrainRows as S
+use DockRoundoff.StrainSweep as X
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, fin, ne, neg
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, nat, ℚ
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub record Score : Type 1 where
+  pub term : Float
+  pub sum : Float
+  pub ref : F.Ref
+
+abbrev pub row : Score → Float × Float × ℝ × ℝ
+row t = (t.term, t.sum, t.ref.0, t.ref.1)
+
+abbrev pub Add : Float → ℚ → Score → Type 0
+Add s m t = E.Add s t.term t.sum × F.Tracks t.term t.ref × E.Room m t.term
+
+pub record Anchor : Type 1 where
+  pub score : Score
+  pub write : H.Anchor
+
+abbrev pub anchor_values : List Anchor → T.Rows
+anchor_values [] = []
+anchor_values (x ∷ xs) = row x.score ∷ anchor_values xs
+
+abbrev pub anchor_sites : List Anchor → List H.Anchor
+anchor_sites [] = []
+anchor_sites (x ∷ xs) = x.write ∷ anchor_sites xs
+
+abbrev pub AnchorCalls : Float → ℚ → X.Field → List Anchor → Type 0
+AnchorCalls s m g [] = Unit
+AnchorCalls s m g (x ∷ xs) =
+    Add s m x.score × H.Call g (H.anchor x.write) ×
+    AnchorCalls x.score.sum (E.advance m x.score.term) (H.next g (H.anchor x.write)) xs
+
+pub anchors : (s : Float) (m : ℚ) (g : X.Field) (xs : List Anchor) →
+    let es = T.events (anchor_values xs) in
+    AnchorCalls s m g xs →
+    E.Calls s es × E.Local es × E.Fits m es × H.Calls g (H.anchor_ops (anchor_sites xs))
+anchors s m g [] calls = (tt, tt, tt, tt)
+anchors s m g (x ∷ xs) calls =
+    let rest = anchors x.score.sum (E.advance m x.score.term) (H.next g (H.anchor x.write)) xs calls.2 in
+    ((calls.0.0, rest.0), (calls.0.1, rest.1), (calls.0.2, rest.2), (calls.1, rest.3))
+
+-- A degenerate ring contributes a mandatory +0 score and no writes.
+-- A live ring carries one or more vertices in traversal order.
+pub data Ring : Type 1 where
+  flat : Float → Ring
+  live : Score → H.Ring → List H.Ring → Ring
+
+abbrev pub score : Ring → Score
+score (flat z) = record { term = zero; sum = z; ref = (𝟘, 𝟘) }
+score (live t h rest) = t
+
+abbrev pub vertices : Ring → List H.Ring
+vertices (flat z) = []
+vertices (live t h rest) = h ∷ rest
+
+abbrev pub ring_values : List Ring → T.Rows
+ring_values [] = []
+ring_values (x ∷ xs) = row (score x) ∷ ring_values xs
+
+abbrev pub ring_sites : List Ring → List H.Ring
+ring_sites [] = []
+ring_sites (x ∷ xs) = vertices x ++ ring_sites xs
+
+abbrev pub RingCalls : Float → ℚ → X.Field → List Ring → Type 0
+RingCalls s m g [] = Unit
+RingCalls s m g (x ∷ xs) =
+    let t = score x in let ops = H.ring_ops (vertices x) in
+    H.Calls g ops × Add s m t ×
+    RingCalls t.sum (E.advance m t.term) (H.final g ops) xs
+
+pub concatenate : (g : X.Field) (xs ys : List H.Ring) →
+    H.Calls g (H.ring_ops xs) → H.Calls (H.final g (H.ring_ops xs)) (H.ring_ops ys) →
+    H.Calls g (H.ring_ops (xs ++ ys))
+concatenate g [] ys left right = right
+concatenate g (x ∷ xs) ys left right =
+    (left.0, concatenate (H.next g (H.ring x)) xs ys left.1 right)
+
+pub rings : (s : Float) (m : ℚ) (g : X.Field) (xs : List Ring) →
+    let es = T.events (ring_values xs) in
+    RingCalls s m g xs →
+    E.Calls s es × E.Local es × E.Fits m es × H.Calls g (H.ring_ops (ring_sites xs))
+rings s m g [] calls = (tt, tt, tt, tt)
+rings s m g (x ∷ xs) calls =
+    let t = score x in let ops = H.ring_ops (vertices x) in
+    let rest = rings t.sum (E.advance m t.term) (H.final g ops) xs calls.2 in
+    ((calls.1.0, rest.0), (calls.1.1, rest.1), (calls.1.2, rest.2),
+     concatenate g (vertices x) (ring_sites xs) calls.0 rest.3)
+
+abbrev pub enabled_anchors : T.Mode → List Anchor → List Anchor
+enabled_anchors T.off xs = []
+enabled_anchors T.gaussian_mode xs = xs
+enabled_anchors T.align xs = xs
+
+abbrev pub enabled_rings : T.Mode → List Ring → List Ring
+enabled_rings T.off ys = []
+enabled_rings T.gaussian_mode ys = []
+enabled_rings T.align ys = ys
+
+-- The outer addition occurs exactly once, including in Off mode.
+abbrev pub BiasCalls : Float → ℚ → X.Field → List Anchor → List Ring → Float → Type 0
+BiasCalls s m g xs ys z =
+    let delta = E.final zero (T.events (anchor_values xs)) in
+    let h = H.final g (H.anchor_ops (anchor_sites xs)) in
+    AnchorCalls zero Q.𝟘 g xs × E.Add s delta z × E.Room m delta ×
+    RingCalls z (E.advance m delta) h ys
+
+abbrev pub Prepared : Float → ℚ → X.Field → T.Rows → T.Rows → List H.Anchor → List H.Ring →
+    Float → Type 0
+Prepared s m g ax ry ix jy z =
+    let inner = T.events ax in let outer = T.outer inner z ry in
+    let ops = H.anchor_ops ix in
+    T.Sub inner × E.Local (T.events ry) × E.Calls s outer × E.Fits m outer ×
+    H.Calls g ops × H.Calls (H.final g ops) (H.ring_ops jy)
+
+pub prepare : (s : Float) (m : ℚ) (g : X.Field) (xs : List Anchor) (ys : List Ring) (z : Float) →
+    BiasCalls s m g xs ys z →
+    Prepared s m g (anchor_values xs) (ring_values ys) (anchor_sites xs) (ring_sites ys) z
+prepare s m g xs ys z calls =
+    let delta = E.final zero (T.events (anchor_values xs)) in
+    let h = H.final g (H.anchor_ops (anchor_sites xs)) in
+    let left = anchors zero Q.𝟘 g xs calls.0 in
+    let right = rings z (E.advance m delta) h ys calls.3 in
+    ((left.0, left.1, left.2), right.1, (calls.1, right.0), (calls.2, right.2), left.3, right.3)
+
+-- Split the *single* selected stream into the two native interfaces,
+-- proving both gate projections by cases on the same mode.
+pub split : (k : T.Mode) (s : Float) (m : ℚ) (g : X.Field)
+    (xs : List Anchor) (ys : List Ring) (z : Float) →
+    let inner = T.events (T.anchors k (anchor_values xs)) in
+    let rs = T.rings k (ring_values ys) in let outer = T.outer inner z rs in
+    let ops = H.anchors k (anchor_sites xs) in
+    BiasCalls s m g (enabled_anchors k xs) (enabled_rings k ys) z →
+    T.Sub inner × E.Local (T.events rs) × E.Calls s outer × E.Fits m outer ×
+    H.Calls g ops × H.Calls (H.final g ops) (H.rings k (ring_sites ys))
+split T.off s m g xs ys z = prepare s m g [] [] z
+split T.gaussian_mode s m g xs ys z = prepare s m g xs [] z
+split T.align s m g xs ys z = prepare s m g xs ys z
+
+-- On the active branch only the final primitive and its headroom
+-- remain. The penalty subtotal is derived from the joint row receipts.
+abbrev pub Weighted : Bool → Float → ℚ → Float → List S.Row → N.strain_finish_result → Type 0
+Weighted false s m w rs r = Unit
+Weighted true s m w rs r =
+    let total = E.final zero (S.scores rs) in
+    W.Room w total × E.Room m r.0 × N.strain_finish s w total r
+
+pub finish : (active : Bool) (s : Float) (m : ℚ) (g : X.Field)
+    (w : Float) (p : F.Ref) (rows : List S.Row) (r : N.strain_finish_result) →
+    let rs = H.penalties active rows in
+    F.Tracks w p → S.Receipts w g zero Q.𝟘 rs → Weighted active s m w rs r →
+    T.Finish active s m w p (S.scores rs) r
+finish false s m g w p rows r weight calls post = tt
+finish true s m g w p rows r weight calls post =
+    let terms = S.unpack w g zero Q.𝟘 rows calls in
+    ((terms.0, terms.1, terms.2), weight, post.0, post.1, post.2)
+
+-- Require one contact prefix and a single ordered batch per phase.
+-- No separate gradient list, independent strain sum, or final word is
+-- supplied. The off-mode outer addition remains in the energy replay.
+pub join : (prefix : List Float) (s : Float) (m : ℚ) (a e : ℝ)
+    (g : X.Field) (v : X.Reference) (k : T.Mode) (xs : List Anchor) (ys : List Ring)
+    (z w : Float) (p : F.Ref) (rows : List S.Row) (r : N.strain_finish_result) →
+    let ax = anchor_values xs in let ry = ring_values ys in
+    let inner = T.events (T.anchors k ax) in let outer = T.outer inner z (T.rings k ry) in
+    let old = E.final s outer in let cap = E.magnitude m outer in
+    let energy_ref : F.Ref = (E.total a outer, E.uncertainty m e outer) in
+    let first = H.anchors k (anchor_sites xs) in let second = H.rings k (ring_sites ys) in
+    let h = H.final g first in let u = H.reference g v first in
+    let j = H.final h second in let b = H.reference h u second in
+    let active = ne w zero in let rs = H.penalties active rows in
+    let es = S.scores rs in let writes = S.entries rs in
+    let out = X.final j writes in let target = X.reference w p b writes in
+    let combined = λ (d : G.Coordinate).
+        (H.writes d first ++ H.writes d second) ++ S.increments w d rs in
+    C.Completed prefix s m a e → X.Matches g v →
+    BiasCalls s m g (enabled_anchors k xs) (enabled_rings k ys) z →
+    F.Tracks w p → S.Receipts w j zero Q.𝟘 rs → Weighted active old cap w rs r →
+    (T.output active old r ≡ T.replay active (full zero (prefix ++ T.schedule k ax ry)) w es) ×
+    T.Bound active old cap energy_ref w p es r ×
+    (H.addresses H.address first ≡ H.addresses H.site first) ×
+    (H.addresses H.address second ≡ H.addresses H.site second) ×
+    H.Cut g h u (λ d. H.writes d first) ×
+    H.Cut g j b (λ d. H.writes d first ++ H.writes d second) ×
+    H.Cut g out target combined ×
+    ((d : G.Coordinate) (i : ℕ) →
+        out d i ≡ Z.fold (g d i) (Z.history i (combined d)))
+join prefix s m a e g v k xs ys z w p rows r complete field calls weight receipts result =
+    let ax = anchor_values xs in let ry = ring_values ys in
+    let inner = T.events (T.anchors k ax) in let outer = T.outer inner z (T.rings k ry) in
+    let first = H.anchors k (anchor_sites xs) in let second = H.rings k (ring_sites ys) in
+    let j = H.final (H.final g first) second in
+    let active = ne w zero in let es = S.scores (H.penalties active rows) in
+    let both = split k s m g xs ys z calls in
+    let ready = finish active (E.final s outer) (E.magnitude m outer) j w p rows r
+        weight receipts result in
+    let energy = complete k ax ry z w p es r both.0 both.1 both.2 both.3 ready in
+    let force = H.tail g v k (anchor_sites xs) (ring_sites ys) w p rows
+        field both.4 both.5 weight receipts in
+    (energy.0, energy.1, force.0, force.1, force.2, force.3, force.4, force.5)
+
+pub degenerate : (z : Float) →
+    (T.words (ring_values [ flat z ]) ≡ [ zero ]) ×
+    (ring_sites [ flat z ] ≡ []) ×
+    (full (neg zero) (T.words (ring_values [ flat z ])) ≡ zero)
+degenerate z = (refl, refl, refl)
+
+pub disabled : (rows : List S.Row) →
+    (S.entries (H.penalties (ne (neg zero) zero) rows) ≡ []) ×
+    (S.scores (H.penalties (ne zero zero) rows) ≡ []) ×
+    (H.penalties (ne unit zero) rows ≡ rows)
+disabled rows = (refl, refl, refl)
+
+-- When the live ring returns a zero contribution it still produces one
+-- store per listed vertex. A skipped penalty has neither kind of event.
+pub occurrences : (t : Score) (x y : H.Ring) (r : S.Term) (d : G.Coordinate) →
+    let z = live t x [ x, y ] in let rows = [ S.skipped, S.active r ] in
+    (T.words (ring_values [ z ]) ≡ [ t.term ]) ×
+    (H.addresses H.site (H.ring_ops (ring_sites [ z ])) ≡ [ x.site, x.site, y.site ]) ×
+    (E.terms (S.scores rows) ≡ [ r.energy ]) ×
+    (S.increments unit d rows ≡ S.increments unit d [ S.active r ])
+occurrences t x y r d = (refl, refl, refl, refl)
+
+-- These equal-valued fields have different per-address histories.
+pub zero_write :
+    let x : H.Ring = record { site = 1; stored = 1; shared = λ d. zero;
+        tangent = λ d. zero; chord = λ d. zero; out = λ d. (zero, zero, zero) } in
+    let ys = [ flat zero, live (score (flat zero)) x [ x ] ] in
+    let ops = H.rings T.align (ring_sites ys) in
+    let ws = H.writes G.first ops in
+    (T.words (ring_values ys) ≡ [ zero, zero ]) ×
+    (Z.history 1 ws ≡ [ Z.plus zero, Z.plus zero ]) ×
+    (Z.history 0 ws ≡ []) ×
+    (Z.fold (neg zero) (Z.history 1 ws) ≡ zero) ×
+    (Z.fold (neg zero) (Z.history 0 ws) ≡ neg zero)
+zero_write = (refl, refl, refl, refl, refl)
+
+abbrev two : Float
+two = fin false 1 (pos 1)
+
+abbrev three : Float
+three = fin false 3 (pos 0)
+
+abbrev four : Float
+four = fin false 1 (pos 2)
+
+abbrev one : F.Ref
+one = (rat (val unit), 𝟘)
+
+abbrev bias : Anchor
+bias = record {
+    score = record { term = unit; sum = unit; ref = one };
+    write = record { site = 0; stored = 0; increment = λ d. unit; target = λ d. one;
+        cap = λ d. nat 1; out = λ d. two } }
+
+abbrev cycle : Ring
+cycle = live (record { term = neg unit; sum = zero; ref = (rat (val (neg unit)), 𝟘) })
+    (record { site = 0; stored = 0; shared = λ d. unit; tangent = λ d. zero;
+        chord = λ d. zero; out = λ d. (zero, unit, three) }) []
+
+abbrev station : ℕ → Float → S.Site
+station i z = record { index = i; jac = λ d. unit; slope = λ d. one; bound = λ d. nat 4;
+    out = (unit, unit, unit, unit, z, z, z) }
+
+abbrev penalty : S.Term
+penalty = record { energy = unit; value = one; total = unit; rate = unit; derivative = one;
+    a = station 0 four; b = station 1 two; c = station 2 two; d = station 3 two }
+
+room : (d : G.Coordinate) → E.Room (nat 4) (G.pick d unit unit unit)
+unfolding tests val computes
+room G.first = tt
+room G.second = tt
+room G.third = tt
+
+-- A closed algebraic ledger, not a claim of molecular realizability.
+pub witness :
+    let g : X.Field = λ d i. unit in let v : X.Reference = λ d i. one in
+    let xs = [ bias ] in let ys = [ flat unit, cycle ] in
+    let rs = [ S.skipped, S.active penalty ] in
+    let first = H.anchors T.align (anchor_sites xs) in
+    let second = H.rings T.align (ring_sites ys) in
+    let h = H.final g first in let u = H.reference g v first in
+    let j = H.final h second in let b = H.reference h u second in
+    let out = X.final j (S.entries rs) in let target = X.reference unit one b (S.entries rs) in
+    let inner = T.events (anchor_values xs) in let outer = T.outer inner unit (ring_values ys) in
+    let prior : F.Ref = (E.total 𝟘 outer, E.uncertainty Q.𝟘 𝟘 outer) in
+    (unit ≡ T.replay true (full zero (T.schedule T.align (anchor_values xs) (ring_values ys)))
+        unit (S.scores rs)) ×
+    T.Bound true zero (E.magnitude Q.𝟘 outer) prior unit one (S.scores rs) (unit, unit) ×
+    (out G.first 0 ≡ four) × (out G.second 3 ≡ two) × (out G.third 4 ≡ unit) × X.Matches out target
+unfolding tests val computes
+witness =
+    let g : X.Field = λ d i. unit in let v : X.Reference = λ d i. one in
+    let xs = [ bias ] in let ys = [ flat unit, cycle ] in
+    let rs = [ S.skipped, S.active penalty ] in
+    let h = H.final g (H.anchors T.align (anchor_sites xs)) in
+    let j = H.final h (H.rings T.align (ring_sites ys)) in
+    let ok : F.Tracks unit one = ((tt, tt), E.lift unit (val unit) Q.𝟘 tt) in
+    let add_zero : F.Tracks zero (𝟘, 𝟘) = (E.start.0.0, E.start.1) in
+    let minus : F.Tracks (neg unit) (rat (val (neg unit)), 𝟘) =
+        ((tt, tt), E.lift (neg unit) (val (neg unit)) Q.𝟘 tt) in
+    let anchor : AnchorCalls zero Q.𝟘 g xs =
+        ((refl, ok, tt), (refl, λ d. (ok, tt, tt, refl)), tt) in
+    let at_ring : H.Calls h (H.ring_ops (vertices cycle)) =
+        ((refl, λ d. (((tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), (tt, tt), tt),
+                      (refl, refl, refl))), tt) in
+    let calls : BiasCalls zero Q.𝟘 g xs ys unit =
+        (anchor, refl, tt, (tt, (refl, add_zero, tt), (at_ring, (refl, minus, tt), tt))) in
+    let receipts : S.Receipts unit j zero Q.𝟘 rs =
+        (refl, ok, tt,
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ d. (ok, tt, (tt, room d))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ d. (ok, tt, (tt, room d))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ d. (ok, tt, (tt, room d))),
+         ((refl, refl, refl, refl, refl, refl, refl), ok, tt, λ d. (ok, tt, (tt, room d))), tt) in
+    let prefix = C.compose [] zero Q.𝟘 𝟘 𝟘 refl E.start in
+    let both = join [] zero Q.𝟘 𝟘 𝟘 g v T.align xs ys unit unit one rs (unit, unit)
+        prefix (λ d i. ok) calls ok receipts (tt, tt, (refl, refl)) in
+    (both.0, both.1, refl, refl, refl, λ d. (both.6 d).1)

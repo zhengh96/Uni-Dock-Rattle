@@ -1,0 +1,448 @@
+-- Rigid rotation in radians. The path parameter for all derivatives ranges
+-- over the whole real line. No isolated-domain derivatives are used.
+from DockAnalysis.Geometry use
+    Curve, Regular, ScalarPath, Vector, Velocity, dot, norm, norm_slope, reciprocal, reciprocal_slope, speed
+use DockAnalysis.Motion as M
+use DockAnalysis.GaussianAnchor as G
+from DockAnalysis.ExplicitDifferential use ray, ray_velocity
+from RattleFloats.Solve.Real use
+    alike, atom, follows, lin, multiple, of_≡, ring, square, to_≡, ◌&◌
+from reals.Analysis.Deriv use constant, identity
+from reals.Analysis.Exp use exp, exp-pos
+from reals.Analysis.Partial use
+    DerivAt, DerivAt-add, DerivAt-after, DerivAt-mul, DerivAt-of_DerivEverywhere, DerivAt-same
+from reals.Analysis.Pi use In-π, cos_periodic, sin_periodic, π
+from reals.Analysis.Sqrt use sqrt_unique
+from reals.Analysis.Trig use cos, cos-zero, cos_deriv, sin, sin-zero, sin_deriv
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, whole, ½, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌<◌
+from reals.Field.FieldLaws use <_of_gap, mul-inv, mul-pos, ≤_of_<
+from reals.Field.Strict use zero-lt-one
+from reals.Rational.Rat use ◌//◌
+from std.List use [], ◌∷◌
+from std.Logic use inr
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub τ : ℝ
+τ = whole 2 * π
+
+abbrev pub Full : Vector → Type 1
+Full w = dot w w ≡ τ * τ
+
+abbrev zero : Vector
+zero = (𝟘,𝟘,𝟘)
+
+abbrev scale : ℝ → Vector → Vector
+scale a v = (a * v.0, a * v.1, a * v.2)
+
+components : (u v : Vector) → u.0 ≡ v.0 → u.1 ≡ v.1 → u.2 ≡ v.2 → u ≡ v
+components u v x y z = λ i. (x i, y i, z i)
+
+pub positive : 𝟘 < τ
+positive = <_of_gap _ _ 𝟙 (zero-lt-one ℝ) (lin In-π.0 (reify atom) unfold follows in tt)
+
+radius : (w : Vector) → Full w → norm w ≡ τ
+radius w f = sqrt_unique _ τ (≤_of_< _ _ positive) (sym f)
+
+period : (sin τ ≡ 𝟘) × (cos τ ≡ 𝟙)
+period =
+    let add : τ ≡ 𝟘 + τ = ring (reify atom) unfold alike in tt in
+    (ap sin add ∙ sin_periodic 𝟘 ∙ sin-zero, ap cos add ∙ cos_periodic 𝟘 ∙ cos-zero)
+
+abbrev invR : ℝ
+invR = inv τ (inr positive)
+
+abbrev invQ : ℝ
+invQ = inv (τ * τ) (inr (mul-pos _ _ positive positive))
+
+abbrev sinc : ℝ
+sinc = sin τ * invR
+
+abbrev cosc : ℝ
+cosc = (𝟙 - cos τ) * invQ
+
+abbrev jac : ℝ
+jac = (𝟙 - sinc) * invQ
+
+-- In the sign convention of Rotation::pullback the first cross has
+-- coefficient -cosc and the double cross has coefficient +jac.
+abbrev pub pull : Vector → Vector → Vector
+pull w T = M.turn w (neg cosc) jac T
+
+abbrev pub reset : Vector → Vector
+reset T = M.turn zero (neg ½) (rat (1 // 6)) T
+
+abbrev pub axial : Vector → Vector → Vector
+axial w T = scale (invQ * dot w T) w
+
+-- Keep Rotation::pullback's component order before commuting the exact sum.
+abbrev pub host : Vector → Vector → ℝ → ℝ → Vector
+host w T b j =
+    let p = M.cross w T in let q = M.cross w p in
+    (T.0 + (j * q.0 - b * p.0), T.1 + (j * q.1 - b * p.1), T.2 + (j * q.2 - b * p.2))
+
+pub correspondence : (w T : Vector) (b j : ℝ) → host w T b j ≡ M.turn w (neg b) j T
+correspondence w T b j =
+    let a = host w T b j in let k = M.turn w (neg b) j T in
+    let x : a.0 ≡ k.0 = ring (reify atom) unfold alike in tt in
+    let y : a.1 ≡ k.1 = ring (reify atom) unfold alike in tt in
+    let z : a.2 ≡ k.2 = ring (reify atom) unfold alike in tt in
+    components a k x y z
+
+pub same_pose : (w p : Vector) → Full w →
+    M.turn w (sin (norm w) * invR) ((𝟙 - cos (norm w)) * invQ) p ≡ p
+same_pose w p f = rw (radius w f, period.0, period.1) (go w p invR invQ)
+  where
+    go : (w p : Vector) (i j : ℝ) → M.turn w (𝟘 * i) ((𝟙 - 𝟙) * j) p ≡ p
+    go w p i j =
+        let q = M.turn w (𝟘 * i) ((𝟙 - 𝟙) * j) p in
+        let a : q.0 ≡ p.0 = ring (reify atom) unfold alike in tt in
+        let b : q.1 ≡ p.1 = ring (reify atom) unfold alike in tt in
+        let c : q.2 ≡ p.2 = ring (reify atom) unfold alike in tt in
+        components q p a b c
+
+pub reset_identity : (T : Vector) → reset T ≡ T
+reset_identity T =
+    let a : (reset T).0 ≡ T.0 = ring (reify atom) unfold alike in tt in
+    let b : (reset T).1 ≡ T.1 = ring (reify atom) unfold alike in tt in
+    let c : (reset T).2 ≡ T.2 = ring (reify atom) unfold alike in tt in
+    components (reset T) T a b c
+
+pub projection : (w T : Vector) → Full w → pull w T ≡ axial w T
+projection w T f =
+    let one = ap (λ q. q * invQ) f ∙ mul-inv (τ * τ) (inr (mul-pos _ _ positive positive)) in
+    rw (period.0, period.1) (go w T invR invQ one)
+  where
+    go : (w T : Vector) (i j : ℝ) → dot w w * j ≡ 𝟙 →
+        M.turn w (neg ((𝟙 - 𝟙) * j)) ((𝟙 - 𝟘 * i) * j) T ≡ scale (j * dot w T) w
+    go w T i j one =
+        let left = M.turn w (neg ((𝟙 - 𝟙) * j)) ((𝟙 - 𝟘 * i) * j) T in
+        let right = scale (j * dot w T) w in
+        let a : left.0 ≡ right.0 = to_≡ (lin (multiple T.0 (of_≡ one)) (reify atom) unfold follows in tt) in
+        let b : left.1 ≡ right.1 = to_≡ (lin (multiple T.1 (of_≡ one)) (reify atom) unfold follows in tt) in
+        let c : left.2 ≡ right.2 = to_≡ (lin (multiple T.2 (of_≡ one)) (reify atom) unfold follows in tt) in
+        components left right a b c
+
+pub transverse_pull : (w T : Vector) → Full w → dot w T ≡ 𝟘 → pull w T ≡ zero
+transverse_pull w T f orth = projection w T f ∙ rw orth (vanishes invQ w)
+  where
+    vanishes : (j : ℝ) (w : Vector) → scale (j * 𝟘) w ≡ zero
+    vanishes j w =
+        let scalar : (x : ℝ) → j * 𝟘 * x ≡ 𝟘 = λ x. ring (reify atom) unfold alike in tt in
+        λ i. (scalar w.0 i, scalar w.1 i, scalar w.2 i)
+
+pub parameter_work : (w v : Vector) (atoms : M.Mobile) → Full w →
+    M.work (M.turn w cosc jac v) atoms ≡ dot (axial w (M.moments atoms)) v
+parameter_work w v atoms full =
+    M.pullback w v cosc jac atoms ∙ ap (λ q. dot q v) (projection w (M.moments atoms) full)
+
+-- The exposed four-site case. The two nonconstant Gaussian terms use
+-- variance and amplitude one and opposite targets ±(1,1,0).
+abbrev X : Vector
+X = (τ,𝟘,𝟘)
+
+abbrev Z : Vector
+Z = (𝟘,𝟘,𝟙)
+
+abbrev pub rate : ℝ
+rate = whole 4 * exp (neg 𝟙)
+
+abbrev offset : ℝ → Vector
+offset t = (cos t - 𝟙, sin t - 𝟙, 𝟘)
+
+abbrev opposite : ℝ → Vector
+opposite t = (𝟙 - cos t, 𝟙 - sin t, 𝟘)
+
+abbrev pub bias : ℝ → ℝ
+bias t = G.energy 𝟙 𝟙 (offset t) + G.energy 𝟙 𝟙 (opposite t)
+
+abbrev pair : Vector → Vector → M.Mobile
+pair a b =
+    ((𝟙,𝟘,𝟘), a) ∷ ((neg 𝟙,𝟘,𝟘), b) ∷
+    ((𝟘,𝟙,𝟘), zero) ∷ ((𝟘,neg 𝟙,𝟘), zero) ∷ []
+
+abbrev pub sites : M.Mobile
+sites = pair (G.gradient 𝟙 𝟙 (offset 𝟘)) (G.gradient 𝟙 𝟙 (opposite 𝟘))
+
+abbrev pub shift : M.Mobile → Vector
+shift [] = zero
+shift (p ∷ rest) =
+    let tail = shift rest in
+    (p.1.0 + tail.0, p.1.1 + tail.1, p.1.2 + tail.2)
+
+pub field :
+    let g = whole 2 * exp (neg 𝟙) in
+    (G.gradient 𝟙 𝟙 (offset 𝟘) ≡ (𝟘,g,𝟘)) ×
+    (G.gradient 𝟙 𝟙 (opposite 𝟘) ≡ (𝟘,neg g,𝟘))
+field = rw (sin-zero, cos-zero) (go (𝟙 - 𝟙) (𝟘 - 𝟙) (𝟙 - 𝟘)
+    (ring (reify atom) unfold alike in tt)
+    (ring (reify atom) unfold alike in tt)
+    (ring (reify atom) unfold alike in tt))
+  where
+    go : (x y z : ℝ) → x ≡ 𝟘 → y ≡ neg 𝟙 → z ≡ 𝟙 →
+        let g = whole 2 * exp (neg 𝟙) in
+        (G.gradient 𝟙 𝟙 (x,y,𝟘) ≡ (𝟘,g,𝟘)) × (G.gradient 𝟙 𝟙 (x,z,𝟘) ≡ (𝟘,neg g,𝟘))
+    go x y z a b c =
+        let e : neg 𝟙 * dot (𝟘,neg 𝟙,𝟘) (𝟘,neg 𝟙,𝟘) ≡ neg 𝟙 = ring (reify atom) unfold alike in tt in
+        let m : neg 𝟙 * dot (𝟘,𝟙,𝟘) (𝟘,𝟙,𝟘) ≡ neg 𝟙 = ring (reify atom) unfold alike in tt in
+        let u = exp (neg 𝟙) in
+        let p : G.partial 𝟘 𝟙 (𝟙 * u) ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        let q : G.partial (neg 𝟙) 𝟙 (𝟙 * u) ≡ whole 2 * u = ring (reify atom) unfold alike in tt in
+        let r : G.partial 𝟙 𝟙 (𝟙 * u) ≡ neg (whole 2 * u) = ring (reify atom) unfold alike in tt in
+        rw (a, b, c, e, m) (λ i. (p i, q i, p i), λ i. (p i, r i, p i))
+
+pub balanced : (shift sites ≡ zero) × (M.moments sites ≡ (𝟘,𝟘,rate))
+balanced =
+    let g = whole 2 * exp (neg 𝟙) in
+    let path : sites ≡ pair (𝟘,g,𝟘) (𝟘,neg g,𝟘) = λ i. pair (field.0 i) (field.1 i) in
+    let facts = go (exp (neg 𝟙)) in
+    (ap shift path ∙ facts.0, ap M.moments path ∙ facts.1)
+  where
+    go : (x : ℝ) → let g = whole 2 * x in
+        let atoms = pair (𝟘,g,𝟘) (𝟘,neg g,𝟘) in
+        (shift atoms ≡ zero) × (M.moments atoms ≡ (𝟘,𝟘,whole 4 * x))
+    go x =
+        let g = whole 2 * x in
+        let atoms = pair (𝟘,g,𝟘) (𝟘,neg g,𝟘) in
+        let s : (shift atoms).0 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        let t : (shift atoms).1 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        let a : (M.moments atoms).0 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        let b : (M.moments atoms).1 ≡ 𝟘 = ring (reify atom) unfold alike in tt in
+        let c : (M.moments atoms).2 ≡ whole 4 * x = ring (reify atom) unfold alike in tt in
+        (λ i. (s i, t i, s i), λ i. (a i, b i, c i))
+
+pub witness :
+    Full X × (shift sites ≡ zero) × (pull X (M.moments sites) ≡ zero) ×
+    (dot (reset (M.moments sites)) Z ≡ rate) × (𝟘 < rate)
+witness =
+    let full : Full X = ring (reify atom) unfold alike in tt in
+    let orth : dot X (M.moments sites) ≡ 𝟘 =
+          ap (dot X) balanced.1 ∙ (ring (reify atom) unfold alike in tt) in
+    let pos : 𝟘 {R = ℝ} < whole 4 = <_of_gap _ _ 𝟙 (zero-lt-one ℝ)
+        (lin In-π.0 (reify atom) unfold follows in tt) in
+    (full, balanced.0, transverse_pull X _ full orth,
+     ap (λ v. dot v Z) (reset_identity _ ∙ balanced.1) ∙ (ring (reify atom) unfold alike in tt),
+     mul-pos _ _ pos (exp-pos _))
+
+abbrev Scalar : Type 1
+Scalar = ScalarPath {D = λ _. Unit {0}}
+
+abbrev Path3 : Type 1
+Path3 = Curve {D = λ _. Unit {0}}
+
+abbrev D : Scalar → ℝ → Type 1
+D a x = DerivAt a 𝟘 tt x
+
+fixed : (v : ℝ) → D (λ _ _. v) 𝟘
+fixed v = DerivAt-of_DerivEverywhere (λ _. v) (λ _. 𝟘) (λ _ _. constant v) 𝟘 tt
+
+difference : (a b : Scalar) (x y : ℝ) →
+    D a x → D b y → D (λ t h. a t h - b t h) (x - y)
+difference a b x y da db =
+    (ray_velocity (λ t h. (a t h,𝟘,𝟘)) (λ t h. (b t h,𝟘,𝟘)) 𝟘 tt (x,𝟘,𝟘) (y,𝟘,𝟘)
+        (da, fixed 𝟘, fixed 𝟘) (db, fixed 𝟘, fixed 𝟘)).0
+
+pub reset_slope : D (λ t _. bias t) (dot (reset (M.moments sites)) Z)
+reset_slope =
+    let dc : D (λ t _. cos t) 𝟘 = DerivAt-same _ 𝟘 tt (neg (sin 𝟘)) 𝟘
+        (rw sin-zero (ring (reify atom) unfold alike in tt))
+        (DerivAt-of_DerivEverywhere cos _ cos_deriv 𝟘 tt) in
+    let ds : D (λ t _. sin t) 𝟙 = DerivAt-same _ 𝟘 tt _ _ cos-zero
+        (DerivAt-of_DerivEverywhere sin cos sin_deriv 𝟘 tt) in
+    let left : Vector = (𝟘 - 𝟘, 𝟙 - 𝟘, 𝟘) in
+    let right : Vector = (𝟘 - 𝟘, 𝟘 - 𝟙, 𝟘) in
+    let dp : Velocity {D = λ _. Unit {0}} (λ t _. offset t) 𝟘 tt left =
+        (difference _ _ _ _ dc (fixed 𝟙), difference _ _ _ _ ds (fixed 𝟙), fixed 𝟘) in
+    let dm : Velocity {D = λ _. Unit {0}} (λ t _. opposite t) 𝟘 tt right =
+        (difference _ _ _ _ (fixed 𝟙) dc, difference _ _ _ _ (fixed 𝟙) ds, fixed 𝟘) in
+    let e = G.along 𝟙 𝟙 (λ t _. offset t) 𝟘 tt left dp in
+    let f = G.along 𝟙 𝟙 (λ t _. opposite t) 𝟘 tt right dm in
+    let g = whole 2 * exp (neg 𝟙) in
+    let sum : dot (𝟘,g,𝟘) left + dot (𝟘,neg g,𝟘) right ≡ rate =
+        ring (reify atom) unfold alike in tt in
+    DerivAt-same _ 𝟘 tt _ _ (
+        ap (λ v. dot v left + dot (G.gradient 𝟙 𝟙 (opposite 𝟘)) right) field.0 ∙
+        ap (λ v. dot (𝟘,g,𝟘) left + dot v right) field.1 ∙ sum ∙ sym witness.3)
+        (DerivAt-add _ _ 𝟘 tt _ _ e f)
+
+-- A straight line in exponential coordinates, not a rotation about a
+-- recentered frame. Orthogonality keeps its length positive on all of ℝ.
+abbrev pub line : Vector → Vector → Path3
+line w u t h = (w.0 + t * u.0, w.1 + t * u.1, w.2 + t * u.2)
+
+origin : (w u : Vector) → line w u 𝟘 tt ≡ w
+origin w u =
+    let law : (x y : ℝ) → x + 𝟘 * y ≡ x = λ x y. ring (reify atom) unfold alike in tt in
+    λ i. (law w.0 u.0 i, law w.1 u.1 i, law w.2 u.2 i)
+
+line_slope : (w u : Vector) → Velocity (line w u) 𝟘 tt u
+line_slope w u = (law w.0 u.0, law w.1 u.1, law w.2 u.2)
+  where
+    law : (x y : ℝ) → D (λ t _. x + t * y) y
+    law x y =
+        let dt : D (λ t _. t) 𝟙 = DerivAt-of_DerivEverywhere (λ t. t) (λ _. 𝟙) (λ _ _. identity) 𝟘 tt in
+        DerivAt-same _ 𝟘 tt (𝟘 + (𝟙 * y + 𝟘 * 𝟘)) _ (ring (reify atom) unfold alike in tt)
+            (DerivAt-add _ _ 𝟘 tt _ _ (fixed x) (DerivAt-mul _ _ 𝟘 tt _ _ dt (fixed y)))
+
+pub regular : (w u : Vector) → Full w → dot w u ≡ 𝟘 → Regular (line w u)
+regular w u full orth t h =
+    let f = of_≡ full & multiple (t + t) (of_≡ orth) in
+    <_of_gap _ _ (τ * τ) (mul-pos _ _ positive positive)
+      (lin (f & square (t * u.0) & square (t * u.1) & square (t * u.2)) (reify atom) unfold follows in tt)
+
+radial : (w u : Vector) (ok : Regular (line w u)) → dot w u ≡ 𝟘 → speed (line w u) ok 𝟘 tt u ≡ 𝟘
+radial w u ok orth =
+    let q = reciprocal (line w u) ok 𝟘 tt in
+    ap (λ v. ½ * q * (dot u v + dot v u)) (origin w u) ∙
+        to_≡ (lin (multiple q (of_≡ orth)) (reify atom) unfold follows in tt)
+
+abbrev Vanish : Scalar → Type 1
+Vanish f = (f 𝟘 tt ≡ 𝟘) × D f 𝟘
+
+vanishing_product : (f g : Scalar) (v : ℝ) → Vanish f → D g v → Vanish (λ t h. f t h * g t h)
+vanishing_product f g v a b =
+    (ap (λ x. x * g 𝟘 tt) a.0 ∙ (ring (reify atom) unfold alike in tt),
+     DerivAt-same _ 𝟘 tt _ _ (ap (λ x. 𝟘 * g 𝟘 tt + x * v) a.0 ∙ (ring (reify atom) unfold alike in tt))
+        (DerivAt-mul f g 𝟘 tt _ _ a.1 b))
+
+abbrev sine : Path3 → Scalar
+sine a t h = sin (norm (a t h))
+
+abbrev versine : Path3 → Scalar
+versine a t h = 𝟙 - cos (norm (a t h))
+
+trig : (w u : Vector) (ok : Regular (line w u)) → Full w → dot w u ≡ 𝟘 →
+    Vanish (sine (line w u)) × Vanish (versine (line w u))
+trig w u ok full orth =
+    let a = line w u in
+    let n : Scalar = λ t h. norm (a t h) in
+    let r = ap norm (origin w u) ∙ radius w full in
+    let dn : D n 𝟘 = DerivAt-same n 𝟘 tt _ _ (radial w u ok orth) (norm_slope a ok 𝟘 tt u (line_slope w u)) in
+    let s = DerivAt-after (λ x (_ : Unit {0}). sin x) n (λ _ _. tt) 𝟘 tt 𝟘 _
+          (DerivAt-of_DerivEverywhere sin cos sin_deriv _ tt) dn in
+    let c = DerivAt-after (λ x (_ : Unit {0}). cos x) n (λ _ _. tt) 𝟘 tt 𝟘 _
+          (DerivAt-of_DerivEverywhere cos _ cos_deriv _ tt) dn in
+    let sc = ap sin r ∙ period.0 in
+    let cc = ap (λ z. 𝟙 - z) (ap cos r ∙ period.1) in
+    ((sc, DerivAt-same _ 𝟘 tt _ _ (ring (reify atom) unfold alike in tt) s),
+     (cc ∙ (ring (reify atom) unfold alike in tt),
+      DerivAt-same _ 𝟘 tt _ _ (ring (reify atom) unfold alike in tt)
+        (difference _ _ _ _ (fixed 𝟙) c)))
+
+abbrev first : (a : Path3) → Regular a → Scalar
+first a ok t h = sine a t h * reciprocal a ok t h
+
+abbrev second : (a : Path3) → Regular a → Scalar
+second a ok t h = versine a t h * reciprocal a ok t h * reciprocal a ok t h
+
+coefficients : (w u : Vector) (ok : Regular (line w u)) → Full w → dot w u ≡ 𝟘 →
+    Vanish (first (line w u) ok) × Vanish (second (line w u) ok)
+coefficients w u ok full orth =
+    let a = line w u in
+    let q = reciprocal a ok in
+    let dq = reciprocal_slope a ok 𝟘 tt u (line_slope w u) in
+    let f = trig w u ok full orth in
+    (vanishing_product _ q _ f.0 dq, vanishing_product _ q _ (vanishing_product _ q _ f.1 dq) dq)
+
+abbrev pub rodrigues : (a : Path3) → Regular a → Vector → Path3
+rodrigues a ok p t h = M.turn (a t h) (first a ok t h) (second a ok t h) p
+
+still_axis : (p : ℝ) (f g b c : Scalar) (db dc : ℝ) → Vanish f → Vanish g → D b db → D c dc →
+    D (λ t h. p + (f t h * b t h + g t h * c t h)) 𝟘
+still_axis p f g b c db dc u v m n =
+    DerivAt-same _ 𝟘 tt (𝟘 + (𝟘 + 𝟘)) 𝟘 (ring (reify atom) unfold alike in tt)
+      (DerivAt-add _ _ 𝟘 tt _ _ (fixed p)
+        (DerivAt-add _ _ 𝟘 tt _ _ (vanishing_product f b db u m).1 (vanishing_product g c dc v n).1))
+
+-- Only differentiability of these factors is needed because both
+-- Rodrigues coefficients vanish together with their first derivatives.
+abbrev normal : Path3 → Path3 → Path3
+normal a b t h = M.cross (a t h) (b t h)
+
+cross_exists : (a b : Path3) (u v : Vector) → Velocity a 𝟘 tt u → Velocity b 𝟘 tt v →
+    (z : Vector) × Velocity (normal a b) 𝟘 tt z
+cross_exists a b u v da db =
+    let x = minor _ _ _ _ _ _ _ _ da.1 db.2 da.2 db.1 in
+    let y = minor _ _ _ _ _ _ _ _ da.2 db.0 da.0 db.2 in
+    let z = minor _ _ _ _ _ _ _ _ da.0 db.1 da.1 db.0 in
+    ((x.0,y.0,z.0), (x.1,y.1,z.1))
+  where
+    minor : (p q r s : Scalar) (i j k l : ℝ) →
+        D p i → D q j → D r k → D s l →
+        (x : ℝ) × D (λ t h. p t h * q t h - r t h * s t h) x
+    minor p q r s i j k l dp dq dr ds =
+        (_, difference _ _ _ _ (DerivAt-mul p q 𝟘 tt i j dp dq) (DerivAt-mul r s 𝟘 tt k l dr ds))
+
+pub transverse : (w u p : Vector) (full : Full w) (orth : dot w u ≡ 𝟘) →
+    let a = line w u in let ok = regular w u full orth in
+    (rodrigues a ok p 𝟘 tt ≡ p) × Velocity (rodrigues a ok p) 𝟘 tt zero
+transverse w u p full orth =
+    let a = line w u in let ok = regular w u full orth in
+    let f = first a ok in let g = second a ok in
+    let (df,dg) = coefficients w u ok full orth in
+    let P : Path3 = λ _ _. p in
+    let b = normal a P in let c = normal a b in
+    let da = line_slope w u in
+    let (v,db) = cross_exists a P u zero da (fixed p.0, fixed p.1, fixed p.2) in
+    let (r,dc) = cross_exists a b u v da db in
+    let pos : rodrigues a ok p 𝟘 tt ≡ p =
+          ap (λ x. M.turn (a 𝟘 tt) x (g 𝟘 tt) p) df.0 ∙
+          ap (λ x. M.turn (a 𝟘 tt) 𝟘 x p) dg.0 ∙ unmoved (a 𝟘 tt) p in
+    (pos, (still_axis p.0 f g (λ t h. (b t h).0) (λ t h. (c t h).0) _ _ df dg db.0 dc.0,
+          still_axis p.1 f g (λ t h. (b t h).1) (λ t h. (c t h).1) _ _ df dg db.1 dc.1,
+          still_axis p.2 f g (λ t h. (b t h).2) (λ t h. (c t h).2) _ _ df dg db.2 dc.2))
+  where
+    unmoved : (a p : Vector) → M.turn a 𝟘 𝟘 p ≡ p
+    unmoved a p =
+        let q = M.turn a 𝟘 𝟘 p in
+        let x : q.0 ≡ p.0 = ring (reify atom) unfold alike in tt in
+        let y : q.1 ≡ p.1 = ring (reify atom) unfold alike in tt in
+        let z : q.2 ≡ p.2 = ring (reify atom) unfold alike in tt in
+        components q p x y z
+
+-- Compose the same two Gaussian terms on both trajectories. Their starting
+-- values coincide, but the spatial velocities at that pose disagree.
+pub orthogonal : dot X Z ≡ 𝟘
+orthogonal = ring (reify atom) unfold alike in tt
+
+abbrev arm : Vector → Vector → Path3
+arm p target = ray (rodrigues (line X Z) (regular X Z witness.0 orthogonal) p) (λ _ _. target)
+
+abbrev pub tilted : Scalar
+tilted t h = G.energy 𝟙 𝟙 (arm (𝟙,𝟘,𝟘) (𝟙,𝟙,𝟘) t h)
+            + G.energy 𝟙 𝟙 (arm (neg 𝟙,𝟘,𝟘) (neg 𝟙,neg 𝟙,𝟘) t h)
+
+frozen : (p t : Vector) →
+    D (λ s h. G.energy 𝟙 𝟙 (arm p t s h)) 𝟘
+frozen p t =
+    let P = rodrigues (line X Z) (regular X Z witness.0 orthogonal) p in
+    let d = (transverse X Z p witness.0 orthogonal).1 in
+    let z : Vector = (𝟘 - 𝟘, 𝟘 - 𝟘, 𝟘 - 𝟘) in
+    let ds = ray_velocity P (λ _ _. t) 𝟘 tt zero zero d (fixed t.0, fixed t.1, fixed t.2) in
+    DerivAt-same _ 𝟘 tt _ _ (ring (reify atom) unfold alike in tt)
+        (G.along 𝟙 𝟙 (arm p t) 𝟘 tt z ds)
+
+pub two_charts : (tilted 𝟘 tt ≡ bias 𝟘) × D tilted 𝟘 × D (λ t _. bias t) rate × (𝟘 < rate)
+two_charts =
+    let a : Vector = (𝟙,𝟘,𝟘) in let b : Vector = (neg 𝟙,𝟘,𝟘) in
+    let A = (transverse X Z a witness.0 orthogonal).0 in
+    let B = (transverse X Z b witness.0 orthogonal).0 in
+    let left : arm a (𝟙,𝟙,𝟘) 𝟘 tt ≡ offset 𝟘 =
+          ap (λ v. (v.0 - 𝟙, v.1 - 𝟙, v.2 - 𝟘)) A ∙ l in
+    let right : arm b (neg 𝟙,neg 𝟙,𝟘) 𝟘 tt ≡ opposite 𝟘 =
+          ap (λ v. (v.0 - neg 𝟙, v.1 - neg 𝟙, v.2 - 𝟘)) B ∙ r in
+    (λ i. G.energy 𝟙 𝟙 (left i) + G.energy 𝟙 𝟙 (right i),
+     DerivAt-same _ 𝟘 tt (𝟘 + 𝟘) 𝟘 (ring (reify atom) unfold alike in tt)
+        (DerivAt-add _ _ 𝟘 tt _ _ (frozen a (𝟙,𝟙,𝟘)) (frozen b (neg 𝟙,neg 𝟙,𝟘))),
+     DerivAt-same _ 𝟘 tt _ _ witness.3 reset_slope, witness.4)
+  where
+    zz : 𝟘 {R = ℝ} - 𝟘 ≡ 𝟘
+    zz = ring (reify atom) unfold alike in tt
+    l : (𝟙 - 𝟙, 𝟘 - 𝟙, 𝟘 - 𝟘) ≡ offset 𝟘
+    l = rw (cos-zero, sin-zero) (λ i. (𝟙 - 𝟙, 𝟘 - 𝟙, zz i))
+    r : (neg 𝟙 - neg 𝟙, 𝟘 - neg 𝟙, 𝟘 - 𝟘) ≡ opposite 𝟘
+    r =
+        let x : neg (𝟙 {R = ℝ}) - neg 𝟙 ≡ 𝟙 - 𝟙 = ring (reify atom) unfold alike in tt in
+        let y : 𝟘 {R = ℝ} - neg 𝟙 ≡ 𝟙 - 𝟘 = ring (reify atom) unfold alike in tt in
+        rw (cos-zero, sin-zero) (λ i. (x i, y i, zz i))

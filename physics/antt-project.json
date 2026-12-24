@@ -1,0 +1,11 @@
+{
+  "name": "Physics",
+  "src": "specs",
+  "mounts": {
+    "std": "../../toolchain/antt/lib",
+    "native": "../../toolchain/antt/lib/native",
+    "RattleIeee": "../../toolchain/rattle/logic/semantics/ieee",
+    "RattleIntegers": "../../toolchain/rattle/logic/semantics/integers"
+  },
+  "native-extensions": ["nat"]
+}

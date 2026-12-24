@@ -1,0 +1,130 @@
+-- One entry per occurrence in the four-site loop of torsion::strain.
+-- A shared native call updates all three fields. Use its returned words
+-- at the next occurrence, even when the same site is visited twice.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.StrainFields as S
+from Physics use accumulate, product
+from RattleFloats.Ieee use Float
+from RattleFloats.Value use val
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use ℚ, ◌≤◌ as ◌≤ᵣ◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Field : Type 0
+Field = G.Coordinate → Z.Field
+
+abbrev pub Reference : Type 1
+Reference = G.Coordinate → F.Field
+
+pub record Entry : Type 1 where
+  pub index : ℕ
+  pub rate : Float
+  pub reference : F.Ref
+  pub jac : G.Coordinate → Float
+  pub slope : G.Coordinate → F.Ref
+  pub bound : G.Coordinate → ℚ
+  pub out : N.strain_write_result
+
+abbrev delta : Entry → G.Coordinate → Float
+delta e a = G.pick a e.out.1 e.out.2 e.out.3
+
+abbrev saved : Entry → G.Coordinate → Float
+saved e a = G.pick a e.out.4 e.out.5 e.out.6
+
+abbrev pub change : Float → Entry → G.Coordinate → Float
+change w e a = product (product w e.rate) (e.jac a)
+
+abbrev pub next : Field → Entry → Field
+next g e a = Z.store (g a) e.index (saved e a)
+
+abbrev expected : Float → F.Ref → Entry → G.Coordinate → F.Ref
+expected w p e a = S.target e.out.0 (e.jac a) (S.target w e.rate p e.reference) (e.slope a)
+
+abbrev advance : Float → F.Ref → Reference → Entry → Reference
+advance w p v e a =
+    F.put (v a) e.index (F.combine (v a e.index) (expected w p e a) (e.bound a) (delta e a))
+
+abbrev pub Matches : Field → Reference → Type 0
+Matches g v = (a : G.Coordinate) → F.Matches (g a) (v a)
+
+abbrev pub Call : Float → Field → Entry → Type 0
+Call w g e =
+    N.strain_write w e.rate (e.jac G.first) (e.jac G.second) (e.jac G.third)
+        (g G.first e.index) (g G.second e.index) (g G.third e.index) e.out ×
+    F.Tracks e.rate e.reference × S.Room w e.rate ×
+    ((a : G.Coordinate) → F.Tracks (e.jac a) (e.slope a) ×
+        (Q.abs (val (g a e.index)) ≤ᵣ e.bound a) × S.Space e.out.0 (e.jac a) (delta e a) (e.bound a))
+
+abbrev One : Float → F.Ref → Field → Reference → Entry → G.Coordinate → Type 0
+One w p g v e a =
+    S.Written e.out.0 (e.jac a) (g a e.index) (delta e a) (saved e a) (e.bound a)
+        (S.target w e.rate p e.reference) (e.slope a) (v a e.index)
+
+axis : (w : Float) (p : F.Ref) (g : Field) (v : Reference) (e : Entry) →
+    One w p g v e G.first → One w p g v e G.second → One w p g v e G.third →
+    (a : G.Coordinate) → One w p g v e a
+axis w p g v e x y z G.first = x
+axis w p g v e x y z G.second = y
+axis w p g v e x y z G.third = z
+
+pub step : (w : Float) (p : F.Ref) (g : Field) (v : Reference) (e : Entry) →
+    F.Tracks w p → Matches g v → Call w g e → (a : G.Coordinate) →
+    (next g e a ≡ Z.issue (g a) (e.index, Z.plus (change w e a))) ×
+    F.Matches (next g e a) (advance w p v e a)
+step w p g v e weight prior call a =
+    let i = e.index in let x = G.first in let y = G.second in let z = G.third in
+    let incoming : (b : G.Coordinate) →
+            E.State (g b i) (e.bound b) (v b i).0 (v b i).1 =
+        λ b. (((prior b i).0, (call.3 b).1), (prior b i).1) in
+    let native = S.write w e.rate (e.jac x) (e.jac y) (e.jac z) (g x i) (g y i) (g z i)
+        e.out p e.reference (e.slope x) (e.slope y) (e.slope z) (v x i) (v y i) (v z i)
+        (e.bound x) (e.bound y) (e.bound z) weight call.1
+        (call.3 x).0 (call.3 y).0 (call.3 z).0 (incoming x) (incoming y) (incoming z)
+        call.2 (call.3 x).2 (call.3 y).2 (call.3 z).2 call.0 in
+    let result = axis w p g v e native.2 native.3 native.4 a in
+    let term : delta e a ≡ change w e a =
+        result.0 ∙ ap (λ f. product f (e.jac a)) native.0 in
+    let exact = result.1.0 ∙ ap (accumulate (g a i)) term in
+    let target = F.combine (v a i) (expected w p e a) (e.bound a) (delta e a) in
+    (ap (Z.store (g a) i) exact,
+     F.store (g a) (v a) i (saved e a) target (prior a) (result.1.1.0.0, result.1.1.1))
+
+abbrev pub Calls : Float → Field → List Entry → Type 0
+Calls w g [] = Unit
+Calls w g (e ∷ es) = Call w g e × Calls w (next g e) es
+
+abbrev pub final : Field → List Entry → Field
+final g [] = g
+final g (e ∷ es) = final (next g e) es
+
+abbrev pub reference : Float → F.Ref → Reference → List Entry → Reference
+reference w p v [] = v
+reference w p v (e ∷ es) = reference w p (advance w p v e) es
+
+abbrev pub writes : Float → G.Coordinate → List Entry → List Z.Write
+writes w a [] = []
+writes w a (e ∷ es) = (e.index, Z.plus (change w e a)) ∷ writes w a es
+
+pub sweep : (w : Float) (p : F.Ref) (g : Field) (v : Reference) (es : List Entry) →
+    F.Tracks w p → Matches g v → Calls w g es → (a : G.Coordinate) →
+    (final g es a ≡ Z.execute (g a) (writes w a es)) ×
+    F.Matches (final g es a) (reference w p v es a)
+sweep w p g v [] weight prior calls a = (refl, prior a)
+sweep w p g v (e ∷ es) weight prior calls a =
+    let saved = step w p g v e weight prior calls.0 in
+    let rest = sweep w p (next g e) (advance w p v e) es weight (λ b. (saved b).1) calls.1 a in
+    (rest.0 ∙ ap (λ field. Z.execute field (writes w a es)) (saved a).0, rest.1)
+
+pub ordered : (w : Float) (p : F.Ref) (g : Field) (v : Reference) (es : List Entry) →
+    F.Tracks w p → Matches g v → Calls w g es → (a : G.Coordinate) (i : ℕ) →
+    (final g es a i ≡ Z.fold (g a i) (Z.history i (writes w a es))) ×
+    F.Tracks (final g es a i) (reference w p v es a i)
+ordered w p g v es weight prior calls a i =
+    let result = sweep w p g v es weight prior calls a in
+    (ap (λ field. field i) result.0 ∙ Z.project i (g a) (writes w a es), result.1 i)

@@ -1,0 +1,150 @@
+-- Two enabled ligand sites in the pocket. Both receptor rows are empty.
+-- Each wall addition is still compulsory.
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianStitchHost as H
+use DockRoundoff.CartesianStitchObjective as O
+use DockRoundoff.CartesianStitchRows as X
+from DockRoundoff.Pruning use full
+from Physics use unit, zero
+from RattleFloats.Ieee use Float, eq, fin, is_sign_negative
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Proofs.Real use rat-sub, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ℚ, ◌+◌, ◌-◌, ◌≤◌
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub empty_rows : (m : R.Model) (g : R.Grid) →
+    let logs : R.Logs m g [ 0, 1 ] [] = ((zero, tt), ((zero, tt), tt)) in
+    R.Valid m g [ 0, 1 ] [] logs × X.Connect zero m g [ 0, 1 ] [] logs (λ i. H.inactive)
+empty_rows m g =
+    (((tt, tt), ((tt, tt), tt)), (H.exact_inactive, refl, (H.exact_inactive, refl, tt)))
+
+pub bad_seed : (m : R.Model) (g : R.Grid) →
+    let one = fin false 1 (pos 0) in
+    let logs : R.Logs m g [ 0, 1 ] [] = ((zero, tt), ((one, tt), tt)) in
+    R.Valid m g [ 0, 1 ] [] logs × (¬ X.Connect zero m g [ 0, 1 ] [] logs (λ i. H.inactive))
+bad_seed m g =
+    (((tt, tt), ((tt, tt), tt)), λ bad. false≢true (ap (eq zero) bad.2.1))
+
+-- Equality of represented reals cannot detect this substitution.
+pub wrong_sign : (m : R.Model) (g : R.Grid) →
+    let minus = fin true 0 (pos 0) in
+    let logs : R.Logs m g [ 0, 1 ] [] = ((zero, tt), ((minus, tt), tt)) in
+    R.Valid m g [ 0, 1 ] [] logs × (¬ X.Connect zero m g [ 0, 1 ] [] logs (λ i. H.inactive))
+wrong_sign m g =
+    (((tt, tt), ((tt, tt), tt)), λ bad. false≢true (sym (ap is_sign_negative bad.2.1)))
+
+-- A complete synthetic job with one enabled site. The two mandatory
+-- walls contribute +0, then the three nonzero operands determine the sum.
+abbrev half_ulp : Float
+half_ulp = fin false 1 (negsuc 52)
+
+abbrev minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+abbrev small_target : ℚ
+small_target = bit 53 + bit 40
+
+abbrev anchor : S.Operand
+anchor = record { word = unit; target = rat Q.𝟙; cost = rat Q.𝟘 }
+
+abbrev small : S.Operand
+small = record { word = half_ulp; target = rat small_target; cost = rat (bit 40) }
+
+abbrev negative : S.Operand
+negative = record { word = minus_one; target = rat (Q.neg Q.𝟙); cost = rat Q.𝟘 }
+
+accurate : (x : Float) (t c : ℚ) → Good x → Q.abs (val x - t) ≤ c
+    → E.Estimate x (rat t) (rat c)
+accurate x t c good bound =
+    let path = rat-abs ℝ_algebra (val x - t) ∙ ap abs (rat-sub (val x) t) in
+    (good, rw (← path) (rat_mono _ _ bound))
+
+operands : S.Accurate anchor × S.Accurate small × S.Accurate negative
+unfolding tests val computes
+operands =
+    (accurate unit Q.𝟙 Q.𝟘 (tt, tt) tt,
+     accurate half_ulp small_target (bit 40) (tt, tt) tt,
+     accurate minus_one (Q.neg Q.𝟙) Q.𝟘 (tt, tt) tt)
+
+pub missing_cost : ¬ E.Estimate small.word small.target (rat Q.𝟘)
+unfolding tests val computes
+missing_cost bad =
+    let q = val half_ulp - small_target in
+    let impossible : Q.abs q ≤ Q.𝟘 =
+        rat_reflects (Q.abs q) Q.𝟘
+            (rw (rat-abs ℝ_algebra q, rat-sub (val half_ulp) small_target) bad.1) in
+    impossible
+
+abbrev fixture : S.Operand → S.Operand → O.Job
+fixture ring strain =
+    let site : R.Site = record { x = zero; y = zero; z = zero;
+        radius = unit; charge = zero; charged = false } in
+    let model : R.Model = record { ligand = λ i. site; receptor = λ i. site;
+        gauss1 = zero; gauss2 = zero; repulsion = zero; hydrophobic = zero;
+        hbond = zero; elec = zero; scale = unit;
+        flags = λ k. (false, false, false); direction = λ k. unit } in
+    record { inputs = record { model = model; intra = unit; flags = model.flags };
+        grid = R.scan; ligand = [ true ]; receptor = []; pairs = [];
+        wall = λ i. H.inactive;
+        plan = record { has_inner = true; inner_wall = H.inactive; bias = H.alignment;
+            anchors = anchor; rings = [ ring ]; strain_weight = unit; strain = strain } }
+
+abbrev job : O.Job
+job = fixture small negative
+
+abbrev trace : O.Log job
+trace = (((zero, tt), tt), (zero, tt), tt, (unit, (unit, (zero, tt))))
+
+abbrev reversed_job : O.Job
+reversed_job = fixture negative small
+
+abbrev reversed_log : O.Log reversed_job
+reversed_log = (((zero, tt), tt), (zero, tt), tt, (unit, (zero, (half_ulp, tt))))
+
+abbrev Checked : (j : O.Job) → O.Log j → Type 0
+Checked j log =
+    let rows = O.events j log in
+    let z = O.output j log in
+    O.Valid j log × E.Fits Q.𝟘 rows ×
+    (z ≡ full zero (O.words j log)) ×
+    E.State z (E.magnitude Q.𝟘 rows) (E.total 𝟘 rows) (E.uncertainty Q.𝟘 𝟘 rows)
+
+check : (j : O.Job) (log : O.Log j) → O.Valid j log → E.Fits Q.𝟘 (O.events j log)
+    → Checked j log
+check j log ok fits =
+    let result = O.objective j log ok fits in
+    (ok, fits, result.2, result.3)
+
+pub rounded_job : Checked job trace ×
+    (O.words job trace ≡ [ zero, zero, unit, half_ulp, minus_one ]) ×
+    (O.output job trace ≡ zero)
+unfolding tests val computes
+rounded_job =
+    let ok : O.Valid job trace =
+        (((tt, tt), tt), (H.exact_inactive, refl, tt), (H.exact_inactive, refl, tt), tt,
+         (operands.0, refl, (operands.1, refl, (operands.2, refl, tt)))) in
+    (check job trace ok (tt, (tt, (tt, (tt, (tt, tt))))), refl, refl)
+
+pub swapped_job : Checked reversed_job reversed_log ×
+    (O.words reversed_job reversed_log ≡ [ zero, zero, unit, minus_one, half_ulp ]) ×
+    (O.output reversed_job reversed_log ≡ half_ulp) ×
+    (¬ (O.output reversed_job reversed_log ≡ O.output job trace))
+unfolding tests val computes
+swapped_job =
+    let ok : O.Valid reversed_job reversed_log =
+        (((tt, tt), tt), (H.exact_inactive, refl, tt), (H.exact_inactive, refl, tt), tt,
+         (operands.0, refl, (operands.2, refl, (operands.1, refl, tt)))) in
+    (check reversed_job reversed_log ok (tt, (tt, (tt, (tt, (tt, tt))))), refl, refl,
+     λ same. false≢true (ap (eq zero) same))

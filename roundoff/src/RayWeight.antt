@@ -1,0 +1,46 @@
+-- Compare the represented weight to the same clamped function as RayPath.
+use DockAnalysis.ExplicitDifferential as E
+use DockRoundoff.DirectionMargin as D
+from DockRoundoff.ExplicitAngle use threshold
+use DockRoundoff.ExplicitGain as G
+from DockRoundoff.RayBranch use RealStable
+from DockRoundoff.RayGain use same_width
+use DockRoundoff.RayPath as P
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-mul, total, ℝ_algebra, ◌<◌ as ◌≺◌
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, reify as field_rules
+from reals.Field.Strict use clamp_inside, inv_unique
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use rat-neg, ring
+from std.Logic use inr
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub weight : ℝ → ℝ
+weight t = E.weight (rat G.width) P.width_positive t
+
+linear : (k t : ℝ) → neg k * t ≡ (𝟘 - t) * k
+linear = over (algebra ℝ) 2 _ λ ρ. simp (field_rules, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+on_ramp : (t : ℝ) → rat threshold + rat (bit 32) ≺ t → t + rat (bit 32) ≺ 𝟘 →
+    weight t ≡ (𝟘 - t) * rat D.gain
+on_ramp t lo hi =
+    let lower : neg (rat G.width) ≤ t =
+        rw (← rat-neg ℝ_algebra G.width) (lin (total _ _ lo) (reify atom) unfold follows in tt) in
+    let upper : t ≤ 𝟘 = lin (total _ _ hi) (reify atom) unfold follows in tt in
+    let clamp = clamp_inside (neg (rat G.width)) 𝟘 t (lower, upper) in
+    let unit : rat {R = ℝ} G.width * rat D.gain ≡ 𝟙 =
+        sym (rat-mul G.width D.gain) ∙ ap (λ x. rat {R = ℝ} x) same_width in
+    let inverse = inv_unique (rat G.width) (rat D.gain) (inr P.width_positive) unit in
+    ap₂ (λ k x. neg k * x) inverse clamp ∙ linear (rat D.gain) t
+
+pub transfer : (t : ℝ) (w p : Float) →
+    RealStable t w p → rat threshold + rat (bit 32) ≺ t → t + rat (bit 32) ≺ 𝟘 →
+    abs (real w - weight t) ≤ rat (bit 32)
+transfer t w p stable lo hi =
+    subst (λ x. abs (real w - x) ≤ rat (bit 32)) (sym (on_ramp t lo hi)) (stable.2 lo hi).1

@@ -1,0 +1,84 @@
+-- One oriented cross-product component of the two bonds of a dihedral.
+from DockRoundoff.CartesianWallArithmetic use sides
+from DockRoundoff.PairResult use same_finite
+from Physics use diff, minor, product, same, unit
+from RattleFloats.Ieee use Float, binary64, fin
+from RattleFloats.Proofs.ErrorFree use mul_good, sub_good
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, mul_mono₂
+from std.Bool use false
+from std.Path use ◌≡◌
+
+pub cancellation :
+    let p = fin false 134217729 (negsuc 26) in
+    let q = fin false 134217727 (negsuc 26) in
+    (val p * val q - val unit * val unit ≡ neg (bit 54)) ×
+    (val (minor p unit unit q) ≡ 𝟘)
+unfolding computes tests val
+cancellation = (≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt)
+
+abbrev pub Bond : Float → ℚ → Type 0
+Bond a x = Good a × (abs x ≤ nat 4) × (abs (val a) ≤ nat 5) × (abs (val a - x) ≤ bit 50)
+
+pub bond : (a b r : Float) → Good a → Good b → abs (val a - val b) ≤ nat 4 →
+    same r (diff a b) → Bond r (val a - val b)
+bond a b r A B size post =
+    let q = val a - val b in
+    let op = sub_good a b A B (lin size (reify atom) unfold follows in tt) in
+    let word = same_finite r (diff a b) op.0.0 post in
+    let facts = size & sides q & fl_error binary64 q in
+    rw word (op.0, size,
+        rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                     (lin facts (reify atom) unfold follows in tt)),
+        rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                     (lin facts (reify atom) unfold follows in tt)))
+
+pub times : (x y m n : ℚ) → abs x ≤ m → abs y ≤ n → abs (x * y) ≤ m * n
+times x y m n X Y = rw (abs-mul ℚ_algebra x y)
+    (mul_mono₂ ℚ_algebra _ _ _ _ (abs_nonneg ℚ_algebra _) (abs_nonneg ℚ_algebra _) X Y)
+
+pub mult : (a b : Float) (x y : ℚ) → Bond a x → Bond b y →
+    let p = product a b in
+    Good p × (abs (val p) ≤ nat 26) × (abs (val p - x * y) ≤ bit 46)
+mult a b x y A B =
+    let u = val a in let v = val b in let q = u * v in
+    let mag = times u v _ _ A.2 B.2 in
+    let op = mul_good a b A.0 B.0 (lin mag (reify atom) unfold follows in tt) in
+    let one = times (u - x) v _ _ A.3 B.2 in
+    let two = times x (v - y) _ _ A.1 B.3 in
+    let bounds = mag & sides q & fl_error binary64 q in
+    let facts = bounds & one & sides ((u - x) * v) & two & sides (x * (v - y)) in
+    (op.0, rw op.1 (abs-≤ ℚ_algebra _ _ (lin bounds (reify atom) unfold follows in tt)
+                                       (lin bounds (reify atom) unfold follows in tt)),
+           rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                       (lin facts (reify atom) unfold follows in tt)))
+
+abbrev pub Normal : Float → ℚ → Type 0
+Normal r q = Good r × (abs (val r) ≤ nat 53) × (abs (val r - q) ≤ bit 44)
+
+pub determinant : (a b c d r : Float) (x y z w : ℚ) →
+    Bond a x → Bond b y → Bond c z → Bond d w →
+    same r (minor a b c d) → Normal r (x * w - y * z)
+determinant a b c d r x y z w A B C D post =
+    let P = mult a d x w A D in let Q = mult b c y z B C in
+    let p = val (product a d) in let q = val (product b c) in
+    let bounds = sides p & P.1 & sides q & Q.1 in
+    let mag = abs-≤ ℚ_algebra (p - q) (nat 52)
+        (lin bounds (reify atom) unfold follows in tt) (lin bounds (reify atom) unfold follows in tt) in
+    let op = sub_good (product a d) (product b c) P.0 Q.0 (lin mag (reify atom) unfold follows in tt) in
+    let word = same_finite r (minor a b c d) op.0.0 post in
+    let facts = bounds & mag & fl_error binary64 (p - q)
+        & P.2 & sides (p - x * w) & Q.2 & sides (q - y * z) in
+    rw word (op.0,
+        rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                     (lin facts (reify atom) unfold follows in tt)),
+        rw op.1 (abs-≤ ℚ_algebra _ _ (lin facts (reify atom) unfold follows in tt)
+                                     (lin facts (reify atom) unfold follows in tt)))

@@ -1,0 +1,60 @@
+-- The IEEE zero comparison guarding explicit_tangent, after both length tests.
+from DockRoundoff.Cap use Within
+from DockRoundoff.DirectionMargin use gain
+from DockRoundoff.ExplicitAngle use threshold
+from DockRoundoff.RayBranch use RealStable
+from DockRoundoff.Switch use Flat, budget
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use eq_iff
+from RattleFloats.Proofs.Real use abs_le, ◌<◌
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, 𝟙, ◌+◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, ℚ, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, false, true
+from std.Path use refl, subst, ◌≡◌
+
+false_of_not : (b : Bool) → ¬ (b ≡ true) → b ≡ false
+false_of_not true fails = absurd (fails refl)
+false_of_not false _ = refl
+
+-- A zero partial would incur an error of the entire reciprocal width.
+separated : ¬ (Q.abs (Q.𝟘 -ᵣ Q.neg gain) ≤ᵣ budget *ᵣ Q.𝟙)
+unfolding computes
+separated bad = bad
+
+nonzero : (p : Float) → Within p (Q.neg gain) budget → eq p zero ≡ false
+unfolding tests val
+nonzero p close = false_of_not (eq p zero) λ hit.
+    let at_zero : val p ≡ Q.𝟘 = (eq_iff p zero close.0.0 tt).0 (T_of_true _ hit) in
+    separated (subst (λ y. Q.abs (y -ᵣ Q.neg gain) ≤ᵣ budget *ᵣ Q.𝟙) at_zero close.1)
+
+pub active : (t : ℝ) (w p : Float) → RealStable t w p
+    → (rat threshold + rat (bit 32)) < t → (t + rat (bit 32)) < 𝟘
+    → (abs t ≤ 𝟙) × (eq p zero ≡ false)
+active t w p stable lower upper =
+    let span = lower & upper in
+    (abs_le t 𝟙 (lin span (reify atom) unfold follows in tt)
+               (lin span (reify atom) unfold follows in tt),
+     nonzero p (stable.2 lower upper).2)
+
+-- Flat fixes the numerical value of the partial, allowing either sign of zero.
+flat_zero : (w p : Float) (y : ℚ) → Flat w p y → eq p zero ≡ true
+unfolding tests val
+flat_zero w p y flat = true_of_T _ ((eq_iff p zero flat.1.0 tt).1 flat.3)
+
+pub full : (t : ℝ) (w p : Float) → RealStable t w p
+    → t + rat (bit 32) ≤ rat threshold → eq p zero ≡ true
+full t w p stable low = flat_zero w p Q.𝟙 (stable.0 low)
+
+pub empty : (t : ℝ) (w p : Float) → RealStable t w p
+    → rat (bit 32) ≤ t → eq p zero ≡ true
+empty t w p stable high = flat_zero w p Q.𝟘 (stable.1 high)

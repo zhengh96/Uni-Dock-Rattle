@@ -1,0 +1,19 @@
+{
+  "id": "example-astex-rank1",
+  "mode": "exploratory",
+  "hypothesis": "Guided starts raise first-pose success at equal search budgets",
+  "rival": "The difference is explained by seed variance",
+  "endpoint": "First valid pose at rank one with symmetry-corrected receptor-frame RMSD < 2 angstrom and physical validity on that pose",
+  "comparison": "Pinned original vs native build on identical prepared inputs",
+  "systems": ["1G9V", "1S19", "2BSM"],
+  "accessed": ["1G9V", "1S19", "2BSM"],
+  "seeds": [1234567],
+  "unit": "system",
+  "failure": "count-as-miss",
+  "margin_pp": 0,
+  "alpha": 0.05,
+  "analysis": "Paired bootstrap by system retaining all seeds, lower one-sided 95 percent bound at least zero",
+  "stopping": "All prespecified arms, systems and seeds once. Retain timeouts.",
+  "multiplicity": "One primary endpoint. Secondary results descriptive.",
+  "power": "Exploratory demonstration only. No inference from three systems."
+}

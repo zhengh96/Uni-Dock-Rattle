@@ -1,0 +1,203 @@
+-- One row of topology::internal_pairs, before the mobile-set filter.
+from Prim.Native.Nat use ℕ, ◌<◌
+use DockRoundoff.CartesianIndices as I
+from native.Bool use eqb, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, false≢true, true, true≢false, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim, ◌↔◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Nb : Type 0
+Nb = ℕ → List ℕ
+
+-- Directed walks may revisit a vertex. There is no zero-hop alternative.
+abbrev pub Walk : Nb → ℕ → ℕ → Type 0
+Walk nb i j = (a : ℕ) × I.Has a (nb i) ×
+    ((j ≡ a) ⊎ ((b : ℕ) × I.Has b (nb a) × ((j ≡ b) ⊎ I.Has j (nb b))))
+
+abbrev pub Excluded : Nb → List I.Key → ℕ → ℕ → Type 0
+Excluded nb [] i j = Walk nb i j
+Excluded nb (p ∷ xs) i j = I.Has (i, j) (p ∷ xs) ⊎ I.Has (j, i) (p ∷ xs)
+
+-- Record the actual target order, including repeated stores.
+abbrev visit : Nb → List ℕ → List ℕ
+visit next [] = []
+visit next (a ∷ xs) = a ∷ (next a ++ visit next xs)
+
+abbrev push : ℕ → ℕ → ℕ → List ℕ → List ℕ
+push i a b rest = cond (eqb i a) (b ∷ rest) rest
+
+abbrev table : ℕ → List I.Key → List ℕ
+table i [] = []
+table i (p ∷ xs) = push i p.0 p.1 (push i p.1 p.0 (table i xs))
+
+abbrev pub writes : Nb → List I.Key → ℕ → List ℕ
+writes nb [] i = visit (λ a. visit nb (nb a)) (nb i)
+writes nb (p ∷ xs) i = table i (p ∷ xs)
+
+abbrev mark : ℕ → List ℕ → Bool → Bool
+mark j [] bit = bit
+mark j (a ∷ xs) bit = mark j xs (eqb j a || bit)
+
+abbrev pub skipped : Nb → List I.Key → ℕ → ℕ → Bool
+skipped nb xs i j = mark j (writes nb xs i) false
+
+-- At a queried valid bit, a finite fill erases any prior row, including
+-- one that was left in place while intervening kind-zero sites were skipped.
+abbrev pub processed : ℕ → Nb → List I.Key → ℕ → (ℕ → Bool) → ℕ → Bool
+processed n nb xs i prior j = mark j (writes nb xs i) (cond (ltb j n) false (prior j))
+
+pub reset : (n : ℕ) (nb : Nb) (xs : List I.Key) (i : ℕ) (prior : ℕ → Bool) (j : ℕ) →
+    j < n → processed n nb xs i prior j ≡ skipped nb xs i j
+reset n nb xs i prior j valid =
+    ap (λ b. mark j (writes nb xs i) (cond b false (prior j))) ((ltb-eq-true_iff j n).1 valid)
+
+append : (j : ℕ) (us vs : List ℕ) →
+    I.Has j (us ++ vs) ↔ (I.Has j us ⊎ I.Has j vs)
+append j [] vs = (inr, λ h. ⊎_elim (λ bad. absurd bad) (λ x. x) h)
+append j (u ∷ us) vs =
+    let tail = append j us vs in
+    (λ h. ⊎_elim (λ eq. inl (inl eq))
+                 (λ t. ⊎_elim (λ before. inl (inr before)) inr (tail.0 t)) h,
+     λ h. ⊎_elim (λ l. ⊎_elim inl (λ t. inr (tail.1 (inl t))) l)
+                 (λ r. inr (tail.1 (inr r))) h)
+
+visited : (next : Nb) (xs : List ℕ) (j : ℕ) →
+    I.Has j (visit next xs) ↔ ((a : ℕ) × I.Has a xs × ((j ≡ a) ⊎ I.Has j (next a)))
+visited next [] j = (λ h. absurd h, λ h. absurd h.1)
+visited next (a ∷ xs) j =
+    let tail = visited next xs j in
+    let split = append j (next a) (visit next xs) in
+    let here = λ (h : (j ≡ a) ⊎ I.Has j (next a)).
+        ⊎_elim inl (λ p. inr (split.1 (inl p))) h in
+    (λ h. ⊎_elim (λ eq. (a, inl refl, inl eq))
+          (λ t. ⊎_elim (λ p. (a, inl refl, inr p))
+             (λ q. let u = tail.0 q in (u.0, inr u.1, u.2)) (split.0 t)) h,
+     λ h. ⊎_elim (λ eq. here (subst (λ x. (j ≡ x) ⊎ I.Has j (next x)) eq h.2))
+        (λ t. inr (split.1 (inr (tail.1 (h.0, t, h.2))))) h.1)
+
+pub three : (nb : Nb) (i j : ℕ) → I.Has j (writes nb [] i) ↔ Walk nb i j
+three nb i j =
+    let first = visited (λ a. visit nb (nb a)) (nb i) j in
+    (λ h. let u = first.0 h in
+        (u.0, u.1, ⊎_elim inl (λ t. inr ((visited nb (nb u.0) j).0 t)) u.2),
+     λ h. first.1 (h.0, h.1, ⊎_elim inl (λ t. inr ((visited nb (nb h.0) j).1 t)) h.2))
+
+-- One conditional push to the row under observation.
+pushed : (i j a b : ℕ) (xs : List ℕ) →
+    I.Has j (push i a b xs) ↔ (((i ≡ a) × (j ≡ b)) ⊎ I.Has j xs)
+pushed i j a b xs =
+    let test = eqb-eq-true_iff i a in
+    let aux : (bit : Bool) → (bit ≡ true ↔ i ≡ a) →
+            I.Has j (cond bit (b ∷ xs) xs) ↔ (((i ≡ a) × (j ≡ b)) ⊎ I.Has j xs) =
+        elim [
+          true ↦ λ ok. (λ h. ⊎_elim (λ e. inl (ok.0 refl, e)) inr h,
+                         λ h. ⊎_elim (λ e. inl e.1) inr h)
+        | false ↦ λ ok. (inr, λ h. ⊎_elim (λ e. absurd (false≢true (ok.1 e.0))) (λ q. q) h)
+        ] in
+    aux (eqb i a) test
+
+pair : (i j : ℕ) (p : I.Key) → ((i ≡ p.0) × (j ≡ p.1)) ↔ ((i, j) ≡ p)
+pair i j p = (λ h t. (h.0 t, h.1 t), λ h. (ap (λ k. k.0) h, ap (λ k. k.1) h))
+
+pub both : (i j : ℕ) (xs : List I.Key) →
+    I.Has j (table i xs) ↔ (I.Has (i, j) xs ⊎ I.Has (j, i) xs)
+both i j [] = (λ h. absurd h, λ h. ⊎_elim (λ p. absurd p) (λ p. absurd p) h)
+both i j (p ∷ xs) =
+    let forward = pushed i j p.0 p.1 (push i p.1 p.0 (table i xs)) in
+    let backward = pushed i j p.1 p.0 (table i xs) in
+    let tail = both i j xs in
+    (λ h. ⊎_elim (λ e. inl (inl ((pair i j p).0 e)))
+        (λ t. ⊎_elim (λ e. inr (inl ((pair j i p).0 (e.1, e.0))))
+            (λ q. ⊎_elim (λ a. inl (inr a)) (λ b. inr (inr b)) (tail.0 q))
+            (backward.0 t)) (forward.0 h),
+     λ h. forward.1 (⊎_elim
+        (λ q. ⊎_elim (λ e. inl ((pair i j p).1 e))
+            (λ t. inr (backward.1 (inr (tail.1 (inl t))))) q)
+        (λ q. inr (backward.1 (⊎_elim
+            (λ e. let r = (pair j i p).1 e in inl (r.1, r.0))
+            (λ t. inr (tail.1 (inr t))) q))) h))
+
+either : (a b : Bool) → (a || b) ≡ true ↔ (a ≡ true ⊎ b ≡ true)
+either true b = (λ _. inl refl, λ _. refl)
+either false b = (λ h. inr h, λ h. ⊎_elim (λ bad. absurd (false≢true bad)) (λ p. p) h)
+
+-- Keep the initial bit visible throughout the fold. An unmarked query
+-- can otherwise inherit a stale true even when the target list is empty.
+pub marked : (j : ℕ) (xs : List ℕ) (bit : Bool) →
+    (mark j xs bit ≡ true) ↔ (I.Has j xs ⊎ (bit ≡ true))
+marked j [] bit = (inr, λ h. ⊎_elim (λ bad. absurd bad) (λ p. p) h)
+marked j (a ∷ xs) bit =
+    let tail = marked j xs (eqb j a || bit) in
+    let split = either (eqb j a) bit in
+    let key = eqb-eq-true_iff j a in
+    (λ h. ⊎_elim (λ p. inl (inr p))
+         (λ q. ⊎_elim (λ e. inl (inl (key.0 e))) inr (split.0 q)) (tail.0 h),
+     λ h. tail.1 (⊎_elim
+         (λ p. ⊎_elim (λ e. inr (split.1 (inl (key.1 e)))) inl p)
+         (λ q. inr (split.1 (inr q))) h))
+
+pub row : (nb : Nb) (xs : List I.Key) (i j : ℕ) →
+    I.Has j (writes nb xs i) ↔ Excluded nb xs i j
+row nb [] i j = three nb i j
+row nb (p ∷ xs) i j = both i j (p ∷ xs)
+
+pub correct : (nb : Nb) (xs : List I.Key) (i j : ℕ) →
+    ((skipped nb xs i j ≡ true) → Excluded nb xs i j) ×
+    (Excluded nb xs i j → skipped nb xs i j ≡ true)
+correct nb xs i j =
+    let bit = marked j (writes nb xs i) false in
+    let spec = row nb xs i j in
+    (λ h. ⊎_elim spec.0 (λ e. absurd (false≢true e)) (bit.0 h),
+     λ h. bit.1 (inl (spec.1 h)))
+
+off : (bit : Bool) → (¬ (bit ≡ true)) → bit ≡ false
+off true h = absurd (h refl)
+off false h = refl
+
+pub kept : (nb : Nb) (xs : List I.Key) (i j : ℕ) →
+    ((skipped nb xs i j ≡ false) → ¬ Excluded nb xs i j) ×
+    ((¬ Excluded nb xs i j) → skipped nb xs i j ≡ false)
+kept nb xs i j =
+    let spec = correct nb xs i j in
+    (λ h e. true≢false (sym (spec.1 e) ∙ h),
+     λ h. off (skipped nb xs i j) (λ on. h (spec.0 on)))
+
+-- Domains of the source references, before expanding any walk or push.
+abbrev pub Legal : ℕ → Nb → List I.Key → Type 0
+Legal n nb xs =
+    ((i j : ℕ) → i < n → I.Has j (nb i) → j < n) ×
+    ((a b : ℕ) → I.Has (a, b) xs → (a < n) × (b < n))
+
+in_range : (n : ℕ) (nb : Nb) (xs : List I.Key) (i j : ℕ) →
+    Legal n nb xs → i < n → Excluded nb xs i j → j < n
+in_range n nb [] i j ok valid h =
+    let step = ok.0 i h.0 valid h.1 in
+    ⊎_elim (λ e. subst (λ x. x < n) (sym e) step)
+        (λ u. let next = ok.0 h.0 u.0 step u.1 in
+            ⊎_elim (λ e. subst (λ x. x < n) (sym e) next) (ok.0 u.0 j next) u.2) h.2
+in_range n nb (p ∷ xs) i j ok valid h =
+    ⊎_elim (λ e. (ok.1 i j e).1) (λ e. (ok.1 j i e).0) h
+
+pub active : (n : ℕ) (nb : Nb) (xs : List I.Key) (i : ℕ) (prior : ℕ → Bool) →
+    Legal n nb xs → i < n →
+    ((j : ℕ) → I.Has j (writes nb xs i) → j < n) ×
+    ((j : ℕ) → j < n → (processed n nb xs i prior j ≡ true ↔ Excluded nb xs i j))
+active n nb xs i prior ok valid =
+    (λ j h. in_range n nb xs i j ok valid ((row nb xs i j).0 h),
+     λ j inside. subst (λ bit. bit ≡ true ↔ Excluded nb xs i j)
+                    (sym (reset n nb xs i prior j inside)) (correct nb xs i j))
+
+abbrev chain : Nb
+chain i = cond (eqb i 0) [ 1 ] (cond (eqb i 1) [ 2 ]
+    (cond (eqb i 2) [ 3 ] (cond (eqb i 3) [ 4 ] [])))
+
+pub examples :
+    (writes chain [] 0 ≡ [ 1, 2, 3 ]) ×
+    (skipped chain [] 0 3 ≡ true) × (skipped chain [] 0 4 ≡ false) ×
+    (skipped chain [ (4, 0) ] 0 4 ≡ true) ×
+    (skipped chain [ (4, 0) ] 4 0 ≡ true) ×
+    (processed 5 chain [ (4, 0) ] 1 (skipped chain [ (4, 0) ] 0) 4 ≡ false) ×
+    (writes chain [ (1, 1), (2, 1), (1, 2) ] 1 ≡ [ 1, 1, 2, 2 ]) ×
+    (skipped (λ i. []) [] 0 0 ≡ false)
+examples = (refl, refl, refl, refl, refl, refl, refl, refl)

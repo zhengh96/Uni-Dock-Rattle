@@ -1,0 +1,87 @@
+-- One ordered, possibly radial, write. Only the angular geometry changes
+-- from the represented to the real model. Other pair arguments stay fixed.
+from DockRoundoff.CappedPairTransfer use partial
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientUpdate as U
+use DockRoundoff.RadialProjection as R
+from DockRoundoff.RayCap use variation
+use DockRoundoff.RayPair as P
+use DockRoundoff.RayShift as W
+use DockRoundoff.SearchRadialGradient as S
+from RattleFloats.Ieee use Float
+from RattleFloats.Rounds use bit, real
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, reify
+from reals.Rational.Rat use ◌//◌
+from reals.Solver.Linear use over
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use ring
+from std.Bool use Bool
+from std.Path use ap, ap₂, ◌≡◌
+
+shift : (b k w v : ℝ) → b + k * w + k * (v - w) ≡ b + k * v
+shift = over (algebra ℝ) 4 _ λ ρ. simp reify (ring _ _ _ _ unfold alike in tt)
+
+abbrev pub slope : P.Terms → ℝ → ℝ
+slope m v = partial (P.energy m v) (P.radial m v)
+
+abbrev pub angular : P.Terms → ℝ → ℝ
+angular m v = partial (P.energy m v) m.strength
+
+abbrev pub radial_cost : P.Terms → ℝ → ℝ
+radial_cost m w = W.change m.strength (P.radial m w) m.slope
+
+abbrev pub angular_cost : P.Terms → ℝ
+angular_cost m = abs m.strength * (rat (1 // 5) * (abs m.strength * rat (bit 32)))
+
+pub scaled : (m : P.Terms) (w v : ℝ) → abs (w - v) ≤ rat (bit 32) →
+    (abs (slope m w - slope m v) ≤ radial_cost m w) ×
+    (abs (angular m w - angular m v) ≤ angular_cost m)
+scaled m w v near =
+    let e = P.energy m w in let b = P.radial m w in
+    let energy_step = shift m.background m.strength w v in
+    let rate_step = shift m.rate m.slope w v in
+    let rate : partial (e + m.strength * (v - w)) (b + m.slope * (v - w)) ≡ slope m v =
+        ap₂ partial energy_step rate_step in
+    let weight : partial (e + m.strength * (v - w)) m.strength ≡ angular m v =
+        ap (λ f. partial f m.strength) energy_step in
+    (rw (← rate) (W.radial_change e m.strength b m.slope w v near),
+     rw (← weight) (variation e m.strength w v near).1)
+
+abbrev pub Corrected : P.Terms → Bool → Float → Float → Float → Float → Float → Float →
+    ℝ → ℝ → ℝ → ℝ → Type 0
+Corrected m on old d out r u a w v tangent dd =
+    let cost = W.projected_error r u (radial_cost m w) in
+    let final = W.target on old (B.projected r (slope m v) u) (angular m v) tangent in
+    abs (real out - final) ≤ W.allowance on d (angular m v) (G.allowance on r a d)
+        cost (angular_cost m) dd
+
+pub write : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f x y scale : Float) (charged : Bool) (dx dy dz : Float) (search : S.Result) (axes : R.Result)
+    (i : G.Coordinate) (on : Bool) (old word : Float) (out : U.Result) (v tangent dd : ℝ)
+    → abs (real direction - v) ≤ rat (bit 32) → abs (real word - tangent) ≤ dd
+    → let stored_slope = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      let stored_angle = G.angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      G.Update i on r dx dy dz old word search axes out stored_slope stored_angle →
+      let m = P.pair d a b w h t k hydro aromatic bond r f x y scale charged in
+      Corrected m on old word out.2 r (G.pick i dx dy dz) search.2.2 (real direction) v tangent dd
+write d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz
+      search axes i on old word out v tangent dd close derivative step =
+    let m = P.pair d a b w h t k hydro aromatic bond r f x y scale charged in
+    let u = G.pick i dx dy dz in
+    let s = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    let g = G.angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    let same = P.aligned d a b w h t k direction hydro aromatic bond r f x y scale charged in
+    let radial : s ≡ slope m (real direction) = ap₂ partial same.0 same.1 in
+    let angle : g ≡ angular m (real direction) = ap (λ z. partial z m.strength) same.0 in
+    let cost = radial_cost m (real direction) in
+    let both = scaled m (real direction) v close in
+    let moved : abs (s - slope m v) ≤ cost = rw (radial) both.0 in
+    let factor : abs (g - angular m v) ≤ angular_cost m = rw (angle) both.1 in
+    W.adjust on old word out.2 (B.projected r s u) g (B.projected r (slope m v) u)
+        (angular m v) tangent (G.allowance on r search.2.2 word)
+        (W.projected_error r u cost) (angular_cost m) dd step.1
+        (W.projection_change r u s (slope m v) cost moved) factor derivative

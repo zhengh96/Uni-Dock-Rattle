@@ -1,0 +1,167 @@
+-- Recover the squared comparison frame from the ordered real dihedral.
+from DockAnalysis.ExplicitDifferential use ray
+from DockAnalysis.Geometry use Curve, Regular
+from DockRoundoff.CutCosLaw use Frame, Local, strict, test
+from DockRoundoff.DihedralDifferentialPath use Admissible, angle
+from DockRoundoff.DihedralDifferentialPlane use V
+from DockRoundoff.DihedralDifferentialPolar use Cut
+from DockRoundoff.OrientationLaw use away, axis2, rise, run, signed_rise, volume
+from RattleFloats.Solve.Real use alike, atom, follows, lin, ring, ℝ_algebra, ◌&◌
+from reals.Analysis.Atan use atan2, atan2_polar, atan2_within, norm, norm-mul-norm
+from reals.Analysis.Pi use In-π, In-π/2, cos-π, sin-Increasing, sin-π, sin-≤-cos, π, π/2
+from reals.Analysis.Root use Increasing-mono
+from reals.Analysis.Sqrt use sqrt, sqrt-mul-sqrt_of_nonneg, sqrt_nonneg
+from reals.Analysis.Trig use cos, cos-zero, sin, sin-neg, sin-sub, sin-zero
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, neg, whole, 𝟘, ◌#◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Field.FieldLaws use
+    <_of_<_of_≤, mul-pos, mul-zero, mul_nonneg, not-lt_of_≤, ≤_antisymm, ≤_of_<, ≤_of_not-lt, ≤_refl
+from reals.Field.Size use abs-≤, ≡_stable, ≤_cases, ≤_of_≡, ≤±-abs
+from reals.Field.Strict use <_of_same_gap, square-pos, sub-pos, whole-suc-pos
+from reals.Solver.Order use
+    abs-neg, abs-square, abs_nonneg, abs_of_nonneg, abs_of_nonpos, ≤_of_squares
+from std.Logic use inl
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub vertical : V → V → V → V → ℝ
+vertical A B C D = axis2 B C * (volume A B C D * volume A B C D)
+
+abbrev pub horizontal : V → V → V → V → ℝ
+horizontal A B C D = run A B C D * run A B C D
+
+pub ordinate : (A B C D : V) (ok : 𝟘 < axis2 B C) →
+    rise A B C D ok * rise A B C D ok ≡ vertical A B C D
+ordinate A B C D ok =
+    ap (λ y. y * y) (signed_rise A B C D ok) ∙
+    product (volume A B C D) (sqrt (axis2 B C)) ∙
+    ap (λ z. z * (volume A B C D * volume A B C D)) (sqrt-mul-sqrt_of_nonneg _ (≤_of_< _ _ ok))
+  where
+    product : (t l : ℝ) → t * l * (t * l) ≡ l * l * (t * t)
+    product t l = ring (reify atom) unfold alike in tt
+
+-- A point strictly inside the right half-plane's angular interval has positive cosine.
+outside : (φ : ℝ) → cos φ ≤ 𝟘 → π/2 ≤ abs φ
+outside φ nonpos = ≤_of_not-lt _ _ λ small.
+    let d = π/2 - abs φ in
+    let pos = sub-pos _ _ small in
+    let edge = sin-≤-cos φ d (≤_of_< _ _ pos)
+        (lin (≤±-abs φ).0 (reify atom) unfold follows in tt,
+         lin (≤±-abs φ).1 (reify atom) unfold follows in tt) in
+    let low : neg π/2 ≤ 𝟘 = lin In-π/2.0 (reify atom) unfold follows in tt in
+    let high : d ≤ π/2 = lin (abs_nonneg ℝ_algebra φ) (reify atom) unfold follows in tt in
+    let step = sin-Increasing 𝟘 d (low, lin low (reify atom) unfold follows in tt)
+        (lin (low & ≤_of_< _ _ pos) (reify atom) unfold follows in tt, high) pos in
+    not-lt_of_≤ _ _ nonpos (<_of_<_of_≤ _ _ _ (subst (λ z. z < sin d) sin-zero step) edge)
+
+pub fold : (φ : ℝ) →
+    sin (π - abs φ) * sin (π - abs φ) ≡ sin φ * sin φ
+fold φ =
+    let reflected : sin (π - abs φ) ≡ sin (abs φ) =
+        sin-sub π (abs φ) ∙ rw (sin-π, cos-π) (ring (reify atom) unfold alike in tt) in
+    ap (λ z. z * z) reflected ∙ ≤_cases 𝟘 φ (≡_stable _ _)
+        (λ h. ap (λ z. sin z * sin z) (abs_of_nonneg ℝ_algebra φ h))
+        (λ h. ap (λ z. sin z * sin z) (abs_of_nonpos ℝ_algebra φ h) ∙
+            ap (λ z. z * z) (sin-neg φ) ∙ cancel (sin φ))
+  where
+    cancel : (z : ℝ) → neg z * neg z ≡ z * z
+    cancel z = ring (reify atom) unfold alike in tt
+
+pair_square : (a b : ℝ) → a * b * (a * b) ≡ a * a * (b * b)
+pair_square a b = ring (reify atom) unfold alike in tt
+
+pub polar : (x y : ℝ) (cut : Cut x y) → x ≤ 𝟘 →
+    Frame (y * y) (x * x) (π - abs (atan2 y x cut))
+polar x y cut left =
+    let φ = atan2 y x cut in let r = norm x y in
+    let pos : 𝟘 < r = <_of_same_gap 𝟘 (x + r) 𝟘 r cut (lin left (reify atom) unfold follows in tt) in
+    let polar_eq = atan2_polar y x cut in
+    let sign : cos φ ≤ 𝟘 = ≤_of_not-lt _ _ λ p.
+        not-lt_of_≤ _ _ left (subst (λ z. 𝟘 < z) polar_eq.0 (mul-pos _ _ pos p)) in
+    let range = atan2_within y x cut in
+    let upper = abs-≤ φ π (≤_of_< _ _ range.0, ≤_of_< _ _ range.1) in
+    let local : Local (π - abs φ) =
+        (lin upper (reify atom) unfold follows in tt,
+         lin (outside φ sign) (reify atom) unfold follows in tt) in
+    let size : r * r ≡ y * y + x * x =
+        norm-mul-norm x y ∙ swap x y in
+    (local, subst (λ z. 𝟘 < z) size (mul-pos _ _ pos pos),
+     ap (λ z. z * z) (sym polar_eq.1) ∙ pair_square r (sin φ) ∙
+       ap (λ z. z * (sin φ * sin φ)) size ∙
+       ap (λ z. (y * y + x * x) * z) (sym (fold φ)))
+  where
+    swap : (a b : ℝ) → a * a + b * b ≡ b * b + a * a
+    swap a b = ring (reify atom) unfold alike in tt
+
+pub magnitude : (x y : ℝ) (cut : Cut x y) → x ≤ 𝟘 →
+    norm x y * sin (π - abs (atan2 y x cut)) ≡ abs y
+magnitude x y cut left =
+    let φ = atan2 y x cut in let δ = π - abs φ in
+    let inside = (polar x y cut left).0 in
+    let edge : neg π/2 ≤ 𝟘 = lin In-π/2.0 (reify atom) unfold follows in tt in
+    let sine = Increasing-mono _ _ _ sin-Increasing 𝟘 δ
+        (edge, lin edge (reify atom) unfold follows in tt)
+        (lin (edge & inside.0) (reify atom) unfold follows in tt, inside.1) inside.0 in
+    let nonneg = mul_nonneg (norm x y) (sin δ) (sqrt_nonneg _)
+        (subst (λ z. z ≤ sin δ) sin-zero sine) in
+    let r = norm x y in
+    let equal = pair_square r (sin δ) ∙ ap (λ z. r * r * z) (fold φ) ∙ sym (pair_square r (sin φ)) ∙
+        ap (λ z. z * z) (atan2_polar y x cut).1 ∙ sym (abs-square ℝ_algebra y) in
+    ≤_antisymm _ _
+        (≤_of_squares ℝ_algebra _ _ (abs_nonneg ℝ_algebra y) (≤_of_≡ _ _ equal))
+        (≤_of_squares ℝ_algebra _ _ nonneg (≤_of_≡ _ _ (sym equal)))
+
+pub frame : (A B C D : V) (ok : 𝟘 < axis2 B C)
+    (cut : Cut (run A B C D) (rise A B C D ok)) → run A B C D ≤ 𝟘 →
+    Frame (vertical A B C D) (horizontal A B C D)
+        (π - abs (atan2 (rise A B C D ok) (run A B C D) cut))
+frame A B C D ok cut left =
+    subst (λ w. Frame w (horizontal A B C D)
+        (π - abs (atan2 (rise A B C D ok) (run A B C D) cut)))
+        (ordinate A B C D ok) (polar _ _ cut left)
+
+pub away_frame : (A B C D : V) (ok : 𝟘 < axis2 B C) (side : volume A B C D # 𝟘) →
+    run A B C D ≤ 𝟘 →
+    let δ = π - abs (atan2 (rise A B C D ok) (run A B C D) (away A B C D ok side)) in
+    Frame (vertical A B C D) (horizontal A B C D) δ × (𝟘 < δ)
+away_frame A B C D ok side left =
+    let f = frame A B C D ok (away A B C D ok side) left in
+    let W = vertical A B C D in let H = horizontal A B C D in
+    let p = mul-pos _ _ ok (square-pos _ side) in
+    let twice : test W H 𝟘 ≡ whole 2 * W =
+        rw (mul-zero (whole 2), cos-zero) (ring (reify atom) unfold alike in tt) in
+    let active = subst (λ z. 𝟘 < z) (sym twice) (mul-pos _ _ (whole-suc-pos ℝ 1) p) in
+    (f, (strict _ _ _ 𝟘 f (≤_refl _, lin In-π/2.0 (reify atom) unfold follows in tt)).0 active)
+
+mod _ {κ} {K : ℝ → Type κ} where
+  pub path : (A B C D : Curve {D = K}) (ok : Regular (ray C B))
+      (cut : Admissible (ray B A) (ray C B) (ray D C) ok) (t : ℝ) (z : K t) →
+      run (A t z) (B t z) (C t z) (D t z) ≤ 𝟘 →
+      Frame (vertical (A t z) (B t z) (C t z) (D t z))
+          (horizontal (A t z) (B t z) (C t z) (D t z))
+          (π - abs (angle (ray B A) (ray C B) (ray D C) ok cut t z))
+  path A B C D ok cut t z = frame (A t z) (B t z) (C t z) (D t z) (ok t z) (cut t z)
+
+-- Here the library's half-angle atan2 is undefined. Both signed endpoints fold to zero.
+pub on_cut : (A B C D : V) → run A B C D < 𝟘 → volume A B C D ≡ 𝟘 →
+    Frame (vertical A B C D) (horizontal A B C D) 𝟘
+on_cut A B C D left flat =
+    let zero : vertical A B C D ≡ 𝟘 =
+        rw flat (ring (reify atom) unfold alike in tt) in
+    ((≤_refl _, lin In-π/2.0 (reify atom) unfold follows in tt),
+     rw zero (positive (run A B C D) left),
+     rw (zero, sin-zero) (ring (reify atom) unfold alike in tt))
+  where
+    positive : (x : ℝ) → x < 𝟘 → 𝟘 < 𝟘 + x * x
+    positive x h = <_of_same_gap _ _ _ _ (square-pos x (inl h))
+        (lin (≤_refl x) (reify atom) unfold follows in tt)
+
+pub endpoints : (A B C D : V) → run A B C D < 𝟘 → volume A B C D ≡ 𝟘 →
+    let f = Frame (vertical A B C D) (horizontal A B C D) in
+    f (π - abs π) × f (π - abs (neg π))
+endpoints A B C D left flat =
+    let e : π - abs π ≡ 𝟘 =
+        rw (abs_of_nonneg ℝ_algebra π (lin In-π.0 (reify atom) unfold follows in tt))
+            (ring (reify atom) unfold alike in tt) in
+    let f = on_cut A B C D left flat in
+    (rw e f, rw (abs-neg ℝ_algebra π, e) f)

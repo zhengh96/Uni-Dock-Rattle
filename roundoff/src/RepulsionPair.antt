@@ -1,0 +1,123 @@
+-- Compose the first two calls in vina::active using their actual outputs.
+from DockRoundoff.Exponential use product, size
+from DockRoundoff.Gaussians use mix_error
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairResult as G
+use DockRoundoff.Repulsion as R
+from DockRoundoff.RepulsionSlope use overlap_derivative
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-mul, rat-sub, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Analysis.Exp use exp, exp-≤-one, exp_nonneg
+from reals.Analysis.Partial use DerivAt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_archimedean, ℝ_complete, ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use nat, ℚ, ◌//◌, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌
+from std.Path use subst, sym
+
+abbrev shifted : ℚ → ℚ
+shifted u = u -ᵣ (3 // 1)
+
+abbrev first : ℚ → ℚ
+first u = Q.neg (4 // 1) *ᵣ u *ᵣ u
+
+abbrev second : ℚ → ℚ
+second u = Q.neg (1 // 4) *ᵣ shifted u *ᵣ shifted u
+
+abbrev left : ℚ → ℚ
+left u = Q.neg (8 // 1) *ᵣ u
+
+abbrev right : ℚ → ℚ
+right u = (1 // 2) *ᵣ shifted u
+
+abbrev one : Float → Float → ℝ
+one d a = real a * exp (rat (first (val d)))
+
+abbrev two : Float → Float → ℝ
+two d b = real b * exp (rat (second (val d)))
+
+abbrev energy : Float → Float → Float → ℝ
+energy d a b = one d a + two d b
+
+abbrev slope : Float → Float → Float → ℝ
+slope d a b = rat (left (val d)) * one d a - rat (right (val d)) * two d b
+
+-- Absorb the Gaussian rounding error into the overlap kernel's input limits.
+unit : (a : Float) (x : ℚ) → Bounded a (nat 1) → Q.◌≤◌ x Q.𝟘
+    → abs (real a * exp (rat x)) ≤ 𝟙
+unit a x A low =
+    let h = exp_nonneg (rat {R = ℝ} x) in
+    let u = abs_le (exp (rat x)) 𝟙 (lin h (reify atom) unfold follows in tt)
+              (exp-≤-one (rat x) (rat_mono x Q.𝟘 low)) in
+    lin (product (real a) (exp (rat x)) 𝟙 𝟙 (size a _ A) u) (reify atom) unfold follows in tt
+
+coefficients : (u : ℚ) → abs (rat {R = ℝ} u) ≤ rat (nat 6)
+    → (abs (rat {R = ℝ} (left u)) ≤ rat (nat 48))
+      × (abs (rat {R = ℝ} (right u)) ≤ rat (nat 5))
+coefficients u bound =
+    let p = of_abs_le _ _ bound in
+    rw (rat-mul (Q.neg (8 // 1)) u, rat-mul (1 // 2) (shifted u), rat-sub u (3 // 1))
+      (abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt),
+       abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt))
+
+bounded : (x : Float) (m : ℚ) → Good x → abs (real x) ≤ rat m → Bounded x m
+bounded x m good h =
+    (good, rat_reflects (Q.abs (val x)) m (rw (rat-abs ℝ_algebra (val x)) h))
+
+limits : (d a b : Float) (g : G.Result)
+    → Bounded d (nat 6) → Bounded a (nat 1) → Bounded b (nat 1)
+    → G.Agreement d a b g → G.Errors d a b g.6 g.7
+    → Bounded g.6 (nat 4) × Bounded g.7 (nat 128)
+limits d a b g D A B agreement errors =
+    let u = val d in
+    let (_, _, _, _, X, Y, _, _, E, V) = agreement in
+    let (total, rate) = mix_error d a b g.2 g.3 D A B X.1 Y.1 in
+    let p = unit a (first u) A (S.lin (S.square u) (reify S.atom) unfold S.follows in tt) in
+    let q = unit b (second u) B
+              (S.lin (S.square (shifted u)) (reify S.atom) unfold S.follows in tt) in
+    let (l, r) = coefficients u (size d _ D) in
+    let a₁ = product (rat (left u)) (one d a) (rat (nat 48)) 𝟙 l p in
+    let a₂ = product (rat (right u)) (two d b) (rat (nat 5)) 𝟙 r q in
+    let h = of_abs_le _ _ p & of_abs_le _ _ q & of_abs_le _ _ errors.0 in
+    let k = of_abs_le _ _ a₁ & of_abs_le _ _ a₂ & of_abs_le _ _ errors.1 in
+    (bounded g.6 (nat 4) (subst Good (sym E) total.0)
+       (abs_le _ _ (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)),
+     bounded g.7 (nat 128) (subst Good (sym V) rate.0)
+       (abs_le _ _ (lin k (reify atom) unfold follows in tt) (lin k (reify atom) unfold follows in tt)))
+
+accumulated : (x y actual term a b : ℝ)
+    → abs (x - actual) ≤ a → abs (y - (x + term)) ≤ b
+    → abs (y - (actual + term)) ≤ a + b
+accumulated x y actual term a b h k =
+    let p = of_abs_le _ _ h & of_abs_le _ _ k in
+    abs_le _ _ (lin p (reify atom) unfold follows in tt) (lin p (reify atom) unfold follows in tt)
+
+abbrev pub Combined : Float → Float → Float → Float → Float → Float → Type 0
+Combined d a b w e s =
+    (abs (real e - (energy d a b + R.penalty (real d) (real w))) ≤ rat (bit 39) + rat (bit 41))
+    × (abs (real s - (slope d a b + R.radial (real d) (real w))) ≤ rat (bit 35) + rat (bit 39))
+
+pub pair_with_repulsion : (d a b w : Float) (g : G.Result) (result : R.Result)
+    → Bounded d (nat 6) → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1)
+    → G.Contract d a b g → R.Contract d w g.6 g.7 result
+    → Bounded g.6 (nat 4) × Bounded g.7 (nat 128) × R.Exact d w g.6 g.7 result ×
+      R.Errors d w g.6 g.7 result.0 result.1 result.2 ×
+      DerivAt {1, 0} (λ y (_ : Unit). R.penalty y (real w)) (real d) tt (R.radial (real d) (real w)) ×
+      Combined d a b w result.1 result.2
+pair_with_repulsion d a b w g result D A B W gaussian overlap =
+    let (_, eq, err) = G.returned_error d a b g D A B gaussian in
+    let (e, s) = limits d a b g D A B eq err in
+    let (exact, h) = R.repulsion_return d w g.6 g.7 result D W e s overlap in
+    (e, s, exact, h, overlap_derivative (real d) (real w) (size w _ W),
+     (accumulated (real g.6) (real result.1) (energy d a b) (R.penalty (real d) (real w))
+          (rat (bit 39)) (rat (bit 41)) err.0 h.1,
+      accumulated (real g.7) (real result.2) (slope d a b) (R.radial (real d) (real w))
+          (rat (bit 35)) (rat (bit 39)) err.1 h.2))

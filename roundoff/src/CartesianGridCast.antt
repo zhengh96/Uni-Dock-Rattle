@@ -1,0 +1,141 @@
+-- The checked f64 -> u32 trait uses the same unsigned conversion for every
+-- target word size. The host's actual input to the cast is the second return.
+use Prim.Native.Nat as N
+from Prim.Native.Nat use min, ℕ, ◌*◌ as ◌*ₙ◌, ◌+◌ as ◌+ₙ◌, ◌/◌ as ◌/ₙ◌, ◌<◌ as ◌<ₙ◌
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridRead as T
+use DockRoundoff.GradientNative as Native
+from DockRoundoff.Distance use Coordinate, conversion_error
+from DockRoundoff.PairResult use same_finite
+from DockRoundoff.Sphere use rounding
+from Physics use same, scaled, shifted, zero
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from RattleFloats.Ieee use Float, binary64, down, fin, inf, le, nan, up
+from RattleFloats.Proofs.Bounds use val_mono
+from RattleFloats.Proofs.ErrorFree use Held-val
+from RattleFloats.Proofs.FloatOps use add_made
+from RattleFloats.Proofs.Fractions use //_le_iff
+from RattleFloats.Proofs.Rounding use fl_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, positive_part
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from native.Nat use div-lt_iff_lt-mul, div-mul-le_self
+from reals.Rational.Rat use computes, nat, 𝟘, 𝟙, ◌+◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use //_nonneg, nat-add, nat_mono
+from std.Bool use and-eq-true_iff, false, true, ◌&&◌
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub cast : T.Cast
+cast = float_as_unsigned 32
+
+negative : (n : ℕ) → positive_part (neg_ℤ (pos n)) ≡ 0
+negative N.zero = refl
+negative (N.suc _) = refl
+
+pub word : (z : Float) → cast z <ₙ 4294967296
+word (nan _ _ _) = omega
+word (inf false) = omega
+word (inf true) = omega
+word (fin true m e) =
+    rw (negative (min (m *ₙ up e /ₙ down e) 4294967296)) omega
+word (fin false m e) = omega
+
+-- Cross-multiply only with a positive denominator. In particular this
+-- rules out choosing the previous integer when the remainder is zero.
+quotient : (a c : ℕ) → 0 <ₙ c →
+    let n = a /ₙ c in (nat n ≤ a // c) × (a // c < nat n + 𝟙)
+quotient a c C =
+    let n = a /ₙ c in
+    let lo = (//_le_iff n 1 a c omega C).1 (omega (div-mul-le_self a c)) in
+    let hi : a <ₙ (n +ₙ 1) *ₙ c = (div-lt_iff_lt-mul C).0 omega in
+    let strict : a // c < nat (n +ₙ 1) =
+        λ bad. omega (hi, (//_le_iff (n +ₙ 1) 1 a c omega C).0 bad) in
+    (lo, rw (← nat-add n 1) strict)
+
+pub truncates : (z : Float) → IsFinite z → 𝟘 ≤ val z → val z < nat 4294967296 →
+    V.Truncated z (cast z)
+unfolding val
+truncates (fin false m e) ok low high =
+    let n = m *ₙ up e /ₙ down e in
+    let exact = quotient (m *ₙ up e) (down e) (down_pos e) in
+    let not_large : ¬ (N.◌≤◌ 4294967296 n) =
+        λ bad. high (lin (nat_mono _ _ bad & exact.0) (reify atom) unfold follows in tt) in
+    let unclamped : min n 4294967295 ≡ n = omega in
+    rw unclamped exact
+truncates (fin true m e) ok low high =
+    let sign = //_nonneg (m *ₙ up e) (down e) in
+    rw (negative (min (m *ₙ up e /ₙ down e) 4294967296))
+       (low, lin sign (reify atom) unfold follows in tt)
+truncates _ ok low high = absurd ok
+
+abbrev maximum : Float
+maximum = fin false 4294967295 (pos 0)
+
+abbrev half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev last : Float
+last = fin false 8589934591 (negsuc 0)
+
+-- Both end sums are exactly representable. Monotonicity includes the
+-- upper endpoint 2^32 - 1 + 1/2 and avoids a generic epsilon hypothesis.
+pub interval : (a o : Float) → Coordinate a → Coordinate o → T.permitted a o ≡ true →
+    (𝟘 ≤ val (shifted a o)) × (val (shifted a o) < nat 4294967296)
+interval a o A O pass =
+    let u = scaled a o in
+    let g = conversion_error a o A O in
+    let h = (and-eq-true_iff (le zero u) (le u maximum)).0 pass in
+    let low = val_mono zero u (unfold tests in tt) g.0.0 h.0 in
+    let high = val_mono u maximum g.0.0 (unfold tests in tt) h.1 in
+    let sum = val u + val half in
+    let e = (rounding _ _ (add_made binary64 u half g.0.0 (unfold tests in tt)) (inr g.1.0)).1 in
+    let bound : val maximum + val half ≤ val last = unfold val computes in tt in
+    let guard : val last < nat 4294967296 = unfold val computes in λ bad. bad in
+    let positive : 𝟘 ≤ val half = unfold val computes in tt in
+    let initial : 𝟘 ≤ val zero = unfold val computes in tt in
+    let left = fl_mono binary64 (val half) sum (lin (initial & low) (reify atom) unfold follows in tt) in
+    let right = fl_mono binary64 sum (val last) (lin (high & bound) (reify atom) unfold follows in tt) in
+    (lin (e & left & Held-val half (unfold tests in (tt, tt)) & positive) (reify atom) unfold follows in tt,
+     lin (e & right & Held-val last (unfold tests in (tt, tt)) & guard) (reify atom) unfold follows in tt)
+
+pub law : T.CastLaw cast
+law = (word, λ a o A O pass.
+    let bounds = interval a o A O pass in
+    truncates (shifted a o) (conversion_error a o A O).1.0 bounds.0 bounds.1)
+
+-- Consume both shifted_tick postconditions, the guard on the actual first
+-- output, and the trait postcondition on the actual second output.
+pub from_result : (a o u z : Float) (x : ℕ) → Coordinate a → Coordinate o →
+    same u (scaled a o) → same z (shifted a o) →
+    (le zero u && le u maximum) ≡ true → x ≡ float_as_unsigned 32 z →
+    (u ≡ scaled a o) × (z ≡ shifted a o) × (x ≡ cast (shifted a o)) ×
+    (x <ₙ 4294967296) × V.Truncated (shifted a o) x
+from_result a o u z x A O first second pass returned =
+    let g = conversion_error a o A O in
+    let U = same_finite u (scaled a o) g.0.0 first in
+    let Z = same_finite z (shifted a o) g.1.0 second in
+    let p : T.permitted a o ≡ true = subst (λ v. (le zero v && le v maximum) ≡ true) U pass in
+    let X : x ≡ cast (shifted a o) = subst (λ v. x ≡ cast v) Z returned in
+    (U, Z, X, subst (λ n. n <ₙ 4294967296) (sym returned) (word z),
+     subst (V.Truncated (shifted a o)) (sym X) (law.1 a o A O p))
+
+-- The decision bit is tied to the scaled input even when it selects
+-- fallback. Only the successful branch gives a geometric truncation law.
+pub from_source : (a o : Float) (s : Native.shifted_tick_result)
+    (i : Native.grid_index_result) → Coordinate a → Coordinate o →
+    Native.shifted_tick a o s → Native.grid_index s.0 s.1 i →
+    (i.0 ≡ T.permitted a o) × (i.1 ≡ cast (shifted a o)) × (i.1 <ₙ 4294967296) ×
+    (i.0 ≡ true → V.Truncated (shifted a o) i.1)
+from_source a o s i A O scale index =
+    let g = conversion_error a o A O in
+    let U = same_finite s.0 (scaled a o) g.0.0 scale.0 in
+    let Z = same_finite s.1 (shifted a o) g.1.0 scale.1 in
+    let pass : i.0 ≡ T.permitted a o =
+            index.0 ∙ ap (λ u. le zero u && le u maximum) U in
+    let value : i.1 ≡ cast (shifted a o) = index.1 ∙ ap cast Z in
+    (pass, value, subst (λ n. n <ₙ 4294967296) (sym index.1) (word s.1),
+     λ admitted. (from_result a o s.0 s.1 i.1 A O scale.0 scale.1
+        (sym index.0 ∙ admitted) index.1).4)

@@ -1,0 +1,159 @@
+-- Each axis consumes exactly the two result tuples emitted by the kernels.
+-- A missing xyz or a failed guard imposes no contract on later calls.
+from Prim.Native.Nat use ℕ
+use Contact as C
+use DockRoundoff.CartesianGridBatch as B
+use DockRoundoff.CartesianGridCast as K
+use DockRoundoff.CartesianGridFallback as H
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridMask as M
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridRead as T
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Distance use Coordinate
+from RattleFloats.Ieee use Float
+from std.Bool use Bool, and-eq-true_iff, false, true, ◌&&◌
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub record Axis : Type 0 where
+  pub scale : N.shifted_tick_result
+  pub index : N.grid_index_result
+
+abbrev pub Call : Float → Float → Axis → Type 0
+Call a o x = Coordinate a × Coordinate o × N.shifted_tick a o x.scale ×
+    N.grid_index x.scale.0 x.scale.1 x.index
+
+abbrev pub Trace : G.Origin → G.Origin → Bool → Axis → Axis → Axis → Type 0
+Trace p o available x y z =
+    available ≡ true → Call p.0 o.0 x ×
+    (x.index.0 ≡ true → Call p.1 o.1 y ×
+    (y.index.0 ≡ true → Call p.2 o.2 z))
+
+abbrev pub result : Bool → Axis → Axis → Axis → D.Reading
+result available x y z =
+    T.send (available && (x.index.0 && (y.index.0 && z.index.0)))
+           (x.index.1, y.index.1, z.index.1)
+
+step : (b c u v : Bool) (p q : C.Point) → b ≡ c →
+    (b ≡ true → T.send u p ≡ T.send v q) →
+    T.send (b && u) p ≡ T.send (c && v) q
+step false c u v p q same rest = ap (λ t. T.send (t && v) q) same
+step true c u v p q same rest = rest refl ∙ ap (λ t. T.send (t && v) q) same
+
+pub reading : (p o : G.Origin) (available : Bool) (x y z : Axis) →
+    Trace p o available x y z →
+    result available x y z ≡ T.read_point K.cast p o available
+reading p o available x y z trace =
+    let a = x.index in
+    let b = y.index in
+    let c = z.index in
+    let i = T.permitted p.0 o.0 in
+    let j = T.permitted p.1 o.1 in
+    let k = T.permitted p.2 o.2 in
+    let r : C.Point = (a.1, b.1, c.1) in
+    let s = T.sample K.cast p o in
+    step available available (a.0 && (b.0 && c.0)) (i && (j && k)) r s refl (λ got.
+        let xs = trace got in
+        let X = K.from_source p.0 o.0 x.scale a xs.0.0 xs.0.1 xs.0.2 xs.0.3 in
+        step a.0 i (b.0 && c.0) (j && k) r s X.0 (λ first.
+            let ys = xs.1 first in
+            let Y = K.from_source p.1 o.1 y.scale b ys.0.0 ys.0.1 ys.0.2 ys.0.3 in
+            step b.0 j c.0 k r s Y.0 (λ second.
+                let zs = ys.1 second in
+                let Z = K.from_source p.2 o.2 z.scale c zs.0 zs.1 zs.2 zs.3 in
+                ap (λ t. T.send t r) Z.0 ∙
+                ap (λ t. T.send k (t, b.1, c.1)) X.1 ∙
+                ap (λ t. T.send k (s.0, t, c.1)) Y.1 ∙
+                ap (λ t. T.send k (s.0, s.1, t)) Z.1)))
+
+-- No caller-supplied cast law or candidate membership premise.
+pub routed : (m : R.Model) (p : T.Pocket) (n : ℕ) (js : F.Bucket) (i : ℕ)
+    → (D.Success (T.source m p K.cast n) js i → T.Domain m p js i)
+    → let s = T.source m p K.cast n in
+      let ps = R.batch m R.scan (I.row i (H.result s js i).0) in
+      (ps ≡ R.batch m (W.choose (D.layout s js)) (I.row i js)) ×
+      B.Observed ps (I.selected (R.narrow m) (I.row i js))
+routed m p n js i domain =
+    V.routed m (T.source m p K.cast n) js i (T.evidence m p K.cast n js i K.law domain)
+
+pub masked : (m : R.Model) (p : T.Pocket) (n : ℕ) (atoms : List M.Atom) (i : ℕ)
+    → (D.Success (T.source m p K.cast n) (M.heavy atoms) i → T.Domain m p (M.heavy atoms) i)
+    → let s = T.source m p K.cast n in
+      let ids = (H.result s (M.heavy atoms) i).0 in
+      I.Distinct ids × B.Observed (R.batch m R.scan (I.row i ids))
+          (I.selected (R.narrow m) (I.row i (I.indices 0 (M.mask atoms))))
+masked m p n atoms i domain =
+    let s = T.source m p K.cast n in
+    (M.bucket_distinct s atoms i, M.observed_mask m s atoms i
+        (T.evidence m p K.cast n (M.heavy atoms) i K.law domain))
+
+-- Actual calls can be supplied just for a successful lookup. A failed
+-- table or query will use the complete roster without asking for them.
+pub record Returns : Type 0 where
+  pub available : Bool
+  pub x : Axis
+  pub y : Axis
+  pub z : Axis
+
+abbrev pub Returned : R.Site → G.Origin → D.Reading → Returns → Type 0
+Returned p o q r = Trace (T.xyz p) o r.available r.x r.y r.z ×
+    (q ≡ result r.available r.x r.y r.z)
+
+seen : (b : Bool) (p : C.Point) → D.present (T.send b p) ≡ true → b ≡ true
+seen false p h = h
+seen true p h = refl
+
+pub site : (p : R.Site) (o : G.Origin) (q : D.Reading) (r : Returns)
+    → Returned p o q r → D.present q ≡ true → T.Bounded o × V.Site p o (D.point q)
+site p o q r actual ok =
+    let a = r.x.index in
+    let b = r.y.index in
+    let c = r.z.index in
+    let d = r.available in
+    let guard = a.0 && (b.0 && c.0) in
+    let good = seen (d && guard) (a.1, b.1, c.1) (sym (ap D.present actual.1) ∙ ok) in
+    let valid = (and-eq-true_iff d guard).0 good in
+    let first = (and-eq-true_iff a.0 (b.0 && c.0)).0 valid.1 in
+    let second = (and-eq-true_iff b.0 c.0).0 first.1 in
+    let xs = actual.0 valid.0 in
+    let ys = xs.1 first.0 in
+    let zs = ys.1 second.0 in
+    let base : T.Bounded o = (xs.0.1, ys.0.1, zs.1) in
+    let coords : T.Bounded (T.xyz p) = (xs.0.0, ys.0.0, zs.0) in
+    let eq = actual.1 ∙ reading (T.xyz p) o d r.x r.y r.z actual.0 in
+    let exact = T.sample_site K.cast p o d _ K.law coords base refl
+            (sym (ap D.present eq) ∙ ok) in
+    (base, subst (λ t. V.Site p o (D.point t)) (sym eq) exact)
+
+abbrev pub RowCalls : R.Model → D.Source → F.Bucket → ℕ → Returns → (ℕ → Returns) → Type 0
+RowCalls m s js i x ys = D.Success s js i →
+    Returned (m.ligand i) s.origin (s.ligand i) x ×
+    ((j : ℕ) → I.Has j js → Returned (m.receptor j) s.origin (s.receptor j) (ys j))
+
+pub from_calls : (m : R.Model) (s : D.Source) (js : F.Bucket) (i : ℕ)
+    (x : Returns) (ys : ℕ → Returns) → RowCalls m s js i x ys → V.Evidence m s js i
+from_calls m s js i x ys calls ok =
+    let row = calls ok in
+    let l = site (m.ligand i) s.origin (s.ligand i) x row.0 ok.1.0 in
+    (l.0.0, l.0.1, l.0.2, l.1,
+     λ j member. (site (m.receptor j) s.origin (s.receptor j) (ys j)
+        (row.1 j member) (ok.0.2 j member).0).1)
+
+pub observed_calls : (m : R.Model) (s : D.Source) (atoms : List M.Atom) (i : ℕ)
+    (x : Returns) (ys : ℕ → Returns) → RowCalls m s (M.heavy atoms) i x ys →
+    let js = M.heavy atoms in
+    let ids = (H.result s js i).0 in
+    I.Distinct ids ×
+    (¬ D.Success s js i → H.result s js i ≡ (js, false)) ×
+    B.Observed (R.batch m R.scan (I.row i ids))
+        (I.selected (R.narrow m) (I.row i (I.indices 0 (M.mask atoms))))
+observed_calls m s atoms i x ys calls =
+    let js = M.heavy atoms in
+    (M.bucket_distinct s atoms i, H.fallback s js i,
+     M.observed_mask m s atoms i (from_calls m s js i x ys calls))

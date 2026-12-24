@@ -1,0 +1,226 @@
+-- The represented half-weighted strain term, before addition to the objective.
+use DockRoundoff.GradientNative as N
+from DockRoundoff.CartesianEnergy use lift
+from DockRoundoff.PairResult use same_finite
+from Physics use product, zero
+from Prim.Native.Nat use ◌^◌
+from RattleFloats.Ieee use Float, binary64, eq, of_bits
+from RattleFloats.Proofs.ErrorFree use Good, mul_good
+from RattleFloats.Proofs.Exact use Multiple, Multiple-add, Multiple-neg, val_units, zero_or_step
+from RattleFloats.Proofs.Held use abs_cases
+from RattleFloats.Proofs.Real use abs_le, of_abs_le, rat-mul, rat_reflects, ≤_refl
+from RattleFloats.Proofs.RoundRat use HasVal-round_rat, round_rat-fits, same_val
+from RattleFloats.Proofs.Rounding use fl_error_in_binade
+from RattleFloats.Proofs.Rounds use Rounds-unique
+from RattleFloats.Rounds use Rounds, bit, real, round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+use RattleFloats.Solve.Real as R
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as rabs, rat, ◌*◌ as ◌*ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ≤_antisymm, ℚ_algebra
+from reals.Solver.Order use abs-≤, abs_of_nonneg
+from std.Bool use false≢true
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌≡◌
+
+abbrev pub weight : Float
+weight = of_bits binary64 4602678819172646912
+
+abbrev pub subtotal : Float
+subtotal = of_bits binary64 8010531
+
+abbrev pub single : Float
+single = of_bits binary64 4005265
+
+abbrev pub staged : Float
+staged = of_bits binary64 4005266
+
+-- A dyadic subtotal strictly inside the interval, expressed in energy units.
+abbrev pub sample : ℚ
+sample = 32042123 // (2 ^ 1076)
+
+pub witness :
+    (round_rat binary64 sample ≡ subtotal) ×
+    (round_rat binary64 (1 // 2 * sample) ≡ single) ×
+    (product weight subtotal ≡ staged) ×
+    N.strain_finish zero weight subtotal (staged, staged)
+unfolding round_rat computes tests
+witness = (refl, refl, refl, (refl, refl))
+
+abbrev pub m : ℚ
+m = bit 1074
+
+-- Both endpoints are excluded. At the lower end the subtotal rounds
+-- to the even predecessor. At the upper end the single rounding ties.
+abbrev pub Cell : ℚ → Type 0
+Cell x = (16021061 // 2 * m < x) × (x < nat 8010531 * m)
+
+pub interior : Cell sample
+unfolding computes
+interior = ((λ bad. bad), (λ bad. bad))
+
+pub endpoints :
+    let a = 16021061 // 2 * m in
+    let b = nat 8010531 * m in
+    (round_rat binary64 a ≡ of_bits binary64 8010530) ×
+    (round_rat binary64 (1 // 2 * a) ≡ single) ×
+    (round_rat binary64 b ≡ subtotal) ×
+    (round_rat binary64 (1 // 2 * b) ≡ staged)
+unfolding round_rat computes tests
+endpoints = (refl, refl, refl, refl)
+
+abbrev Near : Float → ℚ → Type 0
+Near z x = (val z ≤ x + bit 1075) × (x ≤ val z + bit 1075)
+
+rounded : (x : ℚ) → 𝟘 ≤ x → x ≤ bit 1022 →
+    Good (round_rat binary64 x) × Near (round_rat binary64 x) x
+rounded x low high =
+    let r = HasVal-round_rat binary64 x low (lin high (reify atom) unfold follows in tt) in
+    let e = fl_error_in_binade binary64 0 x
+        (lin (abs_of_nonneg ℚ_algebra x low & high) (reify atom) unfold follows in tt) in
+    ((r.0, round_rat-fits binary64 x),
+     (lin (r.1 & e) (reify atom) unfold follows in tt,
+      lin (r.1 & e) (reify atom) unfold follows in tt))
+
+diff_units : (a b : Float) → Good a → Good b → Multiple binary64 0 (val a + neg (val b))
+diff_units a b A B = Multiple-add binary64 0 _ _ (val_units binary64 a A.1 A.0)
+    (Multiple-neg binary64 0 _ (val_units binary64 b B.1 B.0))
+
+-- A distance strictly less than one step between finite binary64 words
+-- forces equal values. Positivity of the target excludes a signed-zero tie.
+snap : (x : ℚ) (z : Float) → Good z → 𝟘 < val z → 𝟘 ≤ x → x ≤ bit 1022 →
+    val z < x + bit 1075 → x < val z + bit 1075 → round_rat binary64 x ≡ z
+snap x z Z positive low high left right =
+    let y = round_rat binary64 x in
+    let (Y, near) = rounded x low high in
+    let d = val z + neg (val y) in
+    let equal : val z ≡ val y = elim (zero_or_step binary64 0 d (diff_units z y Z Y)) [
+      | inl eq ↦ lin eq (reify atom) unfold follows in tt
+      | inr gap ↦ elim (abs_cases d) [
+          | inl (_, a) ↦ absurd (left (lin (gap & a & near) (reify atom) unfold follows in tt))
+          | inr (_, a) ↦ absurd (right (lin (gap & a & near) (reify atom) unfold follows in tt))
+        ]
+    ] in
+    sym (same_val binary64 z y Z.1 Y.1 positive equal)
+
+pub window : (x : ℚ) → Cell x →
+    (round_rat binary64 x ≡ subtotal) ×
+    (round_rat binary64 (1 // 2 * x) ≡ single) ×
+    (product weight (round_rat binary64 x) ≡ staged)
+unfolding val
+window x h =
+    let a = snap x subtotal (unfold tests in (tt, tt)) (unfold computes in λ bad. bad)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    let b = snap (1 // 2 * x) single (unfold tests in (tt, tt)) (unfold computes in λ bad. bad)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt)
+        (lin h (reify atom) unfold follows in tt) (lin h (reify atom) unfold follows in tt) in
+    (a, b, rw a refl)
+
+-- A difference of two binary64 values is an integral number of m.
+-- Exclude the gap (m, 2m) rather than losing another quarter-unit.
+at_most_one : (d : ℚ) → Multiple binary64 0 d → d ≤ 5 // 4 * m → d ≤ m
+at_most_one d whole ceiling =
+    let u : Multiple binary64 0 m = (1, 0, unfold computes in ≤_antisymm _ _ tt tt) in
+    let diff = Multiple-add binary64 0 d (neg m) whole (Multiple-neg binary64 0 m u) in
+    elim (zero_or_step binary64 0 _ diff) [
+      | inl eq ↦ lin eq (reify atom) unfold follows in tt
+      | inr gap ↦ elim (abs_cases (d + neg m)) [
+          | inl (_, eq) ↦ lin (gap & eq & ceiling) (reify atom) unfold follows in tt
+          | inr (below, _) ↦ lin below (reify atom) unfold follows in tt
+        ]
+    ]
+
+-- The input to the product is the correctly rounded subtotal. No
+-- hypothesis on the returned term or the result of the rounding is needed.
+pub bound : (x : ℚ) (prior : Float) (r : N.strain_finish_result) →
+    𝟘 ≤ x → x ≤ bit 1022 → N.strain_finish prior weight (round_rat binary64 x) r →
+    Good r.0 × (abs (val r.0 - 1 // 2 * x) ≤ 3 // 4 * m) ×
+    (abs (val r.0 - val (round_rat binary64 (1 // 2 * x))) ≤ m)
+bound x prior r low high post =
+    let s = round_rat binary64 x in
+    let (S, input) = rounded x low high in
+    let q = val weight * val s in
+    let half : val weight ≡ 1 // 2 = unfold val in refl in
+    let first = input & multiple (val s) half & low & high in
+    let small = abs-≤ ℚ_algebra q (bit 1022)
+        (lin first (reify atom) unfold follows in tt)
+        (lin first (reify atom) unfold follows in tt) in
+    let (P, op) = mul_good weight s (unfold tests in (tt, tt)) S
+        (lin small (reify atom) unfold follows in tt) in
+    let term = same_finite r.0 (product weight s) P.0 post.0 in
+    let T : Good r.0 = rw term P in
+    let last = fl_error_in_binade binary64 0 q (lin small (reify atom) unfold follows in tt) in
+    let both = first & last & op in
+    let error = abs-≤ ℚ_algebra (val r.0 - 1 // 2 * x) (3 // 4 * m)
+        (rw term (lin both (reify atom) unfold follows in tt))
+        (rw term (lin both (reify atom) unfold follows in tt)) in
+    let y = round_rat binary64 (1 // 2 * x) in
+    let (Y, direct) = rounded (1 // 2 * x) (lin low (reify atom) unfold follows in tt)
+        (lin high (reify atom) unfold follows in tt) in
+    let facts = both & direct in
+    let upper = at_most_one _ (diff_units r.0 y T Y)
+        (rw term (lin facts (reify atom) unfold follows in tt)) in
+    let lower = at_most_one _ (diff_units y r.0 Y T)
+        (rw term (lin facts (reify atom) unfold follows in tt)) in
+    (T, error, abs-≤ ℚ_algebra _ _ (lin (lower & upper) (reify atom) unfold follows in tt)
+        (lin (lower & upper) (reify atom) unfold follows in tt))
+
+-- The exact subtotal need not be rational. A certified enclosure whose
+-- endpoints round alike is sufficient to apply the bound to a real target.
+pub bracket : (lo hi : ℚ) (x : ℝ) (s prior : Float) (r : N.strain_finish_result) →
+    𝟘 ≤ lo → hi ≤ bit 1022 → rat lo ≤ᵣ x → x ≤ᵣ rat hi →
+    round_rat binary64 lo ≡ s → round_rat binary64 hi ≡ s →
+    N.strain_finish prior weight s r →
+    Rounds binary64 x s ×
+    (rabs (real r.0 -ᵣ rat (1 // 2) *ᵣ x) ≤ᵣ rat (3 // 4 * m))
+unfolding Rounds
+bracket lo hi x s prior r low high lower upper L H post =
+    let between = rat_reflects lo hi (R.lin (lower & upper) (reify atom) unfold R.follows in tt) in
+    let a = bound lo prior r low (lin (between & high) (reify atom) unfold follows in tt)
+        (rw L post) in
+    let b = bound hi prior r (lin (low & between) (reify atom) unfold follows in tt) high
+        (rw H post) in
+    let left = of_abs_le _ _ (lift _ _ _ a.1) in
+    let right = of_abs_le _ _ (lift _ _ _ b.1) in
+    let sides = lower & upper & left & right & R.of_≡ (rat-mul (1 // 2) lo) &
+                R.of_≡ (rat-mul (1 // 2) hi) in
+    ((λ none. none (lo, hi, lower, upper, L, H)),
+     abs_le _ _ (R.lin sides (reify atom) unfold R.follows in tt)
+        (R.lin sides (reify atom) unfold R.follows in tt))
+
+pub real_window : (lo hi : ℚ) (x : ℝ) (prior : Float) (r : N.strain_finish_result) →
+    Cell lo → Cell hi → rat lo ≤ᵣ x → x ≤ᵣ rat hi →
+    N.strain_finish prior weight subtotal r →
+    Rounds binary64 x subtotal × Rounds binary64 (rat (1 // 2) *ᵣ x) single ×
+    (r.0 ≡ staged) × (rabs (real r.0 -ᵣ rat (1 // 2) *ᵣ x) ≤ᵣ rat (3 // 4 * m))
+unfolding Rounds
+real_window lo hi x prior r A B lower upper post =
+    let a = window lo A in
+    let b = window hi B in
+    let (first, err) = bracket lo hi x subtotal prior r
+        (lin A (reify atom) unfold follows in tt) (lin B (reify atom) unfold follows in tt)
+        lower upper a.0 b.0 post in
+    let direct : Rounds binary64 (rat (1 // 2) *ᵣ x) single = λ none.
+        none (1 // 2 * lo, 1 // 2 * hi,
+            rw (rat-mul (1 // 2) lo) (R.lin lower (reify atom) unfold R.follows in tt),
+            rw (rat-mul (1 // 2) hi) (R.lin upper (reify atom) unfold R.follows in tt), a.1, b.1) in
+    (first, direct, same_finite r.0 staged tt post.0, err)
+
+-- Instantiate the real premises. This term is not a correctly rounded
+-- half of the exact subtotal even though the subtotal is correctly rounded.
+pub mismatch :
+    (¬ Rounds binary64 (rat (1 // 2) *ᵣ rat sample) staged) ×
+    (val staged - 1 // 2 * sample ≡ 5 // 8 * m) × (val staged - val single ≡ m)
+unfolding val computes
+mismatch =
+    let x = rat {R = ℝ} sample in
+    let checked = real_window sample sample x zero (staged, staged)
+        interior interior (≤_refl x) (≤_refl x) witness.3 in
+    ((λ bad. false≢true (ap (eq staged) (Rounds-unique binary64 _ single staged checked.1 bad))),
+     ≤_antisymm _ _ tt tt, ≤_antisymm _ _ tt tt)

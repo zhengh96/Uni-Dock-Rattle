@@ -1,0 +1,170 @@
+-- The old curl input range alone cannot establish the projection
+-- precondition. Recover the missing bound from the pair calculation.
+use DockRoundoff.CappedPair as Cap
+from DockRoundoff.CappedPairBounds use ranges
+from DockRoundoff.CappedPairRoundoff use returned
+from DockRoundoff.CappedPairTransfer use unit as curl_unit
+use DockRoundoff.ContactJoin as C
+use DockRoundoff.Electrostatic as E
+from DockRoundoff.Exponential use product, size
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.PairInteraction as I
+from Physics use partial, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, rat_reflects, ℝ_algebra
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+use RattleFloats.Solve.Rat as S
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, inv, leb, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌//◌, ◌≤◌ as ◌≤ᵣ◌
+from reals.Rational.RatFacts use inv-pos, mul-inv_of_pos
+from reals.Rational.RatLaws use leb→≤, total, ℚ_algebra, ≤_antisymm, ≤_trans, ≤→leb
+from reals.Solver.Order use abs-≤
+from std.Bool use Bool, false, false≢true, true
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+-- A counterexample to deriving 4096 from 4352 and curl alone. It is
+-- not claimed to arise from a complete pair.
+pub coarse_counterexample :
+    let g = fin false 17 (pos 8) in
+    Bounded g (nat 4352) × (partial zero g ≡ g) × ¬ (Bounded (partial zero g) (nat 4096))
+unfolding tests val computes
+coarse_counterexample = (((tt, tt), tt), refl, λ small. small.1)
+
+-- This electrostatic call attains the single-term bound 2656 at 1 Å.
+-- Taking the allowed incoming slope 1024 gives 3680 before and after
+-- curl. Reachability of that incoming endpoint by contacts is separate.
+pub charge_extremum :
+    let one = fin false 1 (pos 0) in
+    let two = fin false 1 (pos 1) in
+    let q = fin true 1 (pos 4) in
+    let a = fin true 83 (pos 4) in
+    let s = fin false 1 (pos 10) in
+    let g = fin false 115 (pos 5) in
+    E.Contract one one q zero s (one, zero, one, a, two, a, a, g) ×
+    (val g -ᵣ val s ≡ nat 2656) × (val g ≡ nat 3680) × (partial a g ≡ g)
+unfolding tests val computes
+charge_extremum = ((refl, refl, refl, refl, refl, refl, refl, refl),
+                   ≤_antisymm _ _ tt tt, refl, refl)
+
+abbrev pub before : Q.ℚ
+before = nat 3680 +ᵣ bit 29
+
+abbrev pub after : Q.ℚ
+after = before +ᵣ bit 31
+
+above_six : (x : ℚ) → leb x (nat 6) ≡ false → nat 6 ≤ᵣ x
+above_six x l = total x (nat 6) (λ bad. false≢true (sym l ∙ true_of_T _ (≤→leb x (nat 6) bad)))
+
+inverse : (x : ℚ) → E.right x ≡ true →
+    (Q.abs (inv x) ≤ᵣ Q.𝟙) × (x *ᵣ inv x ≡ Q.𝟙) × (Q.𝟘 ≤ᵣ inv x)
+inverse x h =
+    let low = leb→≤ Q.𝟙 x (T_of_true _ h) in
+    let positive : Q.◌<◌ Q.𝟘 x = S.lin low (reify S.atom) unfold S.follows in tt in
+    let eq = mul-inv_of_pos x positive in
+    let nonneg = total (inv x) Q.𝟘 (inv-pos x positive) in
+    let facts = eq & nonneg & low ✕ nonneg in
+    (abs-≤ ℚ_algebra _ _ (S.lin facts (reify S.atom) unfold S.follows in tt)
+                         (S.lin facts (reify S.atom) unfold S.follows in tt), eq, nonneg)
+
+-- On the ramp, gradient - 2*value/r = 1/2 - 8/r. The nonzero
+-- switch gradient and the maximum inverse radius cannot coincide.
+abbrev factor : ℚ → ℚ
+factor x = E.gradient x -ᵣ (2 // 1) *ᵣ E.applied x *ᵣ inv (E.clamped x)
+
+shape : (x : ℚ) (on lo hi : Bool)
+    → E.right x ≡ on → leb x (nat 6) ≡ lo → leb (nat 8) x ≡ hi
+    → (Q.abs (inv (E.clamped x)) ≤ᵣ Q.𝟙) × (Q.abs (factor x) ≤ᵣ nat 2)
+shape x false true hi h l u = rw (h, l) (unfold computes in (tt, tt))
+shape x false false hi h l u =
+    let low : Q.𝟙 ≤ᵣ x = S.lin (above_six x l) (reify S.atom) unfold S.follows in tt in
+    absurd (false≢true (sym h ∙ true_of_T _ (≤→leb Q.𝟙 x low)))
+shape x true true hi h l u =
+    let (unit, eq, nonneg) = inverse x h in
+    let facts = eq & nonneg & leb→≤ Q.𝟙 x (T_of_true _ h) ✕ nonneg in
+    rw (h, l) (unit, abs-≤ ℚ_algebra _ _
+      (S.lin facts (reify S.atom) unfold S.follows in tt)
+      (S.lin facts (reify S.atom) unfold S.follows in tt))
+shape x true false true h l u =
+    let (unit, _, nonneg) = inverse x h in
+    rw (h, l, u) (unit, abs-≤ ℚ_algebra _ _
+      (S.lin nonneg (reify S.atom) unfold S.follows in tt)
+      (S.lin nonneg (reify S.atom) unfold S.follows in tt))
+shape x true false false h l u =
+    let (unit, eq, nonneg) = inverse x h in
+    let facts = eq & nonneg & above_six x l ✕ nonneg in
+    rw (h, l, u) (unit, abs-≤ ℚ_algebra _ _
+      (S.lin facts (reify S.atom) unfold S.follows in tt)
+      (S.lin facts (reify S.atom) unfold S.follows in tt))
+
+lift : (x m : ℚ) → Q.abs x ≤ᵣ m → abs (rat {R = ℝ} x) ≤ rat m
+lift x m h = rw (← rat-abs ℝ_algebra x) (rat_mono _ _ h)
+
+pub electrostatic_rate : (r f q : Float) → Bounded f (nat 1) → Bounded q (nat 16)
+    → abs (I.rate r f q) ≤ rat (nat 2656)
+electrostatic_rate r f q F Q₀ =
+    let x = val r in
+    let k = inv (E.clamped x) in
+    let u = E.applied x in
+    let (K, A) = shape x _ _ _ refl refl refl in
+    let small = lift k _ K in
+    let scale = lift (83 // 1) (nat 83) (unfold computes in tt) in
+    let weight = product _ _ _ _ (product _ _ _ _ scale (size f _ F)) (size q _ Q₀) in
+    let amplitude = product _ _ _ _ weight (product _ _ _ _ small small) in
+    let bound = product _ _ _ _ amplitude (lift (factor x) _ A) in
+    rw (← rat-mul (2 // 1) u, ← rat-mul ((2 // 1) *ᵣ u) k,
+        ← rat-sub (E.gradient x) ((2 // 1) *ᵣ u *ᵣ k))
+       (lin bound (reify atom) unfold follows in tt)
+
+bounded : (x : Float) (m : ℚ) → Good x → abs (real x) ≤ rat m → Bounded x m
+bounded x m X h = (X, rat_reflects (Q.abs (val x)) m (rw (rat-abs ℝ_algebra (val x)) h))
+
+-- The contact slope is bounded by 1024. Add the electrostatic term,
+-- its rounded accumulation, then the error of the represented curl.
+-- The ideal curl factor has magnitude at most one for either sign.
+pub capped_ranges : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f q : Float) (z : I.Result) (out : Cap.Result)
+    → C.Domain d a b w h t k direction → Bounded f (nat 1) → Bounded q (nat 16)
+    → I.Guarantees d a b w h t k direction hydro aromatic bond r f q z → Cap.Curl z out
+    → Bounded z.1.7 before × Bounded out.1 after
+capped_ranges d a b w h t k direction hydro aromatic bond r f q z out domain F Q₀ p curl =
+    let limits = ranges d a b w h t k direction hydro aromatic bond r f q z domain.6 F Q₀ p in
+    let rate = electrostatic_rate r f q F Q₀ in
+    let initial = of_abs_le _ _ (size _ _ p.2) & of_abs_le _ _ rate & of_abs_le _ _ p.3.4 in
+    let raw : abs (real z.1.7) ≤ rat before =
+        rw (rat-add (nat 3680) (bit 29))
+          (abs_le _ _ (lin initial (reify atom) unfold follows in tt)
+                      (lin initial (reify atom) unfold follows in tt)) in
+    let input = bounded z.1.7 before p.3.0.7 raw in
+    let room : Bounded z.1.7 (nat 8192) =
+        (input.0, ≤_trans (Q.abs (val z.1.7)) before (nat 8192) input.1 (unfold computes in tt)) in
+    let local = returned z.1.6 z.1.7 out.0 out.1 limits.0 room curl.0 curl.1 in
+    let scale = curl_unit (real z.1.6) in
+    let reduced = product _ _ _ _ raw (product _ _ _ _ scale scale) in
+    let facts = of_abs_le _ _ reduced & of_abs_le _ _ local.3 in
+    let final : abs (real out.1) ≤ rat after =
+        rw (rat-add before (bit 31))
+          (abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+                      (lin facts (reify atom) unfold follows in tt)) in
+    (input, bounded out.1 after local.1 final)
+
+-- Supply the exact slope precondition of RadialProjection.Domain.
+pub radial_bound : (d a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (r f q : Float) (z : I.Result) (out : Cap.Result)
+    → C.Domain d a b w h t k direction → Bounded f (nat 1) → Bounded q (nat 16)
+    → I.Guarantees d a b w h t k direction hydro aromatic bond r f q z → Cap.Curl z out
+    → Bounded out.1 (nat 4096)
+radial_bound d a b w h t k direction hydro aromatic bond r f q z out domain F Q₀ p curl =
+    let (_, X) = capped_ranges d a b w h t k direction hydro aromatic bond r f q z out domain F Q₀ p curl in
+    (X.0, ≤_trans (Q.abs (val out.1)) after (nat 4096) X.1 (unfold computes in tt))

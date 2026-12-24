@@ -1,0 +1,43 @@
+-- Explicit donor D-H-A angle after the cosine is represented. The ideal
+-- response saturates at each tie. The derivative there follows the flat side.
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.Switch as Switch
+from Physics use explicit_lo, response, same, slope, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, ◌//◌
+from reals.Rational.RatLaws use ≤_trans
+
+abbrev pub threshold : ℚ
+threshold = neg (6899914909066481 // 9007199254740992)
+
+abbrev pub AngleContract : Float → Float → Float → Type 0
+AngleContract c w g =
+    same w (response c explicit_lo zero) × same g (slope c explicit_lo zero)
+
+pub explicit_angle_error : (c w g : Float)
+    → Bounded c (nat 2) → AngleContract c w g
+    → Switch.Specification (val c) threshold 𝟘 w g
+unfolding tests val computes
+explicit_angle_error c w g C call =
+    let input : Bounded c (nat 8) = (C.0, ≤_trans (abs (val c)) (nat 2) (nat 8) C.1 tt) in
+    let spec = Switch.switch_error c explicit_lo zero input ((tt, tt), tt) ((tt, tt), tt) tt in
+    let v = response c explicit_lo zero in
+    let s = slope c explicit_lo zero in
+    ((λ at_low.
+        let flat = spec.0 at_low in
+        let weight = same_finite w v flat.0.0 call.0 in
+        let partial = same_finite g s flat.1.0 call.1 in
+        rw (weight, partial) flat),
+     (λ at_high.
+        let flat = spec.1 at_high in
+        let weight = same_finite w v flat.0.0 call.0 in
+        let partial = same_finite g s flat.1.0 call.1 in
+        rw (weight, partial) flat),
+     (λ above below.
+        let ramp = spec.2 above below in
+        let weight = same_finite w v ramp.0.0.0 call.0 in
+        let partial = same_finite g s ramp.1.0.0 call.1 in
+        rw (weight, partial) ramp))

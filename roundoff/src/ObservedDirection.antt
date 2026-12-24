@@ -1,0 +1,129 @@
+-- Disjoint donor roles and one saturated ligand cone in the measured rows.
+-- Candidate coordinates and their order are supplied by the topology audit.
+use DockRoundoff.ObservedRow as R
+use DockRoundoff.ObservedPotential as B
+use Physics as P
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float, binary64, div, le, mul, neg, of_bits
+from std.Bool use Bool, cond, true, false, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub Candidate : Type 0
+Candidate = ℕ × R.Point
+
+pub data Route : Type 0 where
+  closed : Route
+  forward : List Candidate → Route
+  reverse : List Candidate → Route
+  rotor : Candidate → Route
+
+abbrev Signal : Type 0
+Signal = Float × R.Point × R.Side
+
+abbrev zeros : R.Point
+zeros = (P.zero, P.zero, P.zero)
+
+abbrev dot : R.Point → R.Point → Float
+dot a b = P.dot3 a.0 a.1 a.2 b.0 b.1 b.2
+
+abbrev ray : R.Point → R.Point → Float × R.Point
+ray a b =
+    let r = P.radius (P.distance2 a.0 a.1 a.2 b.0 b.1 b.2) in
+    let f = P.radial_axis r (P.radial_factor r P.unit) in
+    (r, (f (P.diff a.0 b.0), f (P.diff a.1 b.1), f (P.diff a.2 b.2)))
+
+abbrev tangent : Float → Float → R.Point → R.Point → R.Point
+tangent r c u v =
+    let f = P.tangent (P.tangent_gain r) c in
+    (f u.0 v.0, f u.1 v.1, f u.2 v.2)
+
+abbrev balance : R.Point → R.Point → R.Point
+balance x y = (P.balanced x.0 y.0, P.balanced x.1 y.1, P.balanced x.2 y.2)
+
+abbrev sample : Bool → R.Point → R.Point → Candidate → Signal
+sample ligand d a k =
+    let l = ray d k.1 in let r = ray a k.1 in
+    let short = P.ray_short l.0 r.0 in
+    let c = P.choose short P.zero (dot l.1 r.1) in
+    let w = P.choose short P.zero (P.response c P.explicit_lo P.zero) in
+    let flat = P.angle_flat (P.choose short P.zero (P.slope c P.explicit_lo P.zero)) in
+    let x = cond flat zeros (tangent l.0 c l.1 r.1) in
+    let y = cond flat zeros (tangent r.0 c r.1 l.1) in
+    let h = cond flat zeros (balance x y) in
+    (w, cond ligand x y, cond ligand (R.attached k.0 h) R.absent)
+
+abbrev scan : Bool → R.Point → R.Point → Signal → List Candidate → Signal
+scan ligand d a best [] = best
+scan ligand d a best (k ∷ ks) =
+    let next = sample ligand d a k in
+    scan ligand d a (cond (P.below best.0 next.0) next best) ks
+
+abbrev times : Float → Float → Float
+times = mul binary64
+
+abbrev cross : R.Point → R.Point → R.Point
+cross u v =
+    (P.diff (times u.1 v.2) (times u.2 v.1),
+     P.diff (times u.2 v.0) (times u.0 v.2),
+     P.diff (times u.0 v.1) (times u.1 v.0))
+
+abbrev saturated : R.Point → R.Point → R.Point → Bool
+saturated d x a =
+    let l = ray x d in let r = ray a d in
+    let n = cross l.1 r.1 in
+    let t = P.radius (dot n n) in let u = dot l.1 r.1 in
+    let c = of_bits binary64 13823056986573920589 in
+    let s = P.radius (P.diff P.unit (times c c)) in
+    let z = P.diff P.unit (times r.0 (P.accumulate (times c u) (times s t))) in
+    let y = times r.0 (P.diff (times c t) (times s u)) in
+    let h = P.accumulate (times z z) (times y y) in
+    let w = div binary64 (neg z) (times (neg P.explicit_lo) (P.radius h)) in
+    not (P.ray_short l.0 r.0) && P.below z P.zero &&
+    le (of_bits binary64 4427486594234968593) h && le P.unit w
+
+abbrev nonempty : List Candidate → Bool
+nonempty [] = false
+nonempty (k ∷ ks) = true
+
+abbrev pub permits : Route → Bool → Bool → Bool → R.Point → R.Point → Bool
+permits closed active l r p q = not active
+permits (forward xs) active l r p q = active && l && not r && nonempty xs
+permits (reverse xs) active l r p q = active && not l && r && nonempty xs
+permits (rotor k) active l r p q = active && l && not r && saturated p k.1 q
+
+abbrev valid : Route → B.Packet → R.Hit → Bool
+valid path a h =
+    let l = a.left in let r = a.right in
+    let bond = P.complementary l.3 l.4 r.3 r.4 in
+    let active = P.angle_enabled true bond h.call.range (P.accumulate l.0 r.0) in
+    permits path active (l.3 && r.4) (r.3 && l.4) h.call.p h.call.q
+
+abbrev pub signal : Route → R.Point → R.Point → Signal
+signal closed p q = (P.unit, zeros, R.absent)
+signal (forward xs) p q = scan true p q (P.zero, zeros, R.absent) xs
+signal (reverse xs) p q = scan false q p (P.zero, zeros, R.absent) xs
+signal (rotor k) p q = (P.unit, zeros, R.attached k.0 zeros)
+
+abbrev pub Directed : Route → B.Packet → R.Hit → Type 0
+Directed path a h =
+    valid path a h ≡ true ×
+    signal path h.call.p h.call.q ≡ (a.direction, h.call.tangent, h.call.side)
+
+abbrev pub Covered : List Route → List B.Packet → List R.Hit → Type 0
+Covered [] [] [] = Unit
+Covered [] [] (h ∷ hs) = ⊥
+Covered [] (a ∷ xs) hs = ⊥
+Covered (d ∷ ds) [] hs = ⊥
+Covered (d ∷ ds) (a ∷ xs) [] = ⊥
+Covered (d ∷ ds) (a ∷ xs) (h ∷ hs) = Directed d a h × Covered ds xs hs
+
+pub joined : (ds : List Route) (xs : List B.Packet) (s : R.State) (hs : List R.Hit)
+    (t : R.State) (i : ℕ) (out : R.Field) →
+    Covered ds xs hs → B.Aligned xs hs → R.Trace s hs t →
+    R.present i t.2 ≡ true → R.commit i t ≡ out →
+    Covered ds xs hs × B.Aligned xs hs ×
+    R.run s (B.rebuild xs hs) ≡ t × R.commit i (R.run s (B.rebuild xs hs)) ≡ out
+joined ds xs s hs t i out checks pairs trace ok done =
+    let result = B.complete xs s hs t i out pairs trace ok done in
+    (checks, pairs, result.0, result.1)

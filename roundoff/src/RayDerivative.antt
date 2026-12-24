@@ -1,0 +1,95 @@
+-- Identify the signed targets in the three RayRows columns with the rows
+-- of the differential. The arguments l and r are squared lengths.
+from DockAnalysis.Displacement use offset
+use DockAnalysis.ExplicitDifferential as E
+from DockAnalysis.Geometry use Vector, dot
+use DockRoundoff.DirectionMargin as D
+use DockRoundoff.GradientNative as N
+from DockRoundoff.RayGain use gain
+use DockRoundoff.RayRows as R
+from DockRoundoff.RayTransfer use axis
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use ℝ_algebra
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from reals.Analysis.Sqrt use inv_sqrt
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, neg, rat, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from reals.Field.FieldLaws use algebra, fold-rat, mul_comm, reify
+from reals.Rational.Rat use ℚ
+from reals.Solver.Linear use over
+from reals.Solver.Order use neg-neg
+from reals.Solver.Poly use alike
+from reals.Solver.Ring use rat-neg, ring
+from std.Path use ap, ap₂, subst, ◌∙◌, ◌≡◌
+
+abbrev pub reference : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → E.Rows
+reference l r a b c x y z =
+    E.rows (rat D.gain) (inv_sqrt l) (inv_sqrt r) (rat a, rat b, rat c) (rat x, rat y, rat z)
+
+-- The two specifications multiply the inverse length on opposite sides.
+pub aligned : (q a b c : ℚ) → (axis q a, axis q b, axis q c) ≡
+    E.scale (inv_sqrt q) (rat a, rat b, rat c)
+aligned q a b c = λ i. (mul_comm (rat a) (inv_sqrt q) i,
+                        mul_comm (rat b) (inv_sqrt q) i,
+                        mul_comm (rat c) (inv_sqrt q) i)
+
+signed : (q : ℚ) → gain q ≡ neg (rat D.gain * inv_sqrt q)
+signed q = ap (λ k. k * inv_sqrt q) (rat-neg ℝ_algebra D.gain) ∙
+           move (rat D.gain) (inv_sqrt q)
+  where
+    move : (k i : ℝ) → neg k * i ≡ neg (k * i)
+    move = over (algebra ℝ) 2 _ λ ρ. simp (reify, fold-rat ρ) (ring _ _ _ _ unfold alike in tt)
+
+abbrev projected : ℝ → ℝ → Vector → Vector → E.Rows
+projected p k u v =
+    let t = dot u v in
+    let d = E.scale p (offset v (E.scale t u)) in
+    let a = E.scale k (offset u (E.scale t v)) in
+    (d, E.balance d a, a)
+
+same_rows : (l r a b c x y z : ℚ) →
+    projected (gain l) (gain r) (axis l a, axis l b, axis l c) (axis r x, axis r y, axis r z)
+        ≡ reference l r a b c x y z
+same_rows l r a b c x y z =
+    let u : Vector = (axis l a, axis l b, axis l c) in
+    let v : Vector = (axis r x, axis r y, axis r z) in
+    let k = rat {R = ℝ} D.gain in
+    ap₂ (λ p q. projected p q u v) (signed l) (signed r) ∙
+    ap₂ (projected (neg (k * inv_sqrt l)) (neg (k * inv_sqrt r))) (aligned l a b c) (aligned r x y z)
+
+abbrev pub Column : Float → Float → Float → ℝ → ℝ → ℝ → Type 0
+Column d h a D H A =
+    (abs (rat (val d) - D) ≤ rat (bit 11) + rat (bit 26)) ×
+    (abs (rat (val h) - H) ≤ rat (bit 10) + rat (bit 24)) ×
+    (abs (rat (val a) - A) ≤ rat (bit 11) + rat (bit 26))
+
+abbrev pub Bounds : N.explicit_tangent_result → E.Rows → Type 0
+Bounds out ref =
+    Column out.2.0 out.3.0 out.4.0 ref.0.0 ref.1.0 ref.2.0 ×
+    Column out.2.1 out.3.1 out.4.1 ref.0.1 ref.1.1 ref.2.1 ×
+    Column out.2.2 out.3.2 out.4.2 ref.0.2 ref.1.2 ref.2.2
+
+column : (l r : ℚ) (t x y : ℝ) (d h a : Float) → R.Rows l r t x y d h a →
+    let D = gain l * (y - t * x) in let A = gain r * (x - t * y) in
+    Column d h a D (neg (D + A)) A
+column l r t x y d h a row =
+    let D = gain l * (y - t * x) in let A = gain r * (x - t * y) in
+    (row.0, rw (neg-neg ℝ_algebra (D + A)) row.1, row.2)
+
+pub from_rows : (l r a b c x y z : ℚ) (out : N.explicit_tangent_result) →
+    let t = dot (axis l a, axis l b, axis l c) (axis r x, axis r y, axis r z) in
+    R.Rows l r t (axis l a) (axis r x) out.2.0 out.3.0 out.4.0 →
+    R.Rows l r t (axis l b) (axis r y) out.2.1 out.3.1 out.4.1 →
+    R.Rows l r t (axis l c) (axis r z) out.2.2 out.3.2 out.4.2 →
+    Bounds out (reference l r a b c x y z)
+from_rows l r a b c x y z out X Y Z =
+    let u : Vector = (axis l a, axis l b, axis l c) in
+    let v : Vector = (axis r x, axis r y, axis r z) in
+    let t = dot u v in
+    let cols : Bounds out (projected (gain l) (gain r) u v) =
+        (column l r t u.0 v.0 out.2.0 out.3.0 out.4.0 X,
+         column l r t u.1 v.1 out.2.1 out.3.1 out.4.1 Y,
+         column l r t u.2 v.2 out.2.2 out.3.2 out.4.2 Z) in
+    subst (Bounds out) (same_rows l r a b c x y z) cols

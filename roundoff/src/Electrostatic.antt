@@ -1,0 +1,245 @@
+-- Six quantities and two totals, all taken from the actual result tuple.
+from DockRoundoff.Cap use Within
+from DockRoundoff.ElectrostaticMix use Amplitude, Decay, Estimates, Signal, computed_decay, mixed
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.Switch as Switch
+from Physics use
+    elec_amplitude, elec_component, elec_decay, elec_energy, elec_hi, elec_lo,
+    elec_radial, elec_radius, response, same, slope, zero
+from RattleFloats.Ieee use Float, fin, lt
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.FloatOps use lt_iff
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as absℝ, rat, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Rat use abs, computes, inv, leb, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, total, ℚ_algebra, ≤_antisymm, ≤→leb
+from reals.Solver.Order use abs-≤
+from std.Bool use Bool, cond, false, false≢true, not, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float × Float × Float × Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Float → Float → Result → Type 0
+Contract r w q e s result =
+    same result.0 (response r elec_lo elec_hi) ×
+    same result.1 (slope r elec_lo elec_hi) ×
+    same result.2 (elec_radius r) ×
+    same result.3 (elec_amplitude w q result.2) ×
+    same result.4 (elec_decay r result.0 result.2) ×
+    same result.5 (elec_component result.3 result.0) ×
+    same result.6 (elec_energy e result.5) ×
+    same result.7 (elec_radial s result.3 result.1 result.4)
+
+abbrev one : Float
+one = fin false 1 (pos 0)
+
+-- With unit weights the lower neighbour has zero slope, whereas at
+-- exactly 1 Å the right-hand contribution is -166.
+pub clamp_tie :
+    let at = fin false 83 (pos 0) in
+    let below = fin false 9007199254740991 (negsuc 52) in
+    Contract below one one zero zero (one, zero, one, at, zero, at, at, zero) ×
+    Contract one one one zero zero
+        (one, zero, one, at, fin false 1 (pos 1), at, at, fin true 83 (pos 1))
+clamp_tie = ((refl, refl, refl, refl, refl, refl, refl, refl),
+             (refl, refl, refl, refl, refl, refl, refl, refl))
+
+-- At the start of the switch the inverse-square derivative still
+-- contributes although the derivative of the switch itself is zero.
+pub switch_knots :
+    (response elec_lo elec_lo elec_hi ≡ one) × (slope elec_lo elec_lo elec_hi ≡ zero) ×
+    (elec_decay elec_lo one elec_lo ≡ fin false 6004799503160661 (negsuc 53)) ×
+    (response elec_hi elec_lo elec_hi ≡ zero) × (slope elec_hi elec_lo elec_hi ≡ zero) ×
+    (elec_decay elec_hi zero elec_hi ≡ zero)
+switch_knots = (refl, refl, refl, refl, refl, refl)
+
+abbrev pub Radius : Float → Type 0
+Radius r = Bounded r (nat 8) × (𝟘 ≤ val r)
+
+-- Independent rational reference at the supplied radius. Include 1 Å
+-- in the inverse-square branch and both switch endpoints in the flats.
+abbrev pub right : ℚ → Bool
+right r = leb 𝟙 r
+
+abbrev pub clamped : ℚ → ℚ
+clamped r = cond (right r) r 𝟙
+
+abbrev pub value : ℚ → ℚ
+value r = cond (leb r (nat 6)) 𝟙 (cond (leb (nat 8) r) 𝟘 ((nat 8 - r) * (1 // 2)))
+
+abbrev pub gradient : ℚ → ℚ
+gradient r = cond (leb r (nat 6)) 𝟘 (cond (leb (nat 8) r) 𝟘 (neg (1 // 2)))
+
+abbrev pub applied : ℚ → ℚ
+applied r = cond (right r) (value r) 𝟘
+
+no : (x y : ℚ) → leb x y ≡ false → y < x
+no x y h bad = false≢true (sym h ∙ true_of_T _ (≤→leb x y bad))
+
+opposite : (r : Float) (l h : Bool) → Good r
+    → lt r one ≡ l → right (val r) ≡ h → l ≡ not h
+unfolding tests val
+opposite r true true R a b =
+    absurd ((lt_iff r one R.0 tt).0 (T_of_true _ a) (leb→≤ 𝟙 (val r) (T_of_true _ b)))
+opposite r true false R a b = refl
+opposite r false true R a b = refl
+opposite r false false R a b =
+    absurd (false≢true (sym a ∙ true_of_T _ ((lt_iff r one R.0 tt).1 (no 𝟙 (val r) b))))
+
+clamp : (r : Float) (on : Bool) → Radius r → right (val r) ≡ on
+    → let c = elec_radius r in
+      Bounded c (nat 8) × (𝟙 ≤ val c) × (val c ≡ clamped (val r)) ×
+      ((v : Float) → elec_decay r v c ≡ computed_decay (cond on v zero) c)
+unfolding tests val computes
+clamp r true R h =
+    let p = opposite r _ true R.0.0 refl h in
+    rw p (R.0, leb→≤ 𝟙 (val r) (T_of_true _ h), rw h refl, λ v. refl)
+clamp r false R h =
+    let p = opposite r _ false R.0.0 refl h in
+    rw p (((tt, tt), tt), tt, rw h refl, λ v. refl)
+
+minus_self : (q : ℚ) → q - q ≡ 𝟘
+minus_self q = ring (reify atom) unfold alike in tt
+
+exact : (x : Float) (q : ℚ) → Good x → val x ≡ q → abs q ≤ nat 1 → Signal x q
+exact x q X eq bound =
+    (bound, (X, rw (eq, minus_self q) (unfold computes in tt)))
+
+signals : (u : ℚ) (v g : Float) (l h : Bool)
+    → Switch.Specification u (nat 6) (nat 8) v g
+    → leb u (nat 6) ≡ l → leb (nat 8) u ≡ h
+    → Signal v (value u) × Signal g (gradient u)
+signals u v g true h t lo hi =
+    let (V, G, a, b) = t.0 (leb→≤ _ _ (T_of_true _ lo)) in
+    rw lo (exact v 𝟙 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false true t lo hi =
+    let (V, G, a, b) = t.1 (leb→≤ _ _ (T_of_true _ hi)) in
+    rw (lo, hi) (exact v 𝟘 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false false t lo hi =
+    let low = no _ _ lo in
+    let high = no _ _ hi in
+    let range = total _ _ low & total _ _ high in
+    let bound = abs-≤ ℚ_algebra ((nat 8 - u) * (1 // 2)) (nat 1)
+        (lin range (reify atom) unfold follows in tt) (lin range (reify atom) unfold follows in tt) in
+    let (p, q) = t.2 low high in
+    let half : inv (nat 8 - nat 6) ≡ 1 // 2 =
+        ≤_antisymm _ _ (unfold computes in tt) (unfold computes in tt) in
+    rw (lo, hi)
+      ((bound, subst (λ z. Within v ((nat 8 - u) * z) (bit 42)) half p),
+       (unfold computes in tt, subst (λ z. Within g (neg z) (bit 42)) half q))
+
+switch : (r : Float) → Radius r
+    → Signal (response r elec_lo elec_hi) (value (val r))
+      × Signal (slope r elec_lo elec_hi) (gradient (val r))
+unfolding tests val computes
+switch r R =
+    let ok = Switch.switch_error r elec_lo elec_hi R.0 ((tt, tt), tt) ((tt, tt), tt) tt in
+    signals (val r) _ _ (leb (val r) (nat 6)) (leb (nat 8) (val r)) ok refl refl
+
+enabled : (on : Bool) (v : Float) (V : ℚ) → Signal v V → Signal (cond on v zero) (cond on V 𝟘)
+unfolding tests val computes
+enabled true v V h = h
+enabled false v V h = (tt, ((tt, tt), tt))
+
+abbrev pub Exact : Float → Float → Float → Float → Float → Result → Type 0
+Exact r w q e s t =
+    Good t.0 × Good t.1 × Good t.2 × Good t.3 × Good t.4 × Good t.5 × Good t.6 × Good t.7 ×
+    (t.0 ≡ response r elec_lo elec_hi) × (t.1 ≡ slope r elec_lo elec_hi) ×
+    (t.2 ≡ elec_radius r) × (t.3 ≡ elec_amplitude w q t.2) ×
+    (t.4 ≡ elec_decay r t.0 t.2) × (t.5 ≡ elec_component t.3 t.0) ×
+    (t.6 ≡ elec_energy e t.5) × (t.7 ≡ elec_radial s t.3 t.1 t.4)
+
+-- The exact reference uses the supplied binary64 radius. Moving a
+-- coordinate can change the selected branch at 1, 6 or 8 Å.
+abbrev pub Errors : Float → Float → Float → Float → Float → Result → Type 1
+Errors r w q e s t =
+    let u = val r in
+    let v : ℝ = rat (value u) in
+    let g : ℝ = rat (gradient u) in
+    let k : ℝ = rat (inv (clamped u)) in
+    let a = rat (83 // 1) *ℝ real w *ℝ real q *ℝ (k *ℝ k) in
+    let z = rat (2 // 1) *ℝ rat (applied u) *ℝ k in
+    (absℝ (real t.0 -ℝ v) ≤ℝ rat (bit 42)) ×
+    (absℝ (real t.1 -ℝ g) ≤ℝ rat (bit 42)) ×
+    (real t.2 ≡ rat (clamped u)) ×
+    (absℝ (real t.3 -ℝ a) ≤ℝ rat (bit 36)) ×
+    (absℝ (real t.4 -ℝ z) ≤ℝ rat (bit 40)) ×
+    (absℝ (real t.5 -ℝ a *ℝ v) ≤ℝ rat (bit 31)) ×
+    (absℝ (real t.6 -ℝ (real e +ℝ a *ℝ v)) ≤ℝ rat (bit 31)) ×
+    (absℝ (real t.7 -ℝ (real s +ℝ a *ℝ (g -ℝ z))) ≤ℝ rat (bit 29))
+
+lift : (r w q e s : Float) (t : Result)
+    → Signal t.0 (value (val r)) → Signal t.1 (gradient (val r))
+    → val t.2 ≡ clamped (val r)
+    → Estimates w q e s (clamped (val r)) (value (val r)) (gradient (val r)) (applied (val r))
+        t.3 t.4 t.5 t.6 t.7
+    → Errors r w q e s t
+lift r w q e s t x y eq est =
+    let v = value (val r) in
+    let g = gradient (val r) in
+    let u = applied (val r) in
+    let c = clamped (val r) in
+    let k = inv c in
+    let a = Amplitude w q c in
+    let z = Decay u c in
+    rw (← rat-mul (83 // 1) (val w), ← rat-mul ((83 // 1) * val w) (val q),
+        ← rat-mul k k, ← rat-mul ((83 // 1) * val w * val q) (k * k),
+        ← rat-mul (2 // 1) u, ← rat-mul ((2 // 1) * u) k,
+        ← rat-mul a v, ← rat-add (val e) (a * v),
+        ← rat-sub g z, ← rat-mul a (g - z), ← rat-add (val s) (a * (g - z)))
+      (lift_error t.0 v (bit 42) x.1, lift_error t.1 g (bit 42) y.1, ap (rat {R = ℝ}) eq,
+       lift_error t.3 a (bit 36) est.0, lift_error t.4 z (bit 40) est.1,
+       lift_error t.5 (a * v) (bit 31) est.2, lift_error t.6 (val e + a * v) (bit 31) est.3,
+       lift_error t.7 (val s + a * (g - z)) (bit 29) est.4)
+
+-- Recover exact equality from each same clause only after deriving
+-- finiteness. Thread the returned slots through the remaining operations.
+pub electrostatic_return : (r w q e s : Float) (result : Result)
+    → Radius r → Bounded w (nat 1) → Bounded q (nat 16)
+    → Bounded e (nat 256) → Bounded s (nat 1024)
+    → Contract r w q e s result
+    → Exact r w q e s result × Errors r w q e s result
+electrostatic_return r w q e s result R W Q E S h =
+    let V = value (val r) in
+    let G = gradient (val r) in
+    let U = applied (val r) in
+    let on = right (val r) in
+    let (x, y) = switch r R in
+    let (C, low, cval, actual) = clamp r on R refl in
+    let v = same_finite result.0 (response r elec_lo elec_hi) x.1.0.0 h.0 in
+    let g = same_finite result.1 (slope r elec_lo elec_hi) y.1.0.0 h.1 in
+    let c = same_finite result.2 (elec_radius r) C.0.0 h.2 in
+    let eq = ap val c ∙ cval in
+    let C' = subst (λ t. Bounded t (nat 8)) (sym c) C in
+    let l : 𝟙 ≤ val result.2 = rw c low in
+    let X = subst (λ t. Signal t V) (sym v) x in
+    let Y = subst (λ t. Signal t G) (sym g) y in
+    let u = cond on result.0 zero in
+    let z₀ : elec_decay r result.0 result.2 ≡ computed_decay u result.2 = rw c (actual result.0) in
+    let raw = mixed w q e s result.2 result.0 result.1 u V G U W Q E S C' l X Y
+        (enabled on result.0 V X) in
+    let a = same_finite result.3 (elec_amplitude w q result.2) raw.0.0.0 h.3 in
+    let z = same_finite result.4 (elec_decay r result.0 result.2) (rw z₀ raw.1.0.0) h.4 in
+    let decay = z ∙ z₀ in
+    let p = same_finite result.5 (elec_component result.3 result.0) (rw a raw.2.0.0) h.5 in
+    let term = p ∙ ap (λ b. elec_component b result.0) a in
+    let t = same_finite result.6 (elec_energy e result.5) (rw term raw.3.0.0) h.6 in
+    let energy = t ∙ ap (elec_energy e) term in
+    let d = same_finite result.7 (elec_radial s result.3 result.1 result.4)
+        (rw (a, decay) raw.4.0.0) h.7 in
+    let final : Estimates w q e s (clamped (val r)) V G U result.3 result.4 result.5 result.6 result.7 =
+        rw (← eq, d, energy, term, a, decay) raw in
+    ((X.1.0, Y.1.0, C'.0, final.0.0, final.1.0, final.2.0, final.3.0, final.4.0, v, g, c, a, z, p, t, d),
+     lift r w q e s result X Y eq final)

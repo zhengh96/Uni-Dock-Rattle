@@ -1,0 +1,83 @@
+-- Inner sphere of the placement score. The outer predicate is word_contact.
+from Prim.Native.Nat use ◌+◌ as ◌+ₙ◌, ◌*◌ as ◌*ₙ◌
+from DockRoundoff.Band use choose, resolve
+from DockRoundoff.Bins use embed, pass_negative, put, put_value
+from DockRoundoff.Buffer use axis_width, blank, blank_cap, blank_value, blank_width, put_width, width
+from DockRoundoff.Carry use Neg, StepOK, base, pass, safe_pass, value
+from DockRoundoff.Envelope use Envelope
+from DockRoundoff.Expansion use Axis, Encodes, apply_axis, axis_value, scale, sq
+from DockRoundoff.Limits use PairOK, axis_bound, cap_safe, grow
+from Physics use cavity_hi, cavity_lo, inner_no, inner_yes
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use val_strict
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from reals.Rational.Rat use computes, ℚ, 𝟘, ◌+◌, ◌-◌, ◌*◌, ◌//◌, ◌<◌
+from reals.Rational.RatLaws use ≤_antisymm
+from std.Bool use true
+from std.List use List
+from std.Path use ◌∙◌, ◌≡◌
+
+abbrev origin : List ℤ
+origin = put 82 (negsuc 802815) (blank 161)
+
+abbrev pub inner_bins : Axis → Axis → Axis → List ℤ
+inner_bins x y z = apply_axis z (apply_axis y (apply_axis x origin))
+
+pub inner_value : (x y z : Axis) (a b c : ℚ) → Encodes x a → Encodes y b → Encodes z c
+    → embed (value (inner_bins x y z)) ≡ sq scale * (sq a + sq b + sq c - 49 // 4)
+inner_value x y z a b c X Y Z =
+    rw (axis_value z (apply_axis y (apply_axis x origin)), axis_value y (apply_axis x origin),
+        axis_value x origin, put_value 82 (negsuc 802815) (blank 161), blank_value 161, X, Y, Z)
+        (ring (reify atom) unfold alike in tt)
+
+pub inner_safe : (x y z : Axis) → PairOK x → PairOK y → PairOK z
+    → (width (inner_bins x y z) ≡ 161) × StepOK (pos 0) (inner_bins x y z)
+inner_safe x y z X Y Z =
+    let w = blank_width 161 in
+    let begin = put_width 82 (negsuc 802815) (blank 161) (omega w) ∙ w in
+    let p = axis_width x origin X begin in
+    let q = axis_width y (apply_axis x origin) Y p in
+    let c = 36 *ₙ base *ₙ base in
+    let init = grow 82 (negsuc 802815) (blank 161) 0 4194304 omega (blank_cap 161) in
+    let first = axis_bound x origin 4194304 X init in
+    let second = axis_bound y (apply_axis x origin) (4194304 +ₙ c) Y first in
+    let bound = axis_bound z (apply_axis y (apply_axis x origin)) (4194304 +ₙ c +ₙ c) Z second in
+    (axis_width z (apply_axis y (apply_axis x origin)) Z q,
+     safe_pass (pos 0) (inner_bins x y z) omega (cap_safe _ bound))
+
+pub inside_35 : (x y z : Axis) (a b c : ℚ) → Encodes x a → Encodes y b → Encodes z c
+    → let hit = Neg (pass (pos 0) (inner_bins x y z)) in
+      let near = sq a + sq b + sq c < 49 // 4 in (hit → near) × (near → hit)
+inside_35 x y z a b c X Y Z =
+    let end = pass_negative (inner_bins x y z) in
+    let eq = inner_value x y z a b c X Y Z in
+    let smaller : embed (value (inner_bins x y z)) < 𝟘 → sq a + sq b + sq c < 49 // 4 =
+        rw eq (λ h. lin h (reify atom) unfold follows in tt) in
+    let negative : sq a + sq b + sq c < 49 // 4 → embed (value (inner_bins x y z)) < 𝟘 =
+        rw eq (λ h. lin h (reify atom) unfold follows in tt) in
+    (λ h. smaller (end.0 h), λ h. end.1 (negative h))
+
+inner_lower : val cavity_lo ≡ 49 // 4 - bit 40
+unfolding val computes
+inner_lower = ≤_antisymm _ _ tt tt
+
+inner_upper : val cavity_hi ≡ 49 // 4 + bit 40
+unfolding val computes
+inner_upper = ≤_antisymm _ _ tt tt
+
+pub inner_filter : (s : Float) (q : ℚ) (fallback : Type 0)
+    → IsFinite s → Envelope q (val s) (bit 49) (bit 95)
+    → (fallback → q < 49 // 4) → (q < 49 // 4 → fallback)
+    → let hit = choose (inner_yes s) (inner_no s) fallback in
+      (hit → q < 49 // 4) × (q < 49 // 4 → hit)
+inner_filter s q fallback finite env forward back =
+    let inside : inner_yes s ≡ true → q < 49 // 4 = λ h.
+        let lt : val s < 49 // 4 - bit 40 = rw (← inner_lower) (val_strict s cavity_lo finite tt h) in
+        lin (env & lt) (reify atom) unfold follows in tt in
+    let outside : inner_no s ≡ true → ¬ (q < 49 // 4) = λ h small.
+        let gt : 49 // 4 + bit 40 < val s = rw (← inner_upper) (val_strict cavity_hi s tt finite h) in
+        small (lin (env & gt) (reify atom) unfold follows in tt) in
+    resolve (inner_yes s) (inner_no s) fallback _ inside outside forward back

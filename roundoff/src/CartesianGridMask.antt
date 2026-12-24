@@ -1,0 +1,97 @@
+-- input.rs visits every original receptor position once. The Bool is
+-- the result of Pocket::contains_receptor for this position.
+from Prim.Native.Nat use ℕ, suc
+use DockRoundoff.CartesianGridBatch as P
+use DockRoundoff.CartesianGridFallback as K
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridOrder as O
+use DockRoundoff.CartesianGridPush as U
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ⊎_elim
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Atom : Type 0
+Atom = ℕ × Bool
+
+abbrev pub keep : Atom → Bool
+keep a = not (eqb a.0 0) && a.1
+
+abbrev pub mask : List Atom → List Bool
+mask [] = []
+mask (a ∷ rest) = keep a ∷ mask rest
+
+abbrev pub enumerate : ℕ → List Atom → F.Update
+enumerate i [] js = js
+enumerate i (a ∷ rest) js =
+    enumerate (suc i) rest (cond (keep a) (U.push i js) js)
+
+step : (i : ℕ) (js : F.Bucket) (b : Bool) (bs : List Bool)
+    → cond b (U.push i js) js ++ I.indices (suc i) bs ≡ js ++ I.indices i (b ∷ bs)
+step i js false bs = refl
+step i js true bs = append_assoc js (i ∷ []) (I.indices (suc i) bs)
+
+pub roster : (i : ℕ) (atoms : List Atom) (js : F.Bucket)
+    → enumerate i atoms js ≡ js ++ I.indices i (mask atoms)
+roster i [] js = sym (append-nil js)
+roster i (a ∷ rest) js =
+    roster (suc i) rest (cond (keep a) (U.push i js) js) ∙ step i js (keep a) (mask rest)
+
+abbrev pub heavy : List Atom → F.Bucket
+heavy atoms = enumerate 0 atoms []
+
+pub positions : (atoms : List Atom) → heavy atoms ≡ I.indices 0 (mask atoms)
+positions atoms = roster 0 atoms []
+
+pub distinct : (atoms : List Atom) → I.Distinct (heavy atoms)
+distinct atoms = subst (λ js. I.Distinct js) (sym (positions atoms)) (I.indices_distinct 0 (mask atoms))
+
+keep_member : (c : R.Choice) (j k : ℕ) (us vs : F.Bucket)
+    → (I.Has k us → I.Has k vs) → I.Has k (O.keep c j us) → I.Has k (j ∷ vs)
+keep_member R.visit j k us vs tail member = ⊎_elim inl (λ h. inr (tail h)) member
+keep_member (R.prune x y z) j k us vs tail member = inr (tail member)
+
+pub source : (f : ℕ → R.Choice) (js : F.Bucket) (k : ℕ)
+    → I.Has k (O.selected f js) → I.Has k js
+source f [] k member = absurd member
+source f (j ∷ js) k member =
+    keep_member (f j) j k (O.selected f js) js (source f js k) member
+
+keep_distinct : (c : R.Choice) (j : ℕ) (js : F.Bucket)
+    → ¬ I.Has j js → I.Distinct js → I.Distinct (O.keep c j js)
+keep_distinct R.visit j js fresh rest = (fresh, rest)
+keep_distinct (R.prune x y z) j js fresh rest = rest
+
+pub stable_distinct : (f : ℕ → R.Choice) (js : F.Bucket)
+    → I.Distinct js → I.Distinct (O.selected f js)
+stable_distinct f [] ok = tt
+stable_distinct f (j ∷ js) ok =
+    keep_distinct (f j) j (O.selected f js) (λ h. ok.0 (source f js j h))
+        (stable_distinct f js ok.1)
+
+-- A repeated input index is preserved by the generic bucket proof.
+-- The concrete one-pass enumeration supplies the missing uniqueness.
+pub bucket_distinct : (s : D.Source) (atoms : List Atom) (i : ℕ)
+    → I.Distinct (K.result s (heavy atoms) i).0
+bucket_distinct s atoms i =
+    let js = heavy atoms in
+    let d = D.layout s js in
+    let order = O.lookup_order (D.shape s) d i js (D.query_inside s js i) in
+    subst (λ us. I.Distinct us) (sym order)
+        (stable_distinct (λ j. W.choose d (i, j)) js (distinct atoms))
+
+pub observed_mask : (m : R.Model) (s : D.Source) (atoms : List Atom) (i : ℕ)
+    → V.Evidence m s (heavy atoms) i
+    → P.Observed (R.batch m R.scan (I.row i (K.result s (heavy atoms) i).0))
+          (I.selected (R.narrow m) (I.row i (I.indices 0 (mask atoms))))
+observed_mask m s atoms i evidence =
+    let js = heavy atoms in
+    let ps = R.batch m R.scan (I.row i (K.result s js i).0) in
+    subst (λ us. P.Observed ps (I.selected (R.narrow m) (I.row i us))) (positions atoms)
+        (V.routed m s js i evidence).1

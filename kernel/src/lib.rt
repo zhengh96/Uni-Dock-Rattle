@@ -1,0 +1,148 @@
+#![targets("x86_64-linux")]
+#![total]
+
+/// The sum can require 65 signed bits. A negative remainder borrows one.
+#[inline]
+pub fn carry26(c: i64, x: i64) -> i64
+    ensures quotient { result ≡ specs.carry26 c x }
+{
+    (((c as i128) + (x as i128)) >> 26) as i64
+}
+
+/// Test the sign of the integer polynomial in increasing powers of 2^26.
+#[inline]
+pub fn negative_bins(bins: &[i64]) -> bool
+    ensures sign { result ≡ specs.negative bins.now }
+{
+    let mut carry = 0_i64;
+    for &bin in bins {
+        carry = carry26(carry, bin);
+    }
+    carry < 0
+}
+
+/// Receptor grid coordinates are nonnegative offsets in 10^-6 angstrom.
+/// Return the inclusive range. Missing high-end cells are empty.
+#[inline]
+pub fn cell_window(x: u32) -> (u32, u32)
+    ensures { result.0 ≡ specs.cell x - 1 × result.1 ≡ specs.cell x + 1 }
+{
+    let center = x / 8000001;
+    (center.saturating_sub(1), center + 1)
+}
+
+#[inline]
+pub fn fine_window(x: u32) -> (u32, u32)
+    ensures { result.0 ≡ specs.fine x - 4 × result.1 ≡ specs.fine x + 4 }
+{
+    let center = x / 2000001;
+    (center.saturating_sub(4), center + 4)
+}
+
+#[inline]
+pub fn grid_cell(x: u32) -> u16
+    ensures index { result ≡ specs.fine x }
+{
+    (x / 2000001) as u16
+}
+
+/// First possible cell and number of in-bounds cells, including an empty window.
+#[inline]
+pub fn clipped_window(x: u32, n: u16) -> (u16, u16)
+    ensures start { result.0 ≡ specs.fine x - 4 }
+    ensures count { result.1 ≡ specs.clipped x n }
+{
+    let center = x / 2000001;
+    let start = center.saturating_sub(4);
+    let end = (center + 5).min(n as u32);
+    (start as u16, end.saturating_sub(start) as u16)
+}
+
+#[inline]
+pub fn grid_address(i: u16, j: u16, k: u16, ny: u16, nz: u16) -> u64
+    ensures address { result ≡ specs.flatten i j k ny nz }
+{
+    (i as u64 * ny as u64 + j as u64) * nz as u64 + k as u64
+}
+
+/// Distance from x to the closed cell, reduced by two ticks for coordinate
+/// conversions. The cap is outside the strict cutoff of the raster test.
+#[inline]
+pub fn cell_separation(x: u32, k: u32) -> u32
+    ensures { result ≡ specs.separation x k }
+{
+    let center = (k as u64) * 2000001 + 1000000;
+    let distance = (x as u64).abs_diff(center);
+    distance.saturating_sub(1000002).min(8000001) as u32
+}
+
+#[inline]
+pub fn squared(x: u32) -> u64
+    ensures { result ≡ specs.square x }
+{
+    let wide = x as u64;
+    wide * wide
+}
+
+#[inline]
+pub fn raster(x: u32, y: u32, z: u32) -> bool
+    ensures { result ≡ specs.padded x y z }
+{
+    let xx = squared(x);
+    if xx >= 64000016000001 { return false; }
+    let yy = squared(y);
+    if yy >= 64000016000001 { return false; }
+    let zz = squared(z);
+    if zz >= 64000016000001 { return false; }
+    xx + yy + zz < 64000016000001
+}
+
+/// Strict Euclidean cutoff on the lattice. Each square fits in u64 for all u32
+/// offsets. A failed axis test returns before the sum can overflow.
+#[inline]
+pub fn in_contact(x: u32, y: u32, z: u32) -> bool
+    ensures { result ≡ specs.contact x y z }
+{
+    let xx = squared(x);
+    if xx >= 64000000000000 {
+        return false;
+    }
+    let yy = squared(y);
+    if yy >= 64000000000000 {
+        return false;
+    }
+    let zz = squared(z);
+    if zz >= 64000000000000 {
+        return false;
+    }
+    xx + yy + zz < 64000000000000
+}
+
+#[inline]
+pub fn pair_contact(a: (u32, u32, u32), b: (u32, u32, u32)) -> bool
+    ensures { result ≡ specs.contact (specs.gap a.0 b.0) (specs.gap a.1 b.1) (specs.gap a.2 b.2) }
+{
+    in_contact(a.0.abs_diff(b.0), a.1.abs_diff(b.1), a.2.abs_diff(b.2))
+}
+
+/// Unweighted repulsion, hydrophobic and H-bond numerators. The denominators
+/// are 10^12, 10^6 and 700000. The caller applies eligibility and directionality.
+#[inline]
+pub fn radial(r: u32, radii: u32) -> (u64, u32, u32)
+    ensures repulsion { result.0 ≡ specs.repulsion r radii }
+    ensures hydrophobic { result.1 ≡ specs.hydrophobic r radii }
+    ensures hydrogen { result.2 ≡ specs.hydrogen r radii }
+{
+    let overlap = radii.saturating_sub(r);
+    let separation = r.saturating_sub(radii);
+    let hydro = 1500000u32.saturating_sub(separation).min(1000000);
+    (squared(overlap), hydro, overlap.min(700000))
+}
+
+/// Pre-mixing coordinate of a ligand-chain stream, modulo 2^64.
+#[inline]
+pub fn chain_origin(seed: u64, key: u64) -> u64
+    ensures value { result ≡ specs.chain_origin seed key }
+{
+    seed.wrapping_add(key.wrapping_mul(4294967295))
+}

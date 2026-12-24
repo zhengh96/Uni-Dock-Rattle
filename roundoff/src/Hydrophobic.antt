@@ -1,0 +1,265 @@
+-- A single rounded switch feeds both reported contact terms and the
+-- separately rounded sum of weights used by the energy and derivative.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Exponential use lift_error
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.PairResult use same_finite
+use DockRoundoff.Switch as Switch
+from Physics use aromatic_component, hydro_component, hydro_hi, hydro_lo, hydro_total, response, same, slope, zero
+from RattleFloats.Code use add, done, mul
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Proofs.Real use rat-add, rat-mul
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use
+    abs as absℝ, rat, 𝟘 as zeroℝ, ◌*◌ as ◌*ℝ◌, ◌+◌ as ◌+ℝ◌, ◌-◌ as ◌-ℝ◌, ◌≤◌ as ◌≤ℝ◌
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, inv, leb, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, mul-one, total, ℚ_algebra, ≤_antisymm, ≤_trans, ≤→leb
+from reals.Solver.Order use abs-≤
+from reals.Solver.Poly use Expr, var, ◌⊕◌, ◌⊗◌
+from reals.Solver.Ring use eval
+from std.Bool use Bool, cond, false, false≢true, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float × Float × Float × Float
+
+abbrev pub Contract : Float → Float → Float → Bool → Float → Float → Result → Type 0
+Contract d h a aromatic e s result =
+    same result.0 (response d hydro_lo hydro_hi) ×
+    same result.1 (slope d hydro_lo hydro_hi) ×
+    same result.2 (hydro_component h result.0) ×
+    same result.3 (aromatic_component aromatic a result.0) ×
+    same result.4 (hydro_total aromatic h a e result.0) ×
+    same result.5 (hydro_total aromatic h a s result.1)
+
+pub hydro_edges :
+    let one = fin false 1 (pos 0) in
+    (response hydro_lo hydro_lo hydro_hi ≡ one) × (slope hydro_lo hydro_lo hydro_hi ≡ zero) ×
+    (response hydro_hi hydro_lo hydro_hi ≡ zero) × (slope hydro_hi hydro_lo hydro_hi ≡ zero) ×
+    (response one hydro_lo hydro_hi ≡ hydro_lo) × (slope one hydro_lo hydro_hi ≡ fin true 1 (pos 0)) ×
+    (aromatic_component false one hydro_lo ≡ zero) ×
+    (hydro_total false one one zero hydro_lo ≡ hydro_lo) × (hydro_total true one one zero hydro_lo ≡ one)
+hydro_edges = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- At d = 1 the two flags give different complete return tuples. Unequal
+-- weights distinguish the two component slots even with both terms enabled.
+pub hydro_examples :
+    let one = fin false 1 (pos 0) in
+    let minus_one = fin true 1 (pos 0) in
+    Contract one one hydro_lo false zero zero
+        (hydro_lo, minus_one, hydro_lo, zero, hydro_lo, minus_one) ×
+    Contract one one hydro_lo true zero zero
+        (hydro_lo, minus_one, hydro_lo, fin false 1 (negsuc 1), fin false 3 (negsuc 1), fin true 3 (negsuc 0))
+hydro_examples = ((refl, refl, refl, refl, refl, refl), (refl, refl, refl, refl, refl, refl))
+
+-- Atoms are h, selected a, e, s, ideal value and slope, and the two
+-- residuals of the actual switch. Only six registers are live on entry.
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 8; small = bit 100 }
+
+abbrev atoms : List Atom
+atoms = [ limit (nat 1), limit (nat 1), limit (nat 64), limit (nat 256),
+          limit (nat 1), limit (nat 1), limit (bit 42), limit (bit 42) ]
+
+abbrev inputs : List Expr
+inputs = [ var 0, var 1, var 2, var 3, var 4 ⊕ var 6, var 5 ⊕ var 7 ]
+
+abbrev code : List Step
+code = (add 0 1 λ factor. mul 1 4 λ contact. mul 0 4 λ hydro.
+        mul factor 4 λ energy. add 2 energy λ _. mul factor 5 λ radial. add 3 radial λ _. done) 6
+
+abbrev targets : List Claim
+targets = [
+    record { computed = var 8; wanted = var 0 ⊗ var 4; most = bit 41; powers = [] },
+    record { computed = var 7; wanted = var 1 ⊗ var 4; most = bit 41; powers = [] },
+    record { computed = var 10; wanted = var 2 ⊕ ((var 0 ⊕ var 1) ⊗ var 4); most = bit 40; powers = [] },
+    record { computed = var 12; wanted = var 3 ⊕ ((var 0 ⊕ var 1) ⊗ var 5); most = bit 40; powers = [] }
+]
+
+hydro_checked : T (accepts settings atoms inputs code targets)
+unfolding tests
+hydro_checked = tt
+
+-- Compare exact rational distances. At each kink we specify the slope
+-- on the flat side. A two-sided derivative need not exist there.
+abbrev pub value : ℚ → ℚ
+value d = cond (leb d (1 // 2)) 𝟙 (cond (leb (3 // 2) d) 𝟘 (3 // 2 - d))
+
+abbrev pub gradient : ℚ → ℚ
+gradient d = cond (leb d (1 // 2)) 𝟘 (cond (leb (3 // 2) d) 𝟘 (neg 𝟙))
+
+abbrev Signal : Float → ℚ → Type 0
+Signal x q = (abs q ≤ nat 1) × Within x q (bit 42)
+
+minus_self : (q : ℚ) → q - q ≡ 𝟘
+minus_self q = ring (reify atom) unfold alike in tt
+
+exact : (x : Float) (q : ℚ) → Good x → val x ≡ q → abs q ≤ nat 1 → Signal x q
+exact x q X eq bound =
+    (bound, (X, rw (eq, minus_self q) (unfold computes in tt)))
+
+no : (x y : ℚ) → leb x y ≡ false → y < x
+no x y h bad = false≢true (sym h ∙ true_of_T _ (≤→leb x y bad))
+
+signals : (u : ℚ) (v g : Float) (l r : Bool)
+    → Switch.Specification u (1 // 2) (3 // 2) v g
+    → leb u (1 // 2) ≡ l → leb (3 // 2) u ≡ r
+    → Signal v (value u) × Signal g (gradient u)
+signals u v g true r h lo hi =
+    let (V, G, a, b) = h.0 (leb→≤ _ _ (T_of_true _ lo)) in
+    rw lo (exact v 𝟙 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false true h lo hi =
+    let (V, G, a, b) = h.1 (leb→≤ _ _ (T_of_true _ hi)) in
+    rw (lo, hi) (exact v 𝟘 V a (unfold computes in tt), exact g 𝟘 G b (unfold computes in tt))
+signals u v g false false h lo hi =
+    let low = no _ _ lo in
+    let high = no _ _ hi in
+    let range = total _ _ low & total _ _ high in
+    let size = abs-≤ ℚ_algebra (3 // 2 - u) (nat 1)
+        (lin range (reify atom) unfold follows in tt) (lin range (reify atom) unfold follows in tt) in
+    let (p, q) = h.2 low high in
+    let inv_one : inv (3 // 2 - 1 // 2) ≡ 𝟙 =
+        ≤_antisymm _ _ (unfold computes in tt) (unfold computes in tt) in
+    let change = ap (λ t. (3 // 2 - u) * t) inv_one ∙ mul-one (3 // 2 - u) in
+    rw (lo, hi)
+      ((size, subst (λ t. Within v t (bit 42)) change p),
+       (unfold computes in tt, subst (λ t. Within g (neg t) (bit 42)) inv_one q))
+
+pub switch : (d : Float) → Bounded d (nat 6)
+    → Signal (response d hydro_lo hydro_hi) (value (val d))
+      × Signal (slope d hydro_lo hydro_hi) (gradient (val d))
+unfolding tests val computes
+switch d D =
+    let x : Bounded d (nat 8) = (D.0, ≤_trans (abs (val d)) (nat 6) (nat 8) D.1 tt) in
+    let h = Switch.switch_error d hydro_lo hydro_hi x ((tt, tt), tt) ((tt, tt), tt) tt in
+    signals (val d) _ _ (leb (val d) (1 // 2)) (leb (3 // 2) (val d)) h refl refl
+
+recover : (x q : ℚ) → x ≡ q + (x - q)
+recover x q = ring (reify atom) unfold alike in tt
+
+abbrev Rounded : Float → Float → Float → Float → Float → Float → ℚ → ℚ → Type 0
+Rounded h b e s v g V G =
+    Within (hydro_component h v) (val h * V) (bit 41) ×
+    Within (hydro_component b v) (val b * V) (bit 41) ×
+    Within (hydro_total true h b e v) (val e + (val h + val b) * V) (bit 40) ×
+    Within (hydro_total true h b s g) (val s + (val h + val b) * G) (bit 40)
+
+mix : (h b e s v g : Float) (V G : ℚ)
+    → Bounded h (nat 1) → Bounded b (nat 1) → Bounded e (nat 64) → Bounded s (nat 256)
+    → Signal v V → Signal g G → Rounded h b e s v g V G
+unfolding tests eval
+mix h b e s v g V G H B E S x y =
+    let xs = [ h, b, e, s, v, g ] in
+    let ρ = [ val h, val b, val e, val s, V, G, val v - V, val g - G ] in
+    let (good, holds) = accurate settings atoms inputs code targets hydro_checked [] ρ xs tt refl
+      (size (nat 1) (val h) tt H.1, (size (nat 1) (val b) tt B.1,
+       (size (nat 64) (val e) tt E.1, (size (nat 256) (val s) tt S.1,
+        (size (nat 1) V tt x.0, (size (nat 1) G tt y.0,
+         (size (bit 42) (val v - V) (unfold computes in tt) (rw (← mul-one (bit 42)) x.1.1),
+          (size (bit 42) (val g - G) (unfold computes in tt) (rw (← mul-one (bit 42)) y.1.1), tt)))))))) tt
+      ((H.0, refl), ((B.0, refl), ((E.0, refl), ((S.0, refl),
+       ((x.1.0, recover (val v) V), ((y.1.0, recover (val g) G), tt)))))) tt in
+    let rows = run code xs in
+    ((good_at rows 8 good, holds.0), (good_at rows 7 good, holds.1.0),
+     (good_at rows 10 good, holds.1.1.0), (good_at rows 12 good, holds.1.1.1.0))
+
+abbrev Products : Float → Float → Bool → Float → Float → ℚ → ℚ →
+    Float → Float → Float → Float → Type 0
+Products h a aromatic e s V G p q u r =
+    let w = val h + cond aromatic (val a) 𝟘 in
+    Within p (val h * V) (bit 41) × Within q (cond aromatic (val a * V) 𝟘) (bit 41) ×
+    Within u (val e + w * V) (bit 40) × Within r (val s + w * G) (bit 40)
+
+-- A disabled term returns literal +0. No equality of its bits with a
+-- product by zero is needed. The two totals still add +0 to h.
+evaluate : (h a : Float) (aromatic : Bool) (e s v g : Float) (V G : ℚ)
+    → Bounded h (nat 1) → Bounded a (nat 1) → Bounded e (nat 64) → Bounded s (nat 256)
+    → Signal v V → Signal g G
+    → Products h a aromatic e s V G (hydro_component h v) (aromatic_component aromatic a v)
+         (hydro_total aromatic h a e v) (hydro_total aromatic h a s g)
+unfolding val tests computes
+evaluate h a true e s v g V G H A E S x y = mix h a e s v g V G H A E S x y
+evaluate h a false e s v g V G H A E S x y =
+    let (p, _, u, r) = mix h zero e s v g V G H ((tt, tt), tt) E S x y in
+    (p, ((tt, tt), tt), u, r)
+
+abbrev pub Exact : Float → Float → Float → Bool → Float → Float → Result → Type 0
+Exact d h a aromatic e s r =
+    Good r.0 × Good r.1 × Good r.2 × Good r.3 × Good r.4 × Good r.5 ×
+    (r.0 ≡ response d hydro_lo hydro_hi) × (r.1 ≡ slope d hydro_lo hydro_hi) ×
+    (r.2 ≡ hydro_component h r.0) × (r.3 ≡ aromatic_component aromatic a r.0) ×
+    (r.4 ≡ hydro_total aromatic h a e r.0) × (r.5 ≡ hydro_total aromatic h a s r.1)
+
+abbrev pub Errors : Float → Float → Float → Bool → Float → Float → Result → Type 0
+Errors d h a aromatic e s r =
+    let v : ℝ = rat (value (val d)) in
+    let g : ℝ = rat (gradient (val d)) in
+    let w = real h +ℝ cond aromatic (real a) zeroℝ in
+    (absℝ (real r.0 -ℝ v) ≤ℝ rat (bit 42)) ×
+    (absℝ (real r.1 -ℝ g) ≤ℝ rat (bit 42)) ×
+    (absℝ (real r.2 -ℝ real h *ℝ v) ≤ℝ rat (bit 41)) ×
+    (absℝ (real r.3 -ℝ cond aromatic (real a *ℝ v) zeroℝ) ≤ℝ rat (bit 41)) ×
+    (absℝ (real r.4 -ℝ (real e +ℝ w *ℝ v)) ≤ℝ rat (bit 40)) ×
+    (absℝ (real r.5 -ℝ (real s +ℝ w *ℝ g)) ≤ℝ rat (bit 40))
+
+picked : (b : Bool) (a : ℚ) → rat {R = ℝ} (cond b a 𝟘) ≡ cond b (rat a) zeroℝ
+picked true a = refl
+picked false a = refl
+
+contact : (b : Bool) (a v : ℚ)
+    → rat {R = ℝ} (cond b (a * v) 𝟘) ≡ cond b (rat a *ℝ rat v) zeroℝ
+contact true a v = rat-mul a v
+contact false a v = refl
+
+lift : (d h a : Float) (aromatic : Bool) (e s : Float) (r : Result)
+    → Signal r.0 (value (val d)) → Signal r.1 (gradient (val d))
+    → Products h a aromatic e s (value (val d)) (gradient (val d)) r.2 r.3 r.4 r.5
+    → Errors d h a aromatic e s r
+lift d h a aromatic e s r x y t =
+    let v = value (val d) in
+    let g = gradient (val d) in
+    let b = cond aromatic (val a) 𝟘 in
+    let w = val h + b in
+    let p = lift_error r.2 (val h * v) (bit 41) t.0 in
+    let q = lift_error r.3 (cond aromatic (val a * v) 𝟘) (bit 41) t.1 in
+    let u = lift_error r.4 (val e + w * v) (bit 40) t.2 in
+    let z = lift_error r.5 (val s + w * g) (bit 40) t.3 in
+    rw (← rat-mul (val h) v, ← contact aromatic (val a) v,
+        ← picked aromatic (val a), ← rat-add (val h) b, ← rat-mul w v, ← rat-mul w g,
+        ← rat-add (val e) (w * v), ← rat-add (val s) (w * g))
+      (lift_error r.0 v (bit 42) x.1, lift_error r.1 g (bit 42) y.1, p, q, u, z)
+
+pub hydrophobic_return : (d h a : Float) (aromatic : Bool) (e s : Float) (result : Result)
+    → Bounded d (nat 6) → Bounded h (nat 1) → Bounded a (nat 1)
+    → Bounded e (nat 64) → Bounded s (nat 256)
+    → Contract d h a aromatic e s result
+    → Exact d h a aromatic e s result × Errors d h a aromatic e s result
+hydrophobic_return d h a aromatic e s result D H A E S c =
+    let V = value (val d) in
+    let G = gradient (val d) in
+    let (x, y) = switch d D in
+    let v = same_finite result.0 (response d hydro_lo hydro_hi) x.1.0.0 c.0 in
+    let g = same_finite result.1 (slope d hydro_lo hydro_hi) y.1.0.0 c.1 in
+    let X = subst (λ t. Signal t V) (sym v) x in
+    let Y = subst (λ t. Signal t G) (sym g) y in
+    let t = evaluate h a aromatic e s result.0 result.1 V G H A E S X Y in
+    let p = same_finite result.2 (hydro_component h result.0) t.0.0.0 c.2 in
+    let q = same_finite result.3 (aromatic_component aromatic a result.0) t.1.0.0 c.3 in
+    let u = same_finite result.4 (hydro_total aromatic h a e result.0) t.2.0.0 c.4 in
+    let r = same_finite result.5 (hydro_total aromatic h a s result.1) t.3.0.0 c.5 in
+    let z : Products h a aromatic e s V G result.2 result.3 result.4 result.5 =
+        rw (p, q, u, r) t in
+    ((X.1.0, Y.1.0, z.0.0, z.1.0, z.2.0, z.3.0, v, g, p, q, u, r),
+     lift d h a aromatic e s result X Y z)

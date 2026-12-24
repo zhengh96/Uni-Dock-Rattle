@@ -1,0 +1,75 @@
+-- Unsigned masks and shifts in the binary64 contact predicate.
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from DockRoundoff.Encoding use axis, digits, factor, mantissa, offset, word_digits
+from DockRoundoff.Expansion use Axis, Digits
+from RattleFloats.Ieee use Float, binary64, to_bits
+from RattleFloats.Proofs.ErrorFree use Good
+from RattleFloats.Support.Numbers use eqb, leb
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌*ℤ◌
+from RattleSep.Proofs.Ieee.Bits use to_bits-lt
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use mod-eq_of_lt, mul-le-mul, pow-le-pow_right
+from std.Bool use Bool, not
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev sign : ℕ → Bool
+sign b = not (eqb (b / 2 ^ 63) 0)
+
+pub sign_bit : (b : ℕ) → b < 2 ^ 64 → sign b ≡ leb (2 ^ 63) b
+sign_bit b small = grind_qf
+
+abbrev exponent : ℕ → ℕ
+exponent b = bit_and (b / 2 ^ 52) 2047
+
+pub exponent_bits : (b : ℕ) → exponent b ≡ b % 2 ^ 63 / 2 ^ 52
+exponent_bits b = rw (bit_and-two-pow-sub-one 11 (b / 2 ^ 52)) omega
+
+pub word_shift : (m h : ℕ) → h < 26
+    → (bit_and m 67108863 * 2 ^ h < 2 ^ 51) × (26 - h < 64) × (52 - h < 64)
+word_shift m h small =
+    let max : 2 ^ h ≤ 2 ^ 25 = pow-le-pow_right {n = 2} omega {i = h} {j = 25} omega in
+    let mask : bit_and m 67108863 ≤ 67108863 = omega (bit_and-two-pow-sub-one 26 m) in
+    (omega (mul-le-mul mask max), omega, omega)
+
+abbrev raw : ℤ → ℕ → ℕ → Digits
+raw f m k =
+    let h = k % 26 in
+    let i = k / 26 in
+    let x = bit_and ((bit_and m 67108863 * 2 ^ h) % 2 ^ 64) 67108863 in
+    let y = bit_and (m / 2 ^ (26 - h)) 67108863 in
+    let z = m / 2 ^ (52 - h) in
+    [ (i, f *ℤ pos x), (suc i, f *ℤ pos y), (suc (suc i), f *ℤ pos z) ]
+
+pub chunk_bits : (f : ℤ) (m k : ℕ) → raw f m k ≡ digits f m k
+chunk_bits f m k =
+    let h = k % 26 in
+    let bound : bit_and m 67108863 * 2 ^ h < 2 ^ 64 = omega (word_shift m h omega).0 in
+    rw (mod-eq_of_lt bound, bit_and-two-pow-sub-one 26 (bit_and m 67108863 * 2 ^ h),
+        bit_and-two-pow-sub-one 26 m, bit_and-two-pow-sub-one 26 (m / 2 ^ (26 - h))) refl
+
+abbrev extract : ℤ → ℕ → Digits
+extract f b =
+    let e = exponent b in
+    raw (f *ℤ factor (sign b)) (mantissa e (bit_and b 4503599627370495)) (e - 1)
+
+offset_exact : (e : ℕ) → e - 1 ≡ offset e
+offset_exact zero = refl
+offset_exact (suc n) = omega
+
+pub extract_exact : (f : ℤ) (b : ℕ) → b < 2 ^ 64 → extract f b ≡ word_digits f b
+extract_exact f b bound =
+    let e = b % 2 ^ 63 / 2 ^ 52 in
+    rw (exponent_bits b, sign_bit b bound, bit_and-two-pow-sub-one 52 b, offset_exact e)
+        (chunk_bits _ _ _)
+
+abbrev pull : ℤ → Float → Digits
+pull f a = extract f (to_bits binary64 a)
+
+abbrev pub pair : Float → Float → Axis
+pair a b = (pull (pos 1) a, pull (negsuc 0) b)
+
+pub machine_axis : (a b : Float) → Good a → Good b → pair a b ≡ axis a b
+machine_axis a b A B =
+    rw (extract_exact (pos 1) (to_bits binary64 a) (to_bits-lt binary64 a A.1),
+        extract_exact (negsuc 0) (to_bits binary64 b) (to_bits-lt binary64 b B.1)) refl

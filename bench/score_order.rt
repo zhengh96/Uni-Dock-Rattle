@@ -1,0 +1,83 @@
+#![dialect(Rust)]
+
+// One x-axis site. Modes 2 and 3 obtain pre-sort energies from actual chains.
+use physics::objective::{Bias, RING, Search};
+use physics::pose::Pose;
+use physics::score::{Ligand, Pocket, Receptor};
+use physics::search::{Local, Schedule, State};
+use physics::topology::Site;
+use physics::vina::SEARCH;
+use std::io::{self, Read};
+
+fn run(input: &str) -> Option<()> {
+    let mut words = input.split_whitespace();
+    let mut read = || words.next()?.parse::<u64>().ok();
+    let mode = read()?;
+    let write = read()?;
+    let radius = f64::from_bits(read()?);
+    let n = read()?;
+    if mode > 3 || n == 0 || n > 8 || write == 0 || write > n ||
+        !(0.0..=8.0).contains(&radius) { return None; }
+    let cfg = Schedule {
+        seed: 0, chains: n as usize, steps: 0, local_steps: 0,
+        refine: if mode == 1 || mode == 2 { 1 } else { 0 },
+        randomize: false, fixed: mode != 2, rmsd: radius, energy_range: 512.0,
+        pool: 0, write: write as usize,
+    };
+    let atom = Site {
+        kind: 2, radius: 1.9, charge: 0.0, charged: false, polar: false, aromatic: false,
+        hydrophobic: false, donor: false, acceptor: false, rotatable: false, antecedent: None,
+        hydrogens: vec![],
+    };
+    let rec = Receptor {
+        sites: vec![], xyz: vec![], heavy: vec![],
+        pocket: Pocket { low: [-1.0; 3], high: [1.0; 3] }, grid: None,
+    };
+    let lig = Ligand { sites: vec![atom], pairs: vec![], penalties: vec![], torsion_count: 0 };
+    let obj = Search { rec: &rec, lig: &lig, weights: SEARCH, angular: false, inner: None,
+                       anchors: &[], rings: &[], ring_weights: RING, bias: Bias::Off };
+    let mut local = Local::new(&Pose::initial(&[[0.0; 3]], &[]), cfg.fixed);
+    let mut seen = [false; 8];
+    let mut rows = Vec::new();
+    for _ in 0..n {
+        let id = read()?;
+        let x = f64::from_bits(read()?);
+        let energy = f64::from_bits(read()?);
+        if id >= n || seen[id as usize] || !x.is_finite() ||
+            (mode >= 2 && energy.to_bits() != 0) { return None; }
+        seen[id as usize] = true;
+        rows.push((id as usize, x, energy));
+    }
+    if words.next().is_some() { return None; }
+    let mut states = Vec::new();
+    for (chain, x, energy) in rows {
+        let pose = Pose::initial(&[[x, 0.0, 0.0]], &[]);
+        if mode >= 2 {
+            let Some(state) = obj.chain(&pose, &[], &cfg, chain, 0, &mut local) else {
+                println!("chain-failed");
+                return Some(());
+            };
+            states.push(state);
+        } else {
+            states.push(State { pose, energy, chain });
+        }
+    }
+    match obj.shortlist(states, &cfg, &[], &[0], &mut local) {
+        None => println!("shortlist-failed"),
+        Some(out) => {
+            print!("{}", out.len());
+            for s in out {
+                print!(" {} {} {}", s.chain, s.energy.to_bits(), s.pose.xyz[0][0].to_bits());
+            }
+            println!();
+        }
+    }
+    Some(())
+}
+
+fn main() -> u8 {
+    let mut input = String::new();
+    if io::stdin().read_to_string(&mut input).is_err() { return 1; }
+    if input.is_empty() || !input.lines().all(|line| run(line).is_some()) { return 2; }
+    0
+}

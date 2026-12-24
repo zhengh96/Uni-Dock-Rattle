@@ -1,0 +1,110 @@
+-- Connect the derived route to the existing loop and omission proofs.
+from Prim.Native.Nat use ℕ, ◌+◌ as ◌+ₙ◌, ◌≤◌ as ◌≤ₙ◌
+use Contact as C
+use DockRoundoff.CartesianGridAxis as A
+use DockRoundoff.CartesianGridBatch as P
+use DockRoundoff.CartesianGridFallback as K
+use DockRoundoff.CartesianGridLoops as F
+use DockRoundoff.CartesianGridRoute as D
+use DockRoundoff.CartesianGridRows as W
+use DockRoundoff.CartesianGridSafe as G
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRows as R
+from DockRoundoff.Distance use Coordinate, conversion_error
+from DockRoundoff.PairResult use same_finite
+from Physics use same, scaled, shifted
+from RattleFloats.Ieee use Float
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use val
+from reals.Rational.Rat use nat, 𝟙, ◌+◌, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use nat-add, nat_mono
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, ◌≡◌
+
+-- A successful nonnegative truncation has a half-open interval. This
+-- distinguishes the two possible cells at an exact integer boundary.
+abbrev pub Truncated : Float → ℕ → Type 0
+Truncated z x = (nat x ≤ val z) × (val z < nat x + 𝟙)
+
+upper : (z : Float) (x y : ℕ) → Truncated z x → Truncated z y → x ≤ₙ y
+upper z x y X Y =
+    let cases : (x ≤ₙ y) ⊎ (y +ₙ 1 ≤ₙ x) = omega in
+    elim cases [
+      inl h ↦ h
+    | inr h ↦ let high : nat y + 𝟙 ≤ nat x = rw (← nat-add y 1) (nat_mono _ _ h) in
+              absurd (Y.1 (lin (high & X.0) (reify atom) unfold follows in tt)) ]
+
+pub cast_unique : (z : Float) (x y : ℕ) → Truncated z x → Truncated z y → x ≡ y
+cast_unique z x y X Y = omega (upper z x y X Y, upper z y x Y X)
+
+-- These are the two shifted_tick postconditions, in native return order.
+-- The Rust cast relation on the actual second result remains a host input.
+pub from_result : (a o u z : Float) (x : ℕ)
+    → Coordinate a → Coordinate o → same u (scaled a o) → same z (shifted a o)
+    → Truncated z x →
+      (u ≡ scaled a o) × (z ≡ shifted a o) × Truncated (shifted a o) x
+from_result a o u z x coord origin first second cast =
+    let finite = conversion_error a o coord origin in
+    let eq = same_finite z (shifted a o) finite.1.0 second in
+    (same_finite u (scaled a o) finite.0.0 first, eq, subst (λ t. Truncated t x) eq cast)
+
+tick : (a o : Float) (x : ℕ) → Truncated (shifted a o) x → A.Tick a o x
+tick a o x cast = (cast.0, lin cast.1 (reify atom) unfold follows in tt)
+
+abbrev pub Site : R.Site → G.Origin → C.Point → Type 0
+Site p o t =
+    Coordinate p.x × Coordinate p.y × Coordinate p.z ×
+    Truncated (shifted p.x o.0) t.0 × Truncated (shifted p.y o.1) t.1 ×
+    Truncated (shifted p.z o.2) t.2
+
+-- Separate per-site inputs. No assumptions on omitted pairs, windows,
+-- addresses, roster order, or an unobserved query on a failed table.
+abbrev pub Measured : R.Model → D.Source → F.Bucket → ℕ → Type 0
+Measured m s js i =
+    Coordinate s.origin.0 × Coordinate s.origin.1 × Coordinate s.origin.2 ×
+    Site (m.ligand i) s.origin (D.point (s.ligand i)) ×
+    ((j : ℕ) → I.Has j js → Site (m.receptor j) s.origin (D.point (s.receptor j)))
+
+abbrev pub Evidence : R.Model → D.Source → F.Bucket → ℕ → Type 0
+Evidence m s js i = D.Success s js i → Measured m s js i
+
+pub connected : (m : R.Model) (s : D.Source) (js : F.Bucket) (i j : ℕ)
+    → I.Has j js → Evidence m s js i → D.found s js i ≡ true →
+      G.GridInput (R.prepare m (i, j)) s.origin (D.point (s.receptor j)) (D.point (s.ligand i))
+connected m s js i j member evidence on =
+    let measured = evidence ((D.found_iff s js i).0 on) in
+    let l = m.ligand i in
+    let r = m.receptor j in
+    let o = s.origin in
+    let x = D.point (s.receptor j) in
+    let y = D.point (s.ligand i) in
+    let L = measured.3 in
+    let Rr = measured.4 j member in
+    (L.0, L.1, L.2, Rr.0, Rr.1, Rr.2,
+     (measured.0, tick r.x o.0 x.0 Rr.3, tick l.x o.0 y.0 L.3),
+     (measured.1, tick r.y o.1 x.1 Rr.4, tick l.y o.1 y.1 L.4),
+     (measured.2, tick r.z o.2 x.2 Rr.5, tick l.z o.2 y.2 L.5))
+
+gather : (m : R.Model) (d : W.Layout) (i : ℕ) (js : F.Bucket)
+    → ((j : ℕ) → I.Has j js → d.found i ≡ true →
+          G.GridInput (R.prepare m (i, j)) d.origin (d.receptor j) (d.ligand i))
+    → W.Inputs m d (I.row i js)
+gather m d i [] at = tt
+gather m d i (j ∷ js) at = (at j (inl refl), gather m d i js (λ k h. at k (inr h)))
+
+pub inputs : (m : R.Model) (s : D.Source) (js : F.Bucket) (i : ℕ)
+    → Evidence m s js i → W.Inputs m (D.layout s js) (I.row i js)
+inputs m s js i evidence =
+    gather m (D.layout s js) i js (λ j member. connected m s js i j member evidence)
+
+pub routed : (m : R.Model) (s : D.Source) (js : F.Bucket) (i : ℕ) → Evidence m s js i
+    → let ps = R.batch m R.scan (I.row i (K.result s js i).0) in
+      (ps ≡ R.batch m (W.choose (D.layout s js)) (I.row i js)) ×
+      P.Observed ps (I.selected (R.narrow m) (I.row i js))
+routed m s js i evidence =
+    let d = D.layout s js in
+    let inside = D.query_inside s js i in
+    (P.lookup_batch m (D.shape s) d i js inside,
+     P.observed_row m (D.shape s) d i js inside (inputs m s js i evidence))

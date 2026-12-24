@@ -1,0 +1,149 @@
+from reals.Dedekind use ℝ
+from reals.Rational.Rat use ℚ
+use DockRoundoff.CartesianAngleGate as A
+use DockRoundoff.CartesianContactFlags as C
+use DockRoundoff.CartesianEnergy as E
+use DockRoundoff.CartesianFieldError as F0
+use DockRoundoff.CartesianFieldSweep as S
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianInternalJournal as L
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianLigandRows as Mask
+use DockRoundoff.CartesianOuter as O
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianStepOuter as Q
+use DockRoundoff.CartesianStepRow as X
+use DockRoundoff.CartesianTraversal as T
+use DockRoundoff.CartesianTypedExternal as D
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.GradientChain as G
+use DockRoundoff.InternalSweep as H
+from Physics use zero
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, 𝟘, ◌+◌
+use reals.Rational.Rat as Rat
+from std.Bool use Bool
+from std.List use List, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+use DockRoundoff.CartesianContacts as Join
+use DockRoundoff.CartesianWallOperand as P
+use DockRoundoff.CentroidNative as N
+use DockRoundoff.CentroidSum as J
+use DockRoundoff.CentroidWrites as Y
+use DockRoundoff.CentroidTransfer as V
+use DockRoundoff.GradientNative as Native
+
+from Prim.Native.Nat use ◌≤◌, ◌^◌
+from RattleFloats.Ieee use Float
+from std.List use []
+from std.Option use Option, none, some
+from std.Logic use ◌⊎◌
+use DockRoundoff.InnerDispatch as Gate
+use DockRoundoff.CartesianSafeEnd as Program
+use DockRoundoff.IntraExclude as Ex
+use DockRoundoff.IntraRotor as Rotor
+use DockRoundoff.IntraPrepared as Prep
+
+-- The outer loop has already made all of these choices. No transformed
+-- list or substitute starting field is supplied by the branch.
+pub record Inputs : Type 0 where
+  pub setup : B.Setup
+  pub atoms : D.Atoms
+  pub out : F.Returns
+  pub extra : K.Extra
+  pub enabled : Bool
+  pub replies : A.Replies
+  pub routes : X.Routes
+  pub limits : S.Limit
+  pub factor : Float
+  pub flags : I.Key → C.Flags
+  pub neighbors : Ex.Nb
+  pub exclusions : List I.Key
+  pub torsions : List Rotor.Raw
+  pub internal : List I.Key
+
+abbrev pub OuterReady : (i : Inputs) (sites : List U.Input) →
+    B.Journals i.setup (Gate.ids sites) → Type 0
+OuterReady i sites logs =
+    let c = i.setup in let ids = Gate.ids sites in let fs = B.actual_frames c ids logs in
+    let empty : X.Fields = λ d. W.cleared in
+    Mask.Aligned c.model 0 sites × B.Scanned c × B.Reached c ids ×
+    O.Calls c zero fs i.out × Q.Rows c i.out i.extra i.atoms i.enabled i.replies i.routes empty ids logs ×
+    ((d : G.Coordinate) → S.Safe d c i.out i.extra i.limits empty ids logs) ×
+    E.Fits Rat.𝟘 (O.events c fs i.out) ×
+    Ex.Legal (U.count sites) i.neighbors i.exclusions
+
+abbrev pub Ready : (i : Inputs) (sites : List U.Input) →
+    B.Journals i.setup (Gate.ids sites) → Type 0
+Ready i sites logs =
+    OuterReady i sites logs ×
+    (Prep.build sites i.neighbors i.exclusions i.torsions ≡ some i.internal)
+
+-- Keeping the centroid transfer outside the ordered rounding bound
+-- preserves the statement of the original conditional energy theorem.
+abbrev After : Inputs → List U.Input → (List Float → List Float) → Float → ℚ → ℝ → ℝ →
+    (ℝ → ℝ) → X.Fields → (G.Coordinate → F0.Field) → Type 1
+After i sites prefix s cap value error transfer field reference =
+    let ks = i.internal in
+    (trace : H.Trace ks) →
+    let t = Join.ligand i.setup i.factor i.flags in
+    let log = H.journal t ks trace s in let rows = T.events (L.batch t ks) log in
+    H.Calls t i.atoms.ligand ks trace s field cap →
+    Program.Safe sites (prefix (L.energies (L.pairs t ks log))) (E.final s rows)
+        (E.magnitude cap rows) (E.total value rows)
+        (transfer (E.uncertainty cap error rows))
+        (H.final t ks trace field) (H.expected t ks trace reference)
+
+abbrev pub Selected : (box : Option Gate.Box) (i : Inputs) (sites : List U.Input) →
+    B.Journals i.setup (Gate.ids sites) → Option Gate.Box → Type 1
+Selected box i sites logs none =
+    let ids = Gate.ids sites in let c = i.setup in let fs = B.actual_frames c ids logs in
+    let empty : X.Fields = λ d. W.cleared in let rows = O.events c fs i.out in
+    let g : X.Fields = λ d. W.run d W.cleared (O.blocks fs i.out i.extra) in
+    let v = λ (d : G.Coordinate). S.expected d c i.out i.extra i.limits empty S.initial ids logs in
+    ((box ≡ none) ⊎ (ids ≡ [])) × (Gate.targets box sites ≡ []) ×
+    After i sites (λ xs. O.words fs i.out ++ xs) (O.terminal zero fs) (E.magnitude Rat.𝟘 rows)
+        (E.total 𝟘 rows) (E.uncertainty Rat.𝟘 𝟘 rows) (λ e. e) g v
+Selected box i sites logs (some b) =
+    Gate.Centered box sites b ×
+    ((positions : J.Trace (Gate.ids sites)) (center : Native.centroid_step_result)
+     (bounds : G.Coordinate → Y.Limit) (returns : X.Fields) →
+     let ids = Gate.ids sites in let c = i.setup in let fs = B.actual_frames c ids logs in
+     let empty : X.Fields = λ d. W.cleared in let rows = O.events c fs i.out in
+     let g : X.Fields = λ d. W.run d W.cleared (O.blocks fs i.out i.extra) in
+     let v = λ (d : G.Coordinate). S.expected d c i.out i.extra i.limits empty S.initial ids logs in
+     let count = Gate.word sites in let sum = J.last ids positions J.empty in
+     let cap = E.magnitude Rat.𝟘 rows in let op = P.operand center.1 b.0 b.1 center.2 in
+     let part = λ (d : G.Coordinate). P.at_axis center.4 d in
+     let spread : X.Fields = λ d. Y.final ids (g d) (returns d) in
+     let shared = λ (d : G.Coordinate). Y.expected ids (v d) (part d)
+         (Y.reference count (P.gradient center.2 d)) (bounds d) in
+     ((d : G.Coordinate) → J.Calls c.model d ids positions J.empty Rat.𝟘) →
+     N.Domain sum center.1 b.0 b.1 → E.Room cap center.2.0 →
+     N.Receipt count sum b.0 b.1 (O.terminal zero fs) center →
+     ((d : G.Coordinate) → Y.Calls ids (g d) (part d) (bounds d) (returns d)) →
+     After i sites (λ xs. O.words fs i.out ++ (center.2.0 ∷ xs)) center.3 (E.advance cap center.2.0)
+         (E.total 𝟘 rows + V.target b.0 b.1 (V.mean c.model ids count))
+         (E.uncertainty Rat.𝟘 𝟘 rows + op.cost + rat (E.loss cap center.2.0))
+         (λ e. e + V.cost (V.radius c.model ids sum)) spread shared)
+
+pub run : (box : Option Gate.Box) (i : Inputs) (sites : List U.Input)
+    (logs : B.Journals i.setup (Gate.ids sites)) →
+    U.count sites ≤ 2 ^ 53 → Ready i sites logs →
+    Selected box i sites logs (Gate.dispatch box sites) ×
+    Rotor.Legal (U.count sites) i.torsions ×
+    Prep.Matches i.setup.model sites i.neighbors i.exclusions i.torsions i.internal
+run box i sites logs small ready =
+    let h = ready.0 in
+    let built = Prep.checked i.setup.model sites i.neighbors i.exclusions i.torsions i.internal h.0 h.7 ready.1 in
+    (Gate.route box sites (Selected box i sites logs) (Gate.capacity sites small)
+        (λ absent writes. (absent, writes, λ trace.
+            Program.plain i.setup sites i.atoms i.out i.extra i.enabled i.replies i.routes i.limits logs
+            i.factor i.flags i.internal trace h.0 h.1 h.2 h.3 h.4 h.5 h.6))
+        (λ b active. (active, λ positions center bounds returns additions domain room receipt stores trace.
+            Program.centered i.setup sites i.atoms i.out i.extra i.enabled i.replies i.routes i.limits logs
+            (Gate.word sites) positions b.0 b.1 center bounds returns i.factor i.flags i.internal trace
+            h.0 h.1 h.2 h.3 h.4 h.5 h.6 active.1 additions domain room receipt stores)),
+     built.0, built.2)

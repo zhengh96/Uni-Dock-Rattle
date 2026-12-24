@@ -1,0 +1,172 @@
+-- One component of a ligand or attached-site Cartesian gradient.
+-- The derivative of the direction weight is supplied, not differentiated here.
+from DockRoundoff.Exponential use product
+use DockRoundoff.GradientUpdateSteps as Steps
+from DockRoundoff.Optimization use Bounded
+from Physics use same, step_direction, step_radial, step_sum, zero
+from RattleFloats.Ieee use Float, eq, fin
+from RattleFloats.Proofs.Real use
+    abs_le, of_abs_le, rat-add, rat-mul, rat-sub, rat_mono, ℝ_algebra, ≤_refl, ≤_trans
+from RattleFloats.Proofs.Sizes use rat-abs
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Solve.Real use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use
+    computes, nat, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌≤◌ as ◌≤ᵣ◌
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Result : Type 0
+Result = Float × Float × Float
+
+abbrev pub Contract : Bool → Float → Float → Float → Float → Result → Type 0
+Contract has_radial old radial angular derivative result =
+    same result.0 (step_radial has_radial old radial) ×
+    same result.1 (step_direction angular derivative) ×
+    same result.2 (step_sum angular result.0 result.1)
+
+abbrev pub Domain : Bool → Float → Float → Float → Float → Type 0
+Domain has_radial old radial angular derivative =
+    Bounded old (nat 1073741824) × (has_radial ≡ true → Bounded radial (nat 8193)) ×
+    Bounded angular (nat 3) × Bounded derivative (nat 16777216)
+
+-- An attached atom retains -0. A ligand adds the radial +0 first.
+-- A nonzero negative angular partial can instead yield a negative zero
+-- product by underflow, in which case the final addition is still active.
+pub signed_zeros :
+    let m = fin true 0 (pos 0) in
+    let tiny = fin true 1 (negsuc 1073) in
+    let half = fin false 1 (negsuc 0) in
+    Contract false m zero m half (m, zero, m) ×
+    Contract false m zero zero half (m, zero, m) ×
+    Contract true m zero m half (zero, zero, zero) ×
+    Contract true m m tiny half (m, m, m)
+signed_zeros = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+
+-- Two separate half-ulp ties round to the even accumulator. Summing
+-- the two increments first would advance the result by one ulp.
+pub order :
+    let old = fin false 1 (pos 30) in
+    let half = fin false 1 (negsuc 22) in
+    let one = fin false 1 (pos 0) in
+    Contract true old half one half (old, half, old) ×
+    (step_radial true old (step_sum one half (step_direction one half))
+        ≡ fin false 4503599627370497 (negsuc 21))
+order = ((refl, refl, refl), refl)
+
+-- The product rounds to the same half-ulp. Its exact excess over
+-- 2^-23 is (2^52 - 1) / 2^128, so a 2^-22 local budget would fail.
+pub product_residual :
+    let old = fin false 1 (pos 30) in
+    let r = fin false 1 (negsuc 22) in
+    let a = fin false 4503599627370497 (negsuc 51) in
+    let d = fin false 9007199254740991 (negsuc 75) in
+    Domain true old r a d × Contract true old r a d (old, r, old) ×
+    Q.◌<◌ (bit 22) (Q.abs (val old -ᵣ (val old +ᵣ val r +ᵣ val a *ᵣ val d)))
+unfolding tests val computes
+product_residual =
+    ((((tt, tt), tt), (λ _. ((tt, tt), tt)), ((tt, tt), tt), ((tt, tt), tt)),
+     (refl, refl, refl), λ bad. bad)
+
+abbrev pub Exact : Bool → Float → Float → Float → Float → Result → Type 0
+Exact on old r a d z =
+    Bounded z.0 Steps.base_limit × Bounded z.1 Steps.term_limit × Good z.2 ×
+    (z.0 ≡ step_radial on old r) × (z.1 ≡ step_direction a d) × (z.2 ≡ step_sum a z.0 z.1)
+
+abbrev pub target : Bool → Float → ℝ → ℝ → Float → ℝ
+target on old r a d = real old + cond on r 𝟘 + a * real d
+
+abbrev base_error : Bool → ℝ
+base_error on = rat (cond on (bit 23) Q.𝟘)
+
+abbrev term_error : Bool → ℝ
+term_error cold = rat (cond cold Q.𝟘 (bit 28))
+
+abbrev final_error : Bool → ℝ
+final_error cold = rat (cond cold Q.𝟘 (bit 23))
+
+abbrev pub budget : Bool → Bool → ℝ
+budget on cold = base_error on + term_error cold + final_error cold
+
+abbrev pub Errors : Bool → Float → Float → Float → Float → Result → Type 0
+Errors on old r a d z =
+    let cold = eq a zero in
+    (abs (real z.0 - (real old + cond on (real r) 𝟘)) ≤ base_error on) ×
+    (abs (real z.1 - real a * real d) ≤ term_error cold) ×
+    (abs (real z.2 - (real z.0 + real z.1)) ≤ final_error cold) ×
+    (abs (real z.2 - target on old (real r) (real a) d) ≤ budget on cold)
+
+lift : (x : Float) (y e : ℚ) → Q.abs (val x -ᵣ y) ≤ᵣ e → abs (real x - rat y) ≤ rat e
+lift x y e h =
+    let path = rat-abs ℝ_algebra (val x -ᵣ y) ∙ ap abs (rat-sub (val x) y) in
+    rw (← path) (rat_mono _ _ h)
+
+select : (on : Bool) (r : Float) → rat (cond on (val r) Q.𝟘) ≡ cond on (real r) 𝟘
+select true r = refl
+select false r = refl
+
+-- The two additions can both incur their maximum errors. A product
+-- residual must still be included even for two half-ulp ties.
+pub uniform : (on cold : Bool) → budget on cold ≤ rat (bit 22) + rat (bit 28)
+uniform true true = lin (≤_refl 𝟘) (reify atom) unfold follows in tt
+uniform true false = lin (≤_refl 𝟘) (reify atom) unfold follows in tt
+uniform false true = lin (≤_refl 𝟘) (reify atom) unfold follows in tt
+uniform false false = lin (≤_refl 𝟘) (reify atom) unfold follows in tt
+
+abbrev pub Guarantees : Bool → Float → Float → Float → Float → Result → Type 0
+Guarantees on old r a d z =
+    Exact on old r a d z × Errors on old r a d z ×
+    (abs (real z.2 - target on old (real r) (real a) d) ≤ rat (bit 22) + rat (bit 28))
+
+pub gradient_update_error : (on : Bool) (old r a d : Float) (z : Result)
+    → Domain on old r a d → Contract on old r a d z → Guarantees on old r a d z
+gradient_update_error on old r a d z domain c =
+    let cold = eq a zero in
+    let (B, b, e) = Steps.radial on old r z.0 domain.0 domain.1 c.0 in
+    let (T, t, off, f) = Steps.direction a d z.1 cold domain.2 domain.3 refl c.1 in
+    let (G, g, h) = Steps.final a z.0 z.1 z.2 cold B T refl off c.2 in
+    let u : abs (real z.0 - (real old + cond on (real r) 𝟘)) ≤ base_error on =
+        rw (← select on r, ← rat-add (val old) (cond on (val r) Q.𝟘)) (lift z.0 _ _ e) in
+    let v : abs (real z.1 - real a * real d) ≤ term_error cold =
+        rw (← rat-mul (val a) (val d)) (lift z.1 _ _ f) in
+    let w : abs (real z.2 - (real z.0 + real z.1)) ≤ final_error cold =
+        rw (← rat-add (val z.0) (val z.1)) (lift z.2 _ _ h) in
+    let facts = of_abs_le _ _ u & of_abs_le _ _ v & of_abs_le _ _ w in
+    let total = abs_le (real z.2 - target on old (real r) (real a) d) (budget on cold)
+        (lin facts (reify atom) unfold follows in tt) (lin facts (reify atom) unfold follows in tt) in
+    ((B, T, G, b, t, g), (u, v, w, total), ≤_trans _ _ _ total (uniform on cold))
+
+abbrev pub radial_error : ℝ
+radial_error = rat (bit 20) + rat (bit 38)
+
+selected : (on : Bool) (r : Float) (s : ℝ)
+    → (on ≡ true → abs (real r - s) ≤ radial_error)
+    → abs (cond on (real r) 𝟘 - cond on s 𝟘) ≤ cond on radial_error 𝟘
+selected true r s bound = bound refl
+selected false r s bound = abs_le _ _ (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+                                      (lin (≤_refl 𝟘) (reify atom) unfold follows in tt)
+
+-- Continue to charge the upstream angular error when the represented
+-- partial is zero. The ideal partial need not have rounded the same way.
+abbrev pub propagated : Bool → Float → Float → ℝ
+propagated on a d =
+    budget on (eq a zero) + cond on radial_error 𝟘 + rat (bit 30) * abs (real d)
+
+pub transfer : (on : Bool) (old r a d : Float) (z : Result) (s t : ℝ)
+    → Guarantees on old r a d z
+    → (on ≡ true → abs (real r - s) ≤ radial_error)
+    → abs (real a - t) ≤ rat (bit 30)
+    → abs (real z.2 - target on old s t d) ≤ propagated on a d
+transfer on old r a d z s t ok radial angular =
+    let direction = product _ _ _ _ angular (≤_refl (abs (real d))) in
+    let facts = of_abs_le _ _ ok.1.3 & of_abs_le _ _ (selected on r s radial) &
+                of_abs_le _ _ direction in
+    abs_le _ _ (lin facts (reify atom) unfold follows in tt)
+               (lin facts (reify atom) unfold follows in tt)

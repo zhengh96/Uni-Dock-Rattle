@@ -1,0 +1,79 @@
+-- Enumerating ligand sites consumes every source position. Only kind
+-- zero is skipped, including when a heavy site's receptor row is empty.
+from Prim.Native.Nat use ℕ, suc, ◌+◌, ◌<◌
+use DockRoundoff.CartesianIndices as I
+use DockRoundoff.CartesianRoster as U
+use DockRoundoff.CartesianRosterBatch as B
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianWallRows as F
+from native.Bool use eqb, eqb-eq-false_iff
+from std.Bool use Bool, false, false≢true, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub mask : List U.Input → List Bool
+mask [] = []
+mask (a ∷ xs) = not (eqb a.0 0) ∷ mask xs
+
+abbrev pub Aligned : R.Model → ℕ → List U.Input → Type 0
+Aligned m base [] = Unit
+Aligned m base (a ∷ xs) =
+    (F.point m base ≡ a.1) × Aligned m (suc base) xs
+
+-- Reference by original number, nonzero kind and the point actually
+-- presented to both the wall and the external pairs.
+abbrev pub Source : R.Model → ℕ → List U.Input → ℕ → Type 0
+Source m base [] i = ⊥
+Source m base (a ∷ xs) i =
+    ((i ≡ base) × (a.0 ≢ 0) × (F.point m i ≡ a.1)) ⊎ Source m (suc base) xs i
+
+off : (b : Bool) → not b ≡ true → b ≡ false
+off false h = refl
+off true h = absurd (false≢true h)
+
+pub present : (m : R.Model) (base : ℕ) (xs : List U.Input) (i : ℕ) →
+    Aligned m base xs → I.Live base (mask xs) i →
+    (i < base + U.count xs) × Source m base xs i
+present m base [] i ok h = absurd h
+present m base (a ∷ xs) i ok (inl h) =
+    let good = (eqb-eq-false_iff a.0 0).0 (off (eqb a.0 0) h.1) in
+    (omega (h.0), inl (h.0, good, ap (F.point m) h.0 ∙ ok.0))
+present m base (a ∷ xs) i ok (inr h) =
+    let later = present m (suc base) xs i ok.1 h in
+    (omega (later.0), inr later.1)
+
+pub included : (m : R.Model) (base : ℕ) (xs : List U.Input) (i : ℕ) →
+    Source m base xs i → I.Live base (mask xs) i
+included m base [] i h = absurd h
+included m base (a ∷ xs) i (inl h) =
+    inl (h.0, ap not ((eqb-eq-false_iff a.0 0).1 h.1))
+included m base (a ∷ xs) i (inr h) = inr (included m (suc base) xs i h)
+
+abbrev pub indices : List B.Frame → List ℕ
+indices [] = []
+indices (f ∷ fs) = f.0 ∷ indices fs
+
+pub frame_ids : (c : B.Setup) (ids : List ℕ) (logs : B.Journals c ids) →
+    indices (B.actual_frames c ids logs) ≡ ids
+frame_ids c [] logs = refl
+frame_ids c (i ∷ ids) logs = ap (λ tail. i ∷ tail) (frame_ids c ids logs.1)
+
+abbrev pub Cover : R.Model → List U.Input → List ℕ → Type 0
+Cover m xs is =
+    (is ≡ I.indices 0 (mask xs)) × I.Distinct is ×
+    ((i : ℕ) → I.Has i is → (i < U.count xs) × Source m 0 xs i) ×
+    ((i : ℕ) → Source m 0 xs i → I.Has i is)
+
+pub covered : (c : B.Setup) (xs : List U.Input)
+    (logs : B.Journals c (I.indices 0 (mask xs))) →
+    Aligned c.model 0 xs → Cover c.model xs (indices (B.actual_frames c (I.indices 0 (mask xs)) logs))
+covered c xs logs ok =
+    let ids = I.indices 0 (mask xs) in
+    let path = frame_ids c ids logs in
+    let bound = λ (i : ℕ) (h : I.Has i ids).
+        present c.model 0 xs i ok (I.index_sound 0 (mask xs) i h) in
+    subst (Cover c.model xs) (sym path)
+        (refl, I.indices_distinct 0 (mask xs),
+         (λ i h. (omega ((bound i h).0), (bound i h).1)),
+         λ i h. I.index_complete 0 (mask xs) i (included c.model 0 xs i h))

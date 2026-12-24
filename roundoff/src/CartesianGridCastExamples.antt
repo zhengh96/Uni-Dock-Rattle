@@ -1,0 +1,59 @@
+-- The u32 saturation is intentional even though a passing grid guard
+-- makes saturation unnecessary on the shifted coordinate.
+from Prim.Native.Nat use min
+use DockRoundoff.CartesianGridCast as K
+use DockRoundoff.CartesianGridObserved as V
+use DockRoundoff.CartesianGridRead as T
+from Physics use scaled, shifted, zero
+from RattleFloats.Ieee use Float, canonical_nan, fin, inf, le, to_signed
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos, positive_part
+from reals.Rational.Rat use computes, nat, 𝟙, ◌+◌, ◌≤◌
+from std.Bool use false, true
+from std.Path use refl, ◌≡◌
+
+-- The u32 instance of RattleTyping.Scalars.from_float clamping
+-- includes this final min, redundant even outside the successful guard.
+pub clamping : (z : Float) → min (positive_part (to_signed 32 z)) 4294967295 ≡ K.cast z
+clamping z =
+    let h : min (K.cast z) 4294967295 ≡ K.cast z = omega (K.word z) in h
+
+pub saturated :
+    (K.cast canonical_nan ≡ 0) × (K.cast (inf true) ≡ 0) ×
+    (K.cast (inf false) ≡ 4294967295) × (K.cast (fin true 0 (pos 0)) ≡ 0) ×
+    (K.cast (fin true 7 (negsuc 1)) ≡ 0) ×
+    (K.cast (fin false 7 (negsuc 1)) ≡ 1) ×
+    (K.cast (fin false 8589934591 (negsuc 0)) ≡ 4294967295) ×
+    (K.cast (fin false 1 (pos 32)) ≡ 4294967295)
+saturated = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Closing the upper interval would admit 0 as the cast of exactly 1.
+pub strict_edge :
+    let z = fin false 1 (pos 0) in
+    (nat 0 ≤ val z) × (val z ≤ nat 0 + 𝟙) ×
+    (¬ V.Truncated z 0) × (K.cast z ≡ 1)
+unfolding val computes
+strict_edge = (tt, tt, (λ h. h.1 tt), refl)
+
+-- A saturating cast at 2^32 no longer satisfies the strict upper limit.
+pub clamped :
+    let z = fin false 1 (pos 32) in ¬ V.Truncated z (K.cast z)
+unfolding val computes
+clamped h = h.1 tt
+
+-- At +1/128 Å the exact scaled value 7812.5 lies at a tie.
+-- Test the actual shifted value, not the scale or ties-to-even.
+pub tick_tie :
+    let a = fin false 1 (negsuc 6) in
+    (T.permitted a zero ≡ true) × (K.cast (shifted a zero) ≡ 7813)
+tick_tie = (refl, refl)
+
+-- Scaling a = 18014398505 / 2^22 puts it 287680 / 2^22 below
+-- UINT32_MAX. The shift crosses that integer without leaving its bin.
+pub last_tick :
+    let a = fin false 18014398505 (negsuc 21) in
+    (T.permitted a zero ≡ true) ×
+    (le (shifted a zero) (fin false 4294967295 (pos 0)) ≡ false) ×
+    (K.cast (scaled a zero) ≡ 4294967294) ×
+    (K.cast (shifted a zero) ≡ 4294967295)
+last_tick = (refl, refl, refl, refl)

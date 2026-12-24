@@ -1,0 +1,154 @@
+-- An explicit donor scan has a zero incumbent with no attached atom.
+-- Keep the winning hydrogen ID together with the whole direction packet.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.DirectionFold as F
+use DockRoundoff.GradientNative as N
+from DockRoundoff.RayCertificate use analytical
+from DockRoundoff.RayDomain use minimum
+use DockRoundoff.RaySample as S
+use DockRoundoff.RaySlot as L
+from Physics use zero
+from RattleFloats.Ieee use eq, lt
+from RattleFloats.Value use val
+from reals.Rational.Rat use ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use ≤_refl
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Positions : Type 0
+Positions = ℕ → S.Site
+
+abbrev pub direction : N.explicit_direction_result → N.explicit_tangent_result → F.Direction
+direction angle g = record {
+    weight = angle.1;
+    donor = λ i. L.word L.donor i g;
+    hydrogen = λ i. L.word L.hydrogen i g;
+    acceptor = λ i. L.word L.acceptor i g
+  }
+
+-- Both lengths are returned even for candidates which lose. The
+-- zero shortcut needs evidence of a short ray from these very calls.
+abbrev pub Short : N.direction_ray_result → N.direction_ray_result → Type 0
+Short l r = (lt l.1 minimum ≡ true) ⊎ (lt r.1 minimum ≡ true)
+
+abbrev pub Normal : N.direction_ray_result → N.direction_ray_result → F.Candidate → Type 0
+Normal l r p =
+    (angle : N.explicit_direction_result) ×
+    let u = l.2 in let v = r.2 in
+    (val minimum ≤ val l.1) × (val minimum ≤ val r.1) ×
+    N.explicit_direction u.1 u.2 u.3 v.1 v.2 v.3 angle ×
+    (p.0.weight ≡ angle.1) ×
+    (eq angle.2 zero ≡ true → p.0 ≡ F.constant angle.1) ×
+    (eq angle.2 zero ≡ false →
+       (g : N.explicit_tangent_result) ×
+       N.explicit_tangent l.1 r.1 angle.0 u.1 u.2 u.3 v.1 v.2 v.3 g ×
+       (p.0 ≡ direction angle g)) ×
+    (lt l.1 minimum ≡ false) × (lt r.1 minimum ≡ false)
+
+abbrev pub Captured : S.Site → S.Site → S.Site → F.Candidate → Type 0
+Captured d h a p =
+    (l : N.direction_ray_result) × (r : N.direction_ray_result) ×
+    N.direction_ray d.0 d.1 d.2 h.0 h.1 h.2 l ×
+    N.direction_ray a.0 a.1 a.2 h.0 h.1 h.2 r ×
+    ((Short l r × (p.0 ≡ F.constant zero)) ⊎ Normal l r p)
+
+pub no_shortcut : (d h a : S.Site) (p : F.Candidate) → Captured d h a p →
+    ((l r : N.direction_ray_result) →
+        N.direction_ray d.0 d.1 d.2 h.0 h.1 h.2 l →
+        N.direction_ray a.0 a.1 a.2 h.0 h.1 h.2 r → ¬ Short l r) →
+    (l : N.direction_ray_result) × (r : N.direction_ray_result) ×
+    N.direction_ray d.0 d.1 d.2 h.0 h.1 h.2 l ×
+    N.direction_ray a.0 a.1 a.2 h.0 h.1 h.2 r × Normal l r p
+no_shortcut d h a p (l, r, dl, ar, inl short) pass = absurd (pass l r dl ar short.0)
+no_shortcut d h a p (l, r, dl, ar, inr normal) pass = (l, r, dl, ar, normal)
+
+abbrev pub Log : S.Site → Positions → S.Site → List F.Candidate → Type 0
+Log d x a [] = Unit
+Log d x a (p ∷ ps) = Captured d (x p.1) a p × Log d x a ps
+
+abbrev pub Open : S.Site → Positions → S.Site → F.Candidate → Type 0
+Open d x a p =
+    let h = x p.1 in
+    S.Valid d → S.Valid h → S.Valid a → S.Near d h → S.Near a h → S.Ramp d h a →
+    (left : N.direction_ray_result) × (right : N.direction_ray_result) ×
+    (angle : N.explicit_direction_result) × (g : N.explicit_tangent_result) ×
+    S.Calls d (x p.1) a left right angle g × (p.0 ≡ direction angle g)
+
+active : (d : S.Site) (x : Positions) (a : S.Site) (p : F.Candidate) →
+    F.score F.seed < F.score (F.offer p) → Captured d (x p.1) a p → Open d x a p
+active d x a p better (l, r, dl, ar, inl short) D H A close near ramp =
+    absurd (better (rw short.1 (≤_refl ℚ_algebra (val zero))))
+active d x a p better (l, r, dl, ar, inr (angle, trace))
+    D H A close near ramp =
+    let h = x p.1 in
+    let on = (analytical {Domain = λ _. Unit {0}} d.0 d.1 d.2 a.0 a.1 a.2 h.0 h.1 h.2
+        l r angle D.0 D.1 D.2 A.0 A.1 A.2 H.0 H.1 H.2
+        close near dl ar trace.0 trace.1 trace.2 ramp.0 ramp.1).0 in
+    let t = trace.5 on in
+    (l, r, angle, t.0, (dl, ar, trace.0, trace.1, trace.2, t.1), t.2)
+
+abbrev pub Chosen : S.Site → Positions → S.Site → F.Result → Type 0
+Chosen d x a z = (p : F.Candidate) × (z ≡ F.offer p) × Open d x a p
+
+locate : (d : S.Site) (x : Positions) (a : S.Site) (ps : List F.Candidate) (z : F.Result) →
+    F.score F.seed < F.score z → F.First z ps → Log d x a ps → Chosen d x a z
+locate d x a [] z pos impossible log = absurd impossible
+locate d x a (p ∷ ps) z pos (inl here) log =
+    (p, here, active d x a p (subst (λ b. F.score F.seed < F.score b) here pos) log.0)
+locate d x a (p ∷ ps) z pos (inr later) log = locate d x a ps z pos later.1 log.1
+
+picked : (d : S.Site) (x : Positions) (a : S.Site) (ps : List F.Candidate) (z : F.Result) →
+    Log d x a ps → ((z ≡ F.seed) ⊎ ((F.score F.seed < F.score z) × F.First z ps)) →
+    (z ≡ F.seed) ⊎ Chosen d x a z
+picked d x a ps z log (inl empty) = inl empty
+picked d x a ps z log (inr better) = inr (locate d x a ps z better.0 better.1 log)
+
+pub choice : (d : S.Site) (x : Positions) (a : S.Site) (ps : List F.Candidate)
+    (answers : F.Replies ps) → F.Finite ps → F.Calls F.seed ps answers → Log d x a ps →
+    let z = F.winner F.seed ps answers in
+    F.Maximum F.seed ps z × ((z ≡ F.seed) ⊎ Chosen d x a z)
+choice d x a ps answers finite calls log =
+    let maximum = (F.explicit ps answers finite calls).0 in
+    (maximum, picked d x a ps (F.winner F.seed ps answers) log maximum.3)
+
+-- The roster is an input from the donor site. A correspondence by set
+-- would allow a later tied candidate to appear before the actual winner.
+abbrev pub ids : List F.Candidate → List ℕ
+ids [] = []
+ids (p ∷ ps) = p.1 ∷ ids ps
+
+abbrev pub Member : ℕ → List ℕ → Type 0
+Member j [] = ⊥
+Member j (k ∷ ks) = (j ≡ k) ⊎ Member j ks
+
+index : Option ℕ → ℕ
+index none = 0
+index (some n) = n
+
+found : (p : F.Candidate) (ps : List F.Candidate) (z : F.Result) →
+    z ≡ F.offer p → F.First z ps → Member p.1 (ids ps)
+unfolding index
+found p [] z offer impossible = absurd impossible
+found p (q ∷ qs) z offer (inl same) =
+    inl (ap (λ b. index b.1) (sym offer ∙ same))
+found p (q ∷ qs) z offer (inr later) =
+    inr (found p qs z offer later.1)
+
+pub member : (p : F.Candidate) (ps : List F.Candidate) (z : F.Result) (ks : List ℕ) →
+    ids ps ≡ ks → ¬ F.Upper F.seed ps → F.Maximum F.seed ps z →
+    z ≡ F.offer p → Member p.1 ks
+member p ps z ks order positive best offer =
+    subst (Member p.1) order (first best.3)
+  where
+    first : ((z ≡ F.seed) ⊎ ((F.score F.seed < F.score z) × F.First z ps)) →
+        Member p.1 (ids ps)
+    first (inl empty) = absurd (positive ((F.retained F.seed z ps best).0 empty))
+    first (inr win) = found p ps z offer win.1
+
+pub exact_order : (d : F.Direction) →
+    ids [ (d, 2), (d, 2), (d, 1) ] ≡ [ 2, 2, 1 ]
+exact_order d = refl

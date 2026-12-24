@@ -1,0 +1,59 @@
+-- The field is the live accumulator before this hit. A zero angular
+-- partial has no side call. Its unchanged word still satisfies the
+-- scalar update relation, including a negative zero in the field.
+from Prim.Native.Nat use ℕ
+use DockRoundoff.CartesianWriteback as W
+use DockRoundoff.CartesianWrites as Z
+use DockRoundoff.DirectionHit as H
+use DockRoundoff.DirectionRoles as R
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientNative as N
+from Physics use step_direction, step_sum, zero
+from RattleFloats.Ieee use Float, eq
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Frame : Z.Field → Float → ℕ → Z.Field → Type 0
+Frame field a j next =
+    (eq a zero ≡ true → next ≡ field) ×
+    ((k : ℕ) → k ≢ j → next k ≡ field k)
+
+abbrev pub State : G.Coordinate → Z.Field → Float → ℕ → W.Point → Z.Field → Type 0
+State axis field a j d next =
+    Frame field a j next ×
+    (next j ≡ step_sum a (field j) (step_direction a (d axis))) ×
+    N.gradient_update (field j) zero a (d axis) false
+        (field j, step_direction a (d axis), next j)
+
+abbrev expected : G.Coordinate → Z.Field → Float → ℕ → W.Point → Bool → Z.Field
+expected axis field a j d b =
+    Z.execute field (cond b [] [ (j, Z.cone a (d axis)) ])
+
+at : (axis : G.Coordinate) (field : Z.Field) (a : Float) (j : ℕ) (d : W.Point) (b : Bool) →
+    eq a zero ≡ b →
+    let next = expected axis field a j d b in
+    ((k : ℕ) → k ≢ j → next k ≡ field k) ×
+    (next j ≡ step_sum a (field j) (step_direction a (d axis)))
+at axis field a j d false test =
+    let word = step_sum a (field j) (step_direction a (d axis)) in
+    (Z.frame field j word, Z.at_site field j word)
+at axis field a j d true test =
+    (λ k distinct. refl, rw test refl)
+
+pub scatter : (axis : G.Coordinate) (field : Z.Field) (a : Float) (j : ℕ) (d : W.Point)
+    (side : W.Side) → W.SideCheck axis field a side → R.side side ≡ some (j, d) →
+    State axis field a j d (W.scatter axis field side)
+scatter axis field a j d side check chosen =
+    let move = H.attachment axis field a side [] check ∙
+        ap (λ h. Z.execute field (H.pending axis a h [])) chosen in
+    let state = expected axis field a j d in
+    let checked = at axis field a j d (eq a zero) refl in
+    let same = checked.1 in
+    let step : N.gradient_update (field j) zero a (d axis) false
+          (field j, step_direction a (d axis), state (eq a zero) j) =
+          (refl, refl, rw same refl) in
+    subst (State axis field a j d) (sym move)
+        ((λ inactive. ap state inactive, checked.0), same, step)

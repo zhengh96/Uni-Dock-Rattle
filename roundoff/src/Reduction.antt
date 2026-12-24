@@ -1,0 +1,144 @@
+-- Sequential binary64 addition in the order in which the engine visits terms.
+-- Every term comes with its own exact rational reference and absolute uncertainty.
+from DockRoundoff.Cap use Within, limit, size
+from DockRoundoff.Optimization use Energy
+use DockRoundoff.Pruning as Cut
+from Prim.Native.Nat use ◌^◌
+from Physics use accumulate
+from RattleFloats.Code use add, done
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Tracking use accurate
+from RattleFloats.Proofs.Using use good_at
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracking use Atom, Claim, Setting, Step, accepts, run, tests
+from RattleFloats.Value use val
+from reals.Rational.Dec use T
+from reals.Rational.Rat use abs, computes, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_nonneg, abs-add, abs-≤, neg-≤-abs, ≤-abs, ≤_refl
+from reals.Solver.Poly use var, ◌⊕◌
+from reals.Solver.Ring use eval
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+abbrev pub tolerance : ℚ
+tolerance = 1 // 2147483648
+
+abbrev settings : Setting
+settings = record { ranges = []; rules = []; rounds = 0; given = 2; small = 1 // 1099511627776 }
+
+abbrev bounds : List Atom
+bounds = [ limit (nat 1048576), limit (nat 1048576) ]
+
+abbrev addition : List Step
+addition = (add 0 1 λ _. done) 2
+
+abbrev claims : List Claim
+claims = [ record { computed = var 2; wanted = var 0 ⊕ var 1; most = tolerance; powers = [] } ]
+
+add_checked : T (accepts settings bounds [ var 0, var 1 ] addition claims)
+unfolding tests
+add_checked = tt
+
+pub step : (s x : Float) → Energy s → Energy x
+    → Within (accumulate s x) (val s + val x) tolerance
+unfolding tests eval
+step s x S X =
+    let xs = [ s, x ] in
+    let (good, holds) = accurate settings bounds [ var 0, var 1 ] addition claims add_checked
+        [] [ val s, val x ] xs tt refl
+        (size _ (val s) (unfold computes in tt) S.1, (size _ (val x) (unfold computes in tt) X.1, tt))
+        tt ((S.0, refl), ((X.0, refl), tt)) tt in
+    (good_at (run addition xs) 2 good, holds.0)
+
+abbrev pub Terms : Type 0
+Terms = List (Float × ℚ × ℚ)
+
+abbrev pub Valid : Terms → Type 0
+Valid [] = Unit
+Valid (t ∷ ts) = Within t.0 t.1 t.2 × Valid ts
+
+abbrev pub budget : Terms → ℚ
+budget [] = 𝟘
+budget (t ∷ ts) = abs t.1 + t.2 + tolerance + budget ts
+
+abbrev pub target : ℚ → Terms → ℚ
+target a [] = a
+target a (t ∷ ts) = target (a + t.1) ts
+
+abbrev pub uncertainty : ℚ → Terms → ℚ
+uncertainty e [] = e
+uncertainty e (t ∷ ts) = uncertainty (e + t.2 + tolerance) ts
+
+abbrev pub values : Terms → List Float
+values [] = []
+values (t ∷ ts) = t.0 ∷ values ts
+
+abbrev pub Nonnegative : Terms → Type 0
+Nonnegative [] = Unit
+Nonnegative (t ∷ ts) = (𝟘 ≤ val t.0) × Nonnegative ts
+
+abbrev pub sum : Float → Terms → Float
+sum s ts = Cut.full s (values ts)
+
+radius : (x : Float) (a e : ℚ) → Within x a e → 𝟘 ≤ e
+radius x a e p =
+    let h : 𝟘 ≤ abs (val x - a) = abs_nonneg ℚ_algebra (val x - a) in
+    lin (h & p.1) (reify atom) unfold follows in tt
+
+nonneg : (ts : Terms) → Valid ts → 𝟘 ≤ budget ts
+nonneg [] v = ≤_refl ℚ_algebra 𝟘
+nonneg (t ∷ ts) v =
+    let p : 𝟘 ≤ abs t.1 = abs_nonneg ℚ_algebra t.1 in
+    lin (p & radius t.0 t.1 t.2 v.0 & nonneg ts v.1) (reify atom) unfold follows in tt
+
+pub sides : (x : Float) (a e : ℚ) → Within x a e
+    → (val x ≤ a + e) × (a ≤ val x + e)
+sides x a e h =
+    let p : val x - a ≤ abs (val x - a) = ≤-abs ℚ_algebra (val x - a) in
+    let q : neg (val x - a) ≤ abs (val x - a) = neg-≤-abs ℚ_algebra (val x - a) in
+    (lin (p & h.1) (reify atom) unfold follows in tt,
+     lin (q & h.1) (reify atom) unfold follows in tt)
+
+compact : (x : Float) (a e : ℚ) → Within x a e → abs a + e ≤ nat 1048576 → Energy x
+compact x a e h bound =
+    let p : a ≤ abs a = ≤-abs ℚ_algebra a in
+    let q : neg a ≤ abs a = neg-≤-abs ℚ_algebra a in
+    let t = sides x a e h in
+    (h.0, abs-≤ ℚ_algebra (val x) (nat 1048576)
+        (lin (p & t.0 & bound) (reify atom) unfold follows in tt)
+        (lin (q & t.1 & bound) (reify atom) unfold follows in tt))
+
+combine : (s x : Float) (a e b f : ℚ)
+    → Within s a e → Within x b f → Energy s → Energy x
+    → Within (accumulate s x) (a + b) (e + f + tolerance)
+combine s x a e b f h k S X =
+    let n = accumulate s x in
+    let r = step s x S X in
+    let facts = sides s a e h & sides x b f k & sides n (val s + val x) tolerance r in
+    (r.0, abs-≤ ℚ_algebra (val n - (a + b)) ((e + f + tolerance) * 𝟙)
+        (lin facts (reify atom) unfold follows in tt)
+        (lin facts (reify atom) unfold follows in tt))
+
+pub initial_budget : (n : ℚ) → n ≤ nat 1048576 → abs 𝟘 + 𝟘 + n ≤ nat 1048576
+initial_budget n h =
+    let p : abs 𝟘 ≤ 𝟘 = unfold computes in tt in
+    lin (p & h) (reify atom) unfold follows in tt
+
+pub sum_error : (s : Float) (a e : ℚ) (ts : Terms)
+    → Within s a e → Valid ts → abs a + e + budget ts ≤ nat 1048576
+    → Within (sum s ts) (target a ts) (uncertainty e ts)
+      × (Nonnegative ts → Cut.Valid s (values ts))
+sum_error s a e [] h v bound = (h, λ _. h.0)
+sum_error s a e (t ∷ ts) h v bound =
+    let A : 𝟘 ≤ abs a = abs_nonneg ℚ_algebra a in
+    let facts = A & radius s a e h & nonneg ts v.1 & bound in
+    let S = compact s a e h (lin (bound & nonneg (t ∷ ts) v) (reify atom) unfold follows in tt) in
+    let X = compact t.0 t.1 t.2 v.0 (lin facts (reify atom) unfold follows in tt) in
+    let p = combine s t.0 a e t.1 t.2 h v.0 S X in
+    let add_bound : abs (a + t.1) ≤ abs a + abs t.1 = abs-add ℚ_algebra a t.1 in
+    let more = sum_error (accumulate s t.0) (a + t.1) (e + t.2 + tolerance) ts
+        p v.1 (lin (add_bound & bound) (reify atom) unfold follows in tt) in
+    let step_bound : abs (val s + val t.0) ≤ nat (2 ^ 1020) =
+        lin (abs-add ℚ_algebra (val s) (val t.0) & S.1 & X.1) (reify atom) unfold follows in tt in
+    (more.0, λ sign. (S.0, X.0, sign.0, step_bound, more.1 sign.1))

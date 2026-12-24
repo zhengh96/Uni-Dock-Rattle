@@ -1,0 +1,94 @@
+-- Geometry for one strict contact and one ordered component update.
+from DockRoundoff.Cap use Within
+use DockRoundoff.ChargeProduct as P
+from DockRoundoff.ContactGeometry use contact_geometry
+from DockRoundoff.Distance use exact2
+use DockRoundoff.Electrostatic as E
+use DockRoundoff.GradientChain as G
+use DockRoundoff.GradientChainBounds as B
+use DockRoundoff.GradientUpdate as U
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.RadialProjection as R
+use DockRoundoff.SearchRadialGradient as S
+use DockRoundoff.Surface as Surface
+from Physics use accumulate, bond_on, diff, distance2, radius, zero
+from RattleFloats.Ieee use Float, fin
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use computes, nat, ◌+◌, ◌-◌, ◌<◌
+from reals.Rational.RatLaws use ℚ_algebra, ≤_antisymm
+from reals.Solver.Order use ≤-abs
+from std.Bool use Bool, false, true
+from std.Path use refl, ◌≡◌
+
+-- A tie in the radii sum changes the hydrogen-bond branch. Subtracting
+-- each radius separately would turn a zero gap into a negative gap.
+pub surface_tie :
+    let x = fin false 3 (pos 0) in
+    let p = fin false 3 (negsuc 0) in
+    let q = fin false 6755399441055745 (negsuc 51) in
+    let r = radius (distance2 x zero zero zero zero zero) in
+    let d = diff r (accumulate p q) in
+    Surface.Atomic p × Surface.Atomic q × (exact2 x zero zero zero zero zero < nat 64) ×
+    (r ≡ x) × (d ≡ zero) × (val d - (val r - (val p + val q)) ≡ bit 52) ×
+    (bond_on true d ≡ false) × (bond_on true (diff (diff r p) q) ≡ true)
+unfolding tests val computes
+surface_tie = (((tt, tt), tt, tt), ((tt, tt), tt, tt), (λ bad. bad), refl, refl,
+               ≤_antisymm _ _ tt tt, refl, refl)
+
+-- Both internal and intermolecular contacts use this geometry. The
+-- gap error is relative to the represented radius and the exact sum
+-- of the two stored atomic radii, before rounding that sum.
+pub contact_inputs : (lx ly lz rx ry rz p q : Float)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Surface.Atomic p → Surface.Atomic q
+    → let r = radius (distance2 lx ly lz rx ry rz) in
+      let d = diff r (accumulate p q) in
+      E.Radius r × S.Geometry r (diff lx rx) (diff ly ry) (diff lz rz) ×
+      Bounded d (nat 6) × Within d (val r - (val p + val q)) (bit 47)
+contact_inputs lx ly lz rx ry rz p q Lx Ly Lz Rx Ry Rz inside left right =
+    let r = radius (distance2 lx ly lz rx ry rz) in
+    let (range, geometry) = contact_geometry lx ly lz rx ry rz Lx Ly Lz Rx Ry Rz inside in
+    let limit = range.0.1 & ≤-abs ℚ_algebra (val r) in
+    let gap = Surface.rounded_gap r p q range.0.0 range.1 (lin limit (reify atom) unfold follows in tt)
+        left right in
+    (range, geometry, gap.0, gap.1)
+
+-- The search and update contracts refer to the same returned tuple.
+-- Real slopes are evaluated at the represented geometry. The direction
+-- weight and its derivative, and the old accumulator, are inputs.
+pub coordinate_chain_error : (lx ly lz rx ry rz p q : Float)
+    (a b w h t k direction : Float) (hydro aromatic bond : Bool)
+    (f x y scale : Float) (charged : Bool) (search : S.Result) (axes : R.Result)
+    (i : G.Coordinate) (on : Bool) (old derivative : Float) (out : U.Result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Surface.Atomic p → Surface.Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1) → Bounded h (nat 1)
+    → Bounded t (nat 1) → Bounded k (nat 1) → Bounded direction (nat 1)
+    → Bounded f (nat 1) → P.Domain x y scale
+    → Bounded old (nat 1073741824) → Bounded derivative (nat 16777216)
+    → let dx = diff lx rx in
+      let dy = diff ly ry in
+      let dz = diff lz rz in
+      let r = radius (distance2 lx ly lz rx ry rz) in
+      let d = diff r (accumulate p q) in
+      (S.Contract d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes ×
+       U.Contract on old (G.input i on axes) search.2.2 derivative out)
+    → let slope = S.ideal d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      let angle = G.angular d a b w h t k direction hydro aromatic bond r f x y scale charged in
+      S.Guarantees d a b w h t k direction hydro aromatic bond r f x y scale charged dx dy dz search axes ×
+      B.Axes r slope dx dy dz axes × Bounded search.2.2 (nat 3) ×
+      G.Update i on r dx dy dz old derivative search axes out slope angle
+coordinate_chain_error lx ly lz rx ry rz p q a b w h t k direction hydro aromatic bond
+                       f x y scale charged search axes i on old derivative out
+                       Lx Ly Lz Rx Ry Rz inside left right A B1 W H T K D F sites O V calls =
+    let geo = contact_inputs lx ly lz rx ry rz p q Lx Ly Lz Rx Ry Rz inside left right in
+    let r = radius (distance2 lx ly lz rx ry rz) in
+    let d = diff r (accumulate p q) in
+    G.gradient_chain_error d a b w h t k direction hydro aromatic bond r f x y scale charged
+        (diff lx rx) (diff ly ry) (diff lz rz) search axes i on old derivative out
+        (geo.2, A, B1, W, H, T, K, D) geo.0 F sites geo.1 O V calls.0 calls.1

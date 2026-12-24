@@ -1,0 +1,92 @@
+-- Counterexamples for the outer search rows with a fixed returned box tuple.
+use DockRoundoff.CartesianJoint as J
+use DockRoundoff.CartesianJournal as K
+use DockRoundoff.CartesianRows as R
+use DockRoundoff.CartesianStitch as S
+use DockRoundoff.CartesianStitchRows as X
+use DockRoundoff.CartesianWallArithmetic as B
+use DockRoundoff.CartesianWallAxis as A
+use DockRoundoff.CartesianWallBox as Box
+use DockRoundoff.CartesianWallJoint as P
+use DockRoundoff.CartesianWallRows as F
+use DockRoundoff.CartesianWriteRows as W
+use DockRoundoff.GradientChain as C
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Pruning use full
+from Physics use zero
+from RattleFloats.Ieee use Float, eq, fin, neg
+from RattleFloats.Rounds use bit
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from RattleIntegers.Integer use negsuc, pos
+from reals.Rational.Rat use abs, computes, nat, ◌*◌, ◌-◌, ◌<◌
+from std.Bool use false, false≢true, true
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, sym, ◌≡◌
+
+-- Each exact excess is 32768 - 2^-39, exactly between consecutive
+-- binary64 numbers. Rounding to even selects 32768 on every axis.
+pub rounded_corner :
+    let x = fin false 1 (pos 14) in
+    let lo = neg x in
+    let hi = fin true 9007199254740991 (negsuc 38) in
+    let e = fin false 15 (pos 16) in
+    Box.Domain x x x lo lo lo hi hi hi ×
+    N.box_wall x x x lo lo lo hi hi hi B.slope (e, B.slope, B.slope, B.slope) ×
+    (bit 35 < abs (val e - nat 30 * (val x - val hi)))
+unfolding tests val computes
+rounded_corner =
+    let axis : A.Domain (fin false 1 (pos 14)) (fin true 1 (pos 14))
+                        (fin true 9007199254740991 (negsuc 38)) =
+            (((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), tt) in
+    ((axis, axis, axis), (refl, refl, refl, refl), λ bad. bad)
+
+-- One ligand site at (2,0,0) lies outside the box [-1,1]^3. There
+-- are no receptor atoms. Both the energy and x gradient must be ten.
+abbrev pub one : Float
+one = fin false 1 (pos 0)
+
+abbrev pub site : R.Site
+site = record { x = fin false 1 (pos 1); y = zero; z = zero;
+                radius = one; charge = zero; charged = false }
+
+abbrev pub model : R.Model
+model = record {
+    ligand = λ i. site; receptor = λ j. site;
+    gauss1 = zero; gauss2 = zero; repulsion = zero; hydrophobic = zero;
+    hbond = zero; elec = zero; scale = one; flags = λ k. (false, false, false);
+    direction = λ k. one }
+
+abbrev pub out : F.Returns
+out i = (B.slope, B.slope, zero, zero)
+
+abbrev pub logs : R.Logs model R.scan [ 0 ] []
+logs = ((B.slope, tt), tt)
+
+pub empty_neighbours : (extra : K.Extra) →
+    let walls = F.walls model (neg one, neg one, neg one) (one, one, one) out in
+    let bs = P.blocks model R.scan [ 0 ] [] logs out extra in
+    let events = X.rows model R.scan [ 0 ] [] logs walls in
+    let words = X.words model R.scan [ 0 ] [] logs walls in
+    S.Linked zero events words B.slope × (B.slope ≡ full zero words) ×
+    J.Projection bs × (W.run C.first W.cleared bs 0 ≡ B.slope) ×
+    (W.run C.second W.cleared bs 0 ≡ zero) × (W.run C.third W.cleared bs 0 ≡ zero)
+unfolding tests val computes
+empty_neighbours extra =
+    let ax : A.Domain site.x (neg one) one =
+             (((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), tt) in
+    let ay : A.Domain zero (neg one) one =
+             (((tt, tt), tt), ((tt, tt), tt), ((tt, tt), tt), tt) in
+    let proof = P.joint_rows model R.scan [ true ] [] logs (neg one, neg one, neg one)
+          (one, one, one) out extra ((tt, tt), tt)
+          (((ax, ay, ay), (refl, refl, refl, refl)), refl, tt) (λ axis. (tt, tt)) in
+    (proof.0, (proof.7 (tt, tt)).0, proof.3, refl, refl, refl)
+
+-- A second, unrelated wall vector would also satisfy Ready on this row.
+-- Its history writes zero, contradicting the required shared layout.
+pub detached_gradient : (extra : K.Extra) →
+    let wrong = J.blocks model R.scan [ 0 ] [] logs (λ i axis. zero) extra in
+    J.Ready wrong × (W.run C.first W.cleared wrong 0 ≡ zero) ×
+    (¬ J.Layout model R.scan [ 0 ] [] logs (F.gradients out) extra wrong)
+detached_gradient extra =
+    ((λ axis. (tt, tt)), refl, λ bad. false≢true (ap (λ f. eq B.slope (f C.first)) bad.1))

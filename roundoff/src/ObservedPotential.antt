@@ -1,0 +1,102 @@
+-- Default SEARCH only. Site annotations, direction and two exp results
+-- are inputs. All other score words are independently reconstructed.
+use DockRoundoff.ObservedRow as R
+use PairGaussian as G
+use Physics as P
+from Prim.Native.Nat use ℕ
+from RattleFloats.Ieee use Float, binary64, of_bits
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev Weights : Type 0
+Weights = Float × Float × Float × Float × Float × Float × Float
+
+abbrev defaults : Weights
+defaults =
+    (of_bits binary64 13811228608933820944, of_bits binary64 13793358325612414815,
+     of_bits binary64 4605743473683076261, of_bits binary64 13806667363231220105,
+     of_bits binary64 13828455778228438565, P.zero, of_bits binary64 4621819117588971520)
+
+abbrev pub Site : Type 0
+Site = Float × Bool × Bool × Bool × Bool
+
+abbrev Gaussian : Type 0
+Gaussian = Float × Float × Float × Float × Float × Float × Float × Float
+
+pub record Packet : Type 0 where
+  pub left : Site
+  pub right : Site
+  pub direction : Float
+  pub weights : Weights
+  pub gap : Float
+  pub gaussian : Gaussian
+  pub raw : R.Point
+
+abbrev surface : Packet → R.Hit → Float
+surface a h = P.diff h.call.range (P.accumulate a.left.0 a.right.0)
+
+abbrev terms : Packet → Float → Gaussian
+terms a d =
+    let x = a.gaussian.2 in let y = a.gaussian.3 in
+    let f = defaults.0 in let g = defaults.1 in
+    (G.first_exponent d, G.second_exponent d, x, y,
+     G.weighted f x, G.weighted g y, G.gauss_sum f g x y, G.gauss_rate d f g x y)
+
+abbrev potential : Packet → R.Hit → R.Point
+potential a h =
+    let d = surface a h in
+    let g = terms a d in
+    let e = P.rep_energy d defaults.2 g.6 in let s = P.rep_slope d defaults.2 g.7 in
+    let l = a.left in let r = a.right in
+    let aromatic = P.both_marked l.1 r.1 in let hydro = P.both_marked l.2 r.2 in
+    let mix = P.hydro_total aromatic defaults.3 P.zero in
+    let u = P.choose hydro (mix e (P.response d P.hydro_lo P.hydro_hi)) e in
+    let v = P.choose hydro (mix s (P.slope d P.hydro_lo P.hydro_hi)) s in
+    let active = P.bond_on (P.complementary l.3 l.4 r.3 r.4) d in
+    let k = defaults.4 in
+    let t = P.hbond_angular k (P.response d P.hbond_lo P.zero) in
+    (P.choose active (P.hbond_energy u (P.hbond_component t a.direction)) u,
+     P.choose active (P.hbond_radial v k (P.slope d P.hbond_lo P.zero) a.direction) v,
+     P.choose active t P.zero)
+
+-- None of the three capped values, raw triple, recorded gap or
+-- intermediate Gaussian sums is read to compute the new score.
+abbrev scored : Packet → R.Hit → R.Hit
+scored a h =
+    let u = potential a h in let c = h.call in
+    record { call = record { p = c.p; q = c.q; range = c.range;
+             energy = P.energy u.0; radial = P.partial u.0 u.1; angular = P.partial u.0 u.2;
+             tangent = c.tangent; side = c.side }; observed = h.observed }
+
+abbrev pub Scored : Packet → R.Hit → Type 0
+Scored a h =
+    a.weights ≡ defaults × surface a h ≡ a.gap × terms a (surface a h) ≡ a.gaussian ×
+    potential a h ≡ a.raw × scored a h ≡ h
+
+abbrev pub Aligned : List Packet → List R.Hit → Type 0
+Aligned [] [] = Unit
+Aligned [] (h ∷ hs) = ⊥
+Aligned (a ∷ xs) [] = ⊥
+Aligned (a ∷ xs) (h ∷ hs) = Scored a h × Aligned xs hs
+
+abbrev pub rebuild : List Packet → List R.Hit → List R.Hit
+rebuild [] hs = []
+rebuild (a ∷ xs) [] = []
+rebuild (a ∷ xs) (h ∷ hs) = scored a h ∷ rebuild xs hs
+
+pub identical : (xs : List Packet) (hs : List R.Hit) → Aligned xs hs → rebuild xs hs ≡ hs
+identical [] [] _ = refl
+identical [] (h ∷ hs) bad = absurd bad
+identical (a ∷ xs) [] bad = absurd bad
+identical (a ∷ xs) (h ∷ hs) w =
+    ap (λ y. y ∷ rebuild xs hs) w.0.4 ∙ ap (λ ys. h ∷ ys) (identical xs hs w.1)
+
+pub complete : (xs : List Packet) (s : R.State) (hs : List R.Hit) (t : R.State)
+    (i : ℕ) (out : R.Field) → Aligned xs hs → R.Trace s hs t →
+    R.present i t.2 ≡ true → R.commit i t ≡ out →
+    R.run s (rebuild xs hs) ≡ t × R.commit i (R.run s (rebuild xs hs)) ≡ out
+complete xs s hs t i out pairing trace valid done =
+    let base = R.checked s hs t i out trace valid done in
+    let same = ap (R.run s) (identical xs hs pairing) in
+    (same ∙ base.2, ap (R.commit i) same ∙ base.3)

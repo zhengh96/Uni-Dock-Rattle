@@ -1,0 +1,120 @@
+-- Each source adapter reads the energy field actually passed to accumulate.
+-- Its reference is analytic at the represented gap, radius and direction.
+from DockRoundoff.CartesianEnergy use Add, Calls, Estimate, Events, Local
+use DockRoundoff.CappedPairTransfer as T
+use DockRoundoff.ChargeProduct as P
+use DockRoundoff.ChargeProductPair as Q
+use DockRoundoff.ContactJoin as C
+from DockRoundoff.Distance use exact2
+use DockRoundoff.GeometryOutputs as G
+use DockRoundoff.GradientNative as N
+use DockRoundoff.GradientNativeBinding as Bridge
+from DockRoundoff.GradientPipeline use internal_from_source
+from DockRoundoff.Optimization use Bounded
+use DockRoundoff.SearchRadialGradient as S
+from DockRoundoff.Surface use Atomic
+from Physics use unit, zero
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Bounds use T_of_true, true_of_T
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracked use Good
+from RattleFloats.Tracking use tests
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use rat, ◌*◌, ◌+◌
+from reals.Rational.Rat use computes, leb, nat, ℚ, ◌<◌, ◌≤◌
+from reals.Rational.RatLaws use leb→≤, ≤→leb
+from std.Bool use Bool, false, false≢true, not, true
+from std.List use ◌∷◌
+from std.Path use refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub inter : Float → Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → Float → Float → Float → Float → Bool → ℝ
+inter d a b w h k direction hydro aromatic bond r f x y scale charged =
+    T.capped (C.energy d a b w h zero k direction hydro aromatic bond +
+        P.ideal x y scale charged * Q.energy_per_charge r f)
+
+abbrev pub intra_target : Float → Float → Float → Float → Float → Float →
+    Bool → Bool → Bool → Float → ℝ
+intra_target d a b w h k hydro aromatic bond intra =
+    T.capped (real intra * C.energy d a b w h zero k unit hydro aromatic bond)
+
+-- Search::cartesian sets the aromatic contact coefficient to +0. The
+-- angular weight is still the value supplied to this contact, even at a tie.
+no_aromatic : Bounded zero (nat 1)
+unfolding tests val computes
+no_aromatic = ((tt, tt), tt)
+
+pub search_term : (lx ly lz rx ry rz p q : Float) (delta : N.displacement2_result)
+    (surface : N.contact_surface_result) (a b w h k direction : Float) (hydro aromatic bond : Bool)
+    (f x y scale : Float) (charged : Bool) (result : N.search_gradient_result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Atomic p → Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1) → Bounded h (nat 1)
+    → Bounded k (nat 1) → Bounded direction (nat 1) → Bounded f (nat 1) → P.Domain x y scale
+    → N.displacement2 lx ly lz rx ry rz delta
+    → N.contact_surface delta.3 p q surface
+    → N.search_gradient surface.2 a b w h zero k direction hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result
+    → Estimate result.0.2.0
+        (inter surface.2 a b w h k direction hydro aromatic bond surface.0 f x y scale charged)
+        (rat (bit 30))
+search_term lx ly lz rx ry rz p q delta surface a b w h k direction hydro aromatic bond
+            f x y scale charged result Lx Ly Lz Rx Ry Rz inside left right A B W H K D F sites ds rs search =
+    let displacement = Bridge.displacement_contract lx ly lz rx ry rz delta ds in
+    let gap = Bridge.surface_contract delta.3 p q surface rs in
+    let geo = (G.geometry_outputs lx ly lz rx ry rz p q delta surface
+        Lx Ly Lz Rx Ry Rz inside left right (displacement, gap)).2 in
+    let pair = Bridge.search_contract surface.2 a b w h zero k direction hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result search in
+    let out = S.search_radial_error surface.2 a b w h zero k direction hydro aromatic bond surface.0
+        f x y scale charged delta.0 delta.1 delta.2 result.0 result.1
+        (geo.2, A, B, W, H, no_aromatic, K, D) geo.0 F sites geo.1 pair in
+    (out.0.4, out.0.7.0)
+
+pub internal_term : (lx ly lz rx ry rz p q : Float) (delta : N.displacement2_result)
+    (surface : N.contact_surface_result) (a b w h k : Float) (hydro aromatic bond : Bool)
+    (intra : Float) (result : N.internal_gradient_result)
+    → Good lx → Good ly → Good lz → Good rx → Good ry → Good rz
+    → exact2 lx ly lz rx ry rz < nat 64 → Atomic p → Atomic q
+    → Bounded a (nat 1) → Bounded b (nat 1) → Bounded w (nat 1)
+    → Bounded h (nat 1) → Bounded k (nat 1) → Bounded intra (nat 1)
+    → N.displacement2 lx ly lz rx ry rz delta
+    → N.contact_surface delta.3 p q surface
+    → N.internal_gradient surface.2 a b w h k hydro aromatic bond intra surface.0
+        delta.0 delta.1 delta.2 result
+    → Estimate result.2.0
+        (intra_target surface.2 a b w h k hydro aromatic bond intra) (rat (bit 33))
+internal_term lx ly lz rx ry rz p q delta surface a b w h k hydro aromatic bond intra result
+              Lx Ly Lz Rx Ry Rz inside left right A B W H K scale ds rs contacts =
+    let out = internal_from_source lx ly lz rx ry rz p q delta surface a b w h k hydro aromatic bond
+        intra result Lx Ly Lz Rx Ry Rz inside left right A B W H K scale ds rs contacts in
+    (out.4.0, out.4.3)
+
+-- Pair eligibility is the strict exact-coordinate cutoff. Use the same
+-- six input words as for the term theorem. No active flag is supplied here.
+abbrev pub candidate : ℚ → Float → Float → ℝ → ℝ → Events → Events
+candidate q x z b f rows = (not (leb (nat 64) q), x, z, b, f) ∷ rows
+
+by_cutoff : (q : ℚ) (outside : Bool) (s x z : Float) (b f : ℝ) (rows : Events)
+    → leb (nat 64) q ≡ outside
+    → (q < nat 64 → Add s x z × Estimate x b f) → (nat 64 ≤ q → z ≡ s)
+    → Calls z rows → Local rows
+    → let stream = (not outside, x, z, b, f) ∷ rows in
+      Calls s stream × Local stream
+by_cutoff q true s x z b f rows h hit miss calls valid =
+    ((miss (leb→≤ _ _ (T_of_true _ h)), calls), valid)
+by_cutoff q false s x z b f rows h hit miss calls valid =
+    let inside : q < nat 64 = λ bad. false≢true (sym h ∙ true_of_T _ (≤→leb _ _ bad)) in
+    let pair = hit inside in
+    ((pair.0, calls), (pair.1, valid))
+
+pub prepend_candidate : (lx ly lz rx ry rz s x z : Float) (b f : ℝ) (rows : Events)
+    → let q = exact2 lx ly lz rx ry rz in
+      (q < nat 64 → Add s x z × Estimate x b f) → (nat 64 ≤ q → z ≡ s)
+      → Calls z rows → Local rows
+      → Calls s (candidate q x z b f rows) × Local (candidate q x z b f rows)
+prepend_candidate lx ly lz rx ry rz s x z b f rows =
+    let q = exact2 lx ly lz rx ry rz in
+    by_cutoff q (leb (nat 64) q) s x z b f rows refl

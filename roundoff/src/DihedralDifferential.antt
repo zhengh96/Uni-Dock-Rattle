@@ -1,0 +1,107 @@
+-- Instantiate the oriented differential at the exact rational differences
+-- of stored coordinates. The tangent directions can be arbitrary reals.
+use DockRoundoff.DihedralCenter as C
+use DockRoundoff.DihedralCenterBounds as R
+use DockRoundoff.DihedralEnds as E
+use DockRoundoff.DihedralGuard as D
+use DockRoundoff.DihedralTransfer as T
+from DockRoundoff.DihedralDifferentialPlane use V, cross, dot, minus, scale, work
+from DockRoundoff.DihedralDifferentialWork use Jet, Rate, angular_work, arguments
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub
+from RattleFloats.Solve.Real use alike, atom, follows, lin, multiple, of_≡, ring, to_≡
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt, sqrt-mul-sqrt_of_nonneg
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use neg, rat, 𝟙, ◌*◌, ◌-◌
+from reals.Field.FieldLaws use rat-pos, ≤_of_<
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use inv, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub embed : T.Vector → V
+embed a = (rat a.0, rat a.1, rat a.2)
+
+abbrev inner : T.Vector → T.Vector → ℚ
+inner a b = a.0 *ᵣ b.0 +ᵣ a.1 *ᵣ b.1 +ᵣ a.2 *ᵣ b.2
+
+embed_dot : (a b : T.Vector) → rat (inner a b) ≡ dot (embed a) (embed b)
+embed_dot a b =
+    rw (rat-add (a.0 *ᵣ b.0 +ᵣ a.1 *ᵣ b.1) (a.2 *ᵣ b.2),
+        rat-add (a.0 *ᵣ b.0) (a.1 *ᵣ b.1), rat-mul a.0 b.0, rat-mul a.1 b.1, rat-mul a.2 b.2)
+        (ring (reify atom) unfold alike in tt)
+
+pub embed_square : (v : T.Vector) → dot (embed v) (embed v) ≡ rat (T.square v)
+embed_square v = sym (embed_dot v v)
+
+embed_cross : (a b : T.Vector) → embed (T.cross a b) ≡ cross (embed a) (embed b)
+embed_cross a b = λ z. (minor a.1 b.2 a.2 b.1 z, minor a.2 b.0 a.0 b.2 z, minor a.0 b.1 a.1 b.0 z)
+  where
+    minor : (x y u v : ℚ) → rat {R = ℝ} (Q.◌-◌ (x *ᵣ y) (u *ᵣ v)) ≡
+        rat x * rat y - rat u * rat v
+    minor x y u v = rw (rat-sub (x *ᵣ y) (u *ᵣ v), rat-mul x y, rat-mul u v)
+        (ring (reify atom) unfold alike in tt)
+
+embed_end : (L : ℝ) (a : T.Vector) →
+    C.endpoint L a ≡ scale (L * rat (inv (T.square a))) (embed a)
+embed_end L a = λ z. (part L a.0 (T.square a) z, part L a.1 (T.square a) z, part L a.2 (T.square a) z)
+  where
+    part : (L : ℝ) (x s : ℚ) → E.target L x s ≡ L * rat (inv s) * rat x
+    part L x s = rw (rat-mul x (inv s)) (ring (reify atom) unfold alike in tt)
+
+recip : (q : ℚ) → Q.𝟘 <ᵣ q → rat {R = ℝ} q * rat (inv q) ≡ 𝟙
+recip q low = sym (rat-mul q (inv q)) ∙ ap (rat {R = ℝ}) (mul-inv_of_pos q low)
+
+projection : (u v : T.Vector) → Q.𝟘 <ᵣ T.square v →
+    rat (R.ratio u v) * dot (embed v) (embed v) ≡ dot (embed u) (embed v)
+projection u v low =
+    rw (← embed_dot v v, ← embed_dot u v, rat-mul (inner u v) (inv (T.square v)))
+        (cancel _ _ _ (recip (T.square v) low))
+  where
+    cancel : (a q i : ℝ) → q * i ≡ 𝟙 → a * i * q ≡ a
+    cancel a q i law = to_≡ (lin (multiple a (of_≡ law)) (reify atom) unfold follows in tt)
+
+normal : (u v : T.Vector) → Q.𝟘 <ᵣ T.square (T.cross u v) →
+    let a = cross (embed u) (embed v) in dot a a * rat (inv (T.square (T.cross u v))) ≡ 𝟙
+normal u v low =
+    let a = T.cross u v in
+    let eq = embed_dot a a ∙ ap (λ n. dot n n) (embed_cross u v) in
+    ap (λ x. x * rat (inv (T.square a))) (sym eq) ∙ recip (T.square a) low
+
+abbrev pub input : T.Vector → T.Vector → T.Vector → V → V → V → V → Jet
+input u v w p h k r =
+    arguments (embed u) (embed v) (embed w) (minus h p) (minus k h) (minus r k)
+        (inv_sqrt (T.square v))
+
+abbrev pub reference : T.Vector → T.Vector → T.Vector → V → V → V → V → ℝ
+reference u v w p h k r =
+    let L = sqrt (rat (T.square v)) in
+    work (C.endpoint (neg L) (T.cross u v)) (C.endpoint L (T.cross v w))
+        (rat (R.ratio u v)) (rat (R.ratio w v)) p h k r
+
+abbrev pub reciprocal : T.Vector → T.Vector → T.Vector → ℝ
+reciprocal u v w = rat (inv (T.square (T.cross u v))) * rat (inv (T.square (T.cross v w)))
+
+pub differential : (u v w : T.Vector) (p h k r : V) →
+    Q.𝟘 <ᵣ T.square v → Q.𝟘 <ᵣ T.square (T.cross u v) → Q.𝟘 <ᵣ T.square (T.cross v w) →
+    Rate (input u v w p h k r) (reciprocal u v w) (reference u v w p h k r)
+differential u v w p h k r axis first last =
+    let q = T.square v in let L = sqrt (rat {R = ℝ} q) in
+    let ss = inv (T.square (T.cross u v)) in let tt2 = inv (T.square (T.cross v w)) in
+    let root = sqrt-mul-sqrt_of_nonneg (rat q) (≤_of_< _ _ (rat-pos ℝ q axis)) ∙ embed_dot v v in
+    let α = rat {R = ℝ} (R.ratio u v) in let β = rat {R = ℝ} (R.ratio w v) in
+    let X = embed_end (neg L) (T.cross u v) ∙ ap (scale (neg L * rat ss)) (embed_cross u v) in
+    let Z = embed_end L (T.cross v w) ∙ ap (scale (L * rat tt2)) (embed_cross v w) in
+    let result = angular_work (embed u) (embed v) (embed w) p h k r L (inv_sqrt q)
+        (rat ss) (rat tt2) α β root (inv_sqrt-mul-sqrt q axis)
+        (normal u v first) (normal v w last) (projection u v axis) (projection w v axis) in
+    (result.0, result.1 ∙ sym (λ z. work (X z) (Z z) α β p h k r))
+
+pub stored : (x : D.Points) (f : D.Frame) (p h k r : V) →
+    let q = T.exact x f in Q.𝟘 <ᵣ q.0 → Q.𝟘 <ᵣ q.1 → Q.𝟘 <ᵣ q.2 →
+    let u = T.delta (x f.ids.0) (x f.ids.1) in
+    let v = T.delta (x f.ids.1) (x f.ids.2) in
+    let w = T.delta (x f.ids.2) (x f.ids.3) in
+    Rate (input u v w p h k r) (reciprocal u v w) (reference u v w p h k r)
+stored x f p h k r = differential (T.delta (x f.ids.0) (x f.ids.1))
+    (T.delta (x f.ids.1) (x f.ids.2)) (T.delta (x f.ids.2) (x f.ids.3)) p h k r

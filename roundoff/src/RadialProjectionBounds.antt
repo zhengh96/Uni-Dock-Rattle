@@ -1,0 +1,88 @@
+-- A division can incur a large absolute error when r is tiny.
+-- Bound that error after multiplication by r, before using |x| ≤ 2r.
+from Prim.Native.Nat use ◌^◌
+from DockRoundoff.Optimization use Bounded
+from RattleFloats.Ieee use Float, binary64, div, mul
+from RattleFloats.Proofs.ErrorFree use div-fits, in_range, mul_good
+from RattleFloats.Proofs.FloatOps use div_val
+from RattleFloats.Proofs.Rounding use fl_error
+from RattleFloats.Rounds use bit
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, multiple, ring, ◌&◌, ◌✕◌
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use fl, val
+from reals.Rational.Rat use
+    abs, computes, inv, nat, ℚ, 𝟘, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from reals.Rational.RatFacts use mul-inv_of_pos
+from reals.Rational.RatLaws use total, ℚ_algebra
+from reals.Solver.Order use abs-mul, abs-≤, abs_nonneg, abs_of_nonneg, neg-≤-abs, ≤-abs
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+abbrev pub quotient : ℚ → ℚ → ℚ
+quotient r g = g * inv r
+
+pub positive : (r : ℚ) → bit 537 ≤ r → 𝟘 < r
+positive r low = lin low (reify atom) unfold follows in tt
+
+-- The additive term is half the spacing of the subnormal values.
+rounding : (q : ℚ) → abs (fl binary64 q - q) ≤ bit 53 * abs q + bit 1075
+rounding q =
+    let near = fl_error binary64 q in
+    abs-≤ ℚ_algebra _ _ (lin near (reify atom) unfold follows in tt)
+                         (lin near (reify atom) unfold follows in tt)
+
+abbrev pub Factor : ℚ → ℚ → Float → Type 0
+Factor r g k =
+    let q = quotient r g in
+    Good k × (abs q * r ≤ nat 4096) × (abs (val k - q) * r ≤ bit 40) ×
+    (abs (val k * r - g) ≤ bit 40)
+
+pub factor : (r g : Float) → Bounded r (nat 8) → Bounded g (nat 4096)
+    → bit 537 ≤ val r → Factor (val r) (val g) (div binary64 g r)
+factor r g R G low =
+    let x = val r in
+    let y = val g in
+    let q = quotient x y in
+    let pos = positive x low in
+    let nonneg = total x 𝟘 pos in
+    let apart : ¬ (x ≡ 𝟘) = λ e. pos (rw e (unfold computes in tt)) in
+    let identity : q * x ≡ y =
+        lin (multiple y (mul-inv_of_pos x pos)) (reify atom) unfold follows in tt in
+    let magnitude = abs-mul ℚ_algebra q x ∙ ap (λ t. abs q * t) (abs_of_nonneg ℚ_algebra x nonneg) in
+    let scaled : abs q * x ≤ nat 4096 = rw (← magnitude, identity) G.1 in
+    let room : abs q ≤ nat (2 ^ 1020) =
+        lin (abs_nonneg ℚ_algebra q ✕ low & scaled) (reify atom) unfold follows in tt in
+    let (finite, rounded) = div_val binary64 g r G.0.0 R.0.0 apart (in_range q room) in
+    let k = val (div binary64 g r) in
+    let high : x ≤ nat 8 = lin (≤-abs ℚ_algebra x & R.1) (reify atom) unfold follows in tt in
+    let loss : abs (k - q) * x ≤ bit 40 =
+        rw rounded (lin (nonneg ✕ rounding q & scaled & high) (reify atom) unfold follows in tt) in
+    let residual : k * x - y ≡ (k - q) * x = lin identity (reify atom) unfold follows in tt in
+    ((finite, div-fits binary64 g r), scaled, loss,
+     rw (residual, abs-mul ℚ_algebra (k - q) x, abs_of_nonneg ℚ_algebra x nonneg) loss)
+
+pub component : (r g : ℚ) (k x : Float) → Factor r g k → Bounded x (nat 2 * r)
+    → let y = mul binary64 k x in
+      Good y × (abs (val y - g * val x * inv r) ≤ bit 38)
+component r g k x h X =
+    let q = quotient r g in
+    let d = val k - q in
+    let u = val x in
+    let exact = g * u * inv r in
+    let p = val k * u in
+    let size : abs exact ≤ nat 8192 =
+        let eq : exact ≡ q * u = ring (reify atom) unfold alike in tt in
+        rw (eq, abs-mul ℚ_algebra q u)
+          (lin (abs_nonneg ℚ_algebra q ✕ X.1 & h.1) (reify atom) unfold follows in tt) in
+    let propagated : abs (p - exact) ≤ bit 39 =
+        let eq : p - exact ≡ d * u = ring (reify atom) unfold alike in tt in
+        rw (eq, abs-mul ℚ_algebra d u)
+          (lin (abs_nonneg ℚ_algebra d ✕ X.1 & h.2) (reify atom) unfold follows in tt) in
+    let parts = size & ≤-abs ℚ_algebra exact & neg-≤-abs ℚ_algebra exact &
+                propagated & ≤-abs ℚ_algebra (p - exact) & neg-≤-abs ℚ_algebra (p - exact) in
+    let bound = abs-≤ ℚ_algebra p (nat 8193)
+        (lin parts (reify atom) unfold follows in tt) (lin parts (reify atom) unfold follows in tt) in
+    let (good, rounded) = mul_good k x h.0 X.0 (lin bound (reify atom) unfold follows in tt) in
+    let delta = fl binary64 p - p in
+    let errors = parts & bound & rounding p & ≤-abs ℚ_algebra delta & neg-≤-abs ℚ_algebra delta in
+    (good, rw rounded (abs-≤ ℚ_algebra _ _ (lin errors (reify atom) unfold follows in tt)
+                                            (lin errors (reify atom) unfold follows in tt)))

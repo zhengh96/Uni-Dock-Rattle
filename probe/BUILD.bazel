@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "contact_probe",
+    fallback = False,
+    o3 = True,
+    whole_program = True,
+    deps = [
+        "//kernel:contact",
+        "@rattle//library/std",
+    ],
+)

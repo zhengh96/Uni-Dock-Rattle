@@ -1,0 +1,7 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "physics",
+    visibility = ["//visibility:public"],
+    deps = ["//gaussian:gaussian", "//kernel:contact", "@rattle//library/std"],
+)

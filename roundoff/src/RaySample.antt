@@ -1,0 +1,91 @@
+-- A candidate supplied by one explicit D,H,A call. Its pairing with
+-- the selected donor and the score argument is established separately.
+use DockAnalysis.ExplicitDifferential as E
+from DockRoundoff.DirectionBound use Range, from_vectors
+from DockRoundoff.Distance use Coordinate, exact2
+from DockRoundoff.ExplicitAngle use threshold
+from DockRoundoff.ExplicitRays use guarded_ray
+use DockRoundoff.GradientNative as N
+from DockRoundoff.Optimization use Bounded
+from DockRoundoff.RayCertificate use Finite, analytical
+from DockRoundoff.RayCosine use cosine, switch_from_coordinates
+from DockRoundoff.RayDerivative use Bounds
+from DockRoundoff.RayDomain use minimum
+from DockRoundoff.RayPath use target
+use DockRoundoff.RayWeight as W
+from Physics use zero
+from RattleFloats.Ieee use Float, eq
+from RattleFloats.Proofs.Real use ◌<◌ as ◌≺◌
+from RattleFloats.Rounds use bit, real
+from RattleFloats.Tracked use Good
+from RattleFloats.Value use val
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use abs, rat, 𝟘, ◌-◌, ◌+◌, ◌≤◌
+from reals.Rational.Rat use computes, nat, ◌≤◌ as ◌≤ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from reals.Rational.RatLaws use ℚ_algebra
+from reals.Solver.Order use abs_of_nonneg
+from std.Bool use false
+from std.Path use ◌≡◌
+
+abbrev pub Site : Type 0
+Site = Float × Float × Float
+
+abbrev pub Valid : Site → Type 0
+Valid p = Coordinate p.0 × Coordinate p.1 × Coordinate p.2
+
+abbrev pub Near : Site → Site → Type 0
+Near d h = exact2 d.0 d.1 d.2 h.0 h.1 h.2 <ᵣ nat 64
+
+abbrev pub reference : Site → Site → Site → E.Rows
+reference d h a = target d.0 d.1 d.2 a.0 a.1 a.2 h.0 h.1 h.2
+
+abbrev pub angle_at : Site → Site → Site → ℝ
+angle_at d h a = cosine d.0 d.1 d.2 a.0 a.1 a.2 h.0 h.1 h.2
+
+abbrev pub Ramp : Site → Site → Site → Type 0
+Ramp d h a =
+    let t = angle_at d h a in
+    (rat threshold + rat (bit 32) ≺ t) × (t + rat (bit 32) ≺ 𝟘)
+
+abbrev pub Calls : Site → Site → Site → N.direction_ray_result → N.direction_ray_result →
+    N.explicit_direction_result → N.explicit_tangent_result → Type 0
+Calls d h a left right angle g =
+    let p = left.2 in let q = right.2 in
+    N.direction_ray d.0 d.1 d.2 h.0 h.1 h.2 left ×
+    N.direction_ray a.0 a.1 a.2 h.0 h.1 h.2 right ×
+    (val minimum ≤ᵣ val left.1) × (val minimum ≤ᵣ val right.1) ×
+    N.explicit_direction p.1 p.2 p.3 q.1 q.2 q.3 angle ×
+    N.explicit_tangent left.1 right.1 angle.0 p.1 p.2 p.3 q.1 q.2 q.3 g
+
+bounded : (w : Float) → Good w → Range w → Bounded w (nat 1)
+unfolding val computes
+bounded w good limits =
+    (good, rw (abs_of_nonneg ℚ_algebra (val w) limits.1) limits.2)
+
+pub sample : (d h a : Site) (left right : N.direction_ray_result)
+    (angle : N.explicit_direction_result) (g : N.explicit_tangent_result)
+    → Valid d → Valid h → Valid a → Near d h → Near a h → Ramp d h a
+    → Calls d h a left right angle g →
+    let t = angle_at d h a in
+    (eq angle.2 zero ≡ false) × Bounded angle.1 (nat 1) ×
+    (abs (real angle.1 - W.weight t) ≤ rat (bit 32)) ×
+    Bounds g (reference d h a) ×
+    (Finite g.2.0 g.3.0 g.4.0 × Finite g.2.1 g.3.1 g.4.1 × Finite g.2.2 g.3.2 g.4.2)
+sample d h a left right angle g D H A first second ramp calls =
+    let P = (guarded_ray d.0 d.1 d.2 h.0 h.1 h.2 left D.0 D.1 D.2 H.0 H.1 H.2
+        first calls.0 calls.2).1 in
+    let Q = (guarded_ray a.0 a.1 a.2 h.0 h.1 h.2 right A.0 A.1 A.2 H.0 H.1 H.2
+        second calls.1 calls.3).1 in
+    let p = left.2 in let q = right.2 in
+    let limits = from_vectors p.1 p.2 p.3 q.1 q.2 q.3 angle
+        P.0 P.1 P.2 Q.0 Q.1 Q.2 calls.4 in
+    let stable = (switch_from_coordinates d.0 d.1 d.2 a.0 a.1 a.2 h.0 h.1 h.2
+        left right angle D.0 D.1 D.2 A.0 A.1 A.2 H.0 H.1 H.2
+        first second calls.0 calls.1 calls.2 calls.3 calls.4).1 in
+    let proof = analytical {Domain = λ _. Unit {0}} d.0 d.1 d.2 a.0 a.1 a.2 h.0 h.1 h.2
+        left right angle D.0 D.1 D.2 A.0 A.1 A.2 H.0 H.1 H.2
+        first second calls.0 calls.1 calls.2 calls.3 calls.4 ramp.0 ramp.1 in
+    let rows = proof.1 g calls.5 in
+    (proof.0, bounded angle.1 (stable.2 ramp.0 ramp.1).0 limits,
+     W.transfer _ angle.1 angle.2 stable ramp.0 ramp.1, rows.0, (rows.1, rows.2, rows.3))

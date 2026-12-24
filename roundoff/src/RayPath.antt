@@ -1,0 +1,113 @@
+-- At the input words, identify the exact gradient reference with the
+-- derivative of the clamped weight along three moving Cartesian sites.
+from DockAnalysis.Displacement use offset
+use DockAnalysis.ExplicitDifferential as E
+from DockAnalysis.Geometry use Curve, Regular, Vector, Velocity, cosine, dot, norm, reciprocal
+use DockRoundoff.DirectionMargin as D
+from DockRoundoff.Distance use exact2
+from DockRoundoff.ExplicitAngle use threshold
+from DockRoundoff.ExplicitGain use width
+use DockRoundoff.RayCosine as C
+from DockRoundoff.RayDerivative use aligned, reference
+from DockRoundoff.RayGain use same_width
+from RattleFloats.Ieee use Float
+from RattleFloats.Proofs.Real use rat-add, rat-mul, rat-sub, rat_mono, total, ℝ_algebra, ◌<◌ as ◌≺◌
+from RattleFloats.Rounds use bit
+from RattleFloats.Value use val
+from reals.Analysis.Partial use DerivAt
+from reals.Analysis.Sqrt use inv_sqrt, inv_sqrt-mul-sqrt, sqrt, sqrt-pos
+from reals.Dedekind use ℝ
+from reals.Dedekind.Real use ℝ_field
+from reals.Field.CompleteField use inv, neg, rat, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌<◌
+from reals.Field.FieldLaws use mul_comm, not-≤_of_<, rat-pos, <_of_gap
+from reals.Field.Strict use inv_unique
+use reals.Rational.Rat as Q
+from reals.Rational.Rat use computes, ℚ, ◌*◌ as ◌*ᵣ◌, ◌+◌ as ◌+ᵣ◌, ◌-◌ as ◌-ᵣ◌, ◌<◌ as ◌<ᵣ◌
+from reals.Solver.Ring use rat-neg
+from std.Logic use inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub point : Float → Float → Float → Vector
+point a b c = (rat (val a), rat (val b), rat (val c))
+
+abbrev pub target : Float → Float → Float → Float → Float → Float → Float → Float → Float → E.Rows
+target a b c x y z u v w =
+    reference (exact2 a b c u v w) (exact2 x y z u v w)
+        (val a -ᵣ val u) (val b -ᵣ val v) (val c -ᵣ val w)
+        (val x -ᵣ val u) (val y -ᵣ val v) (val z -ᵣ val w)
+
+abbrev vector : ℚ → ℚ → ℚ → Vector
+vector a b c = (rat a, rat b, rat c)
+
+shift : (a b c u v w : Float) (p q : Vector) →
+    p ≡ point a b c → q ≡ point u v w →
+    offset p q ≡ vector (val a -ᵣ val u) (val b -ᵣ val v) (val c -ᵣ val w)
+shift a b c u v w p q hp hq =
+    rw (hp, hq, rat-sub (val a) (val u), rat-sub (val b) (val v), rat-sub (val c) (val w)) refl
+
+square : (a b c : ℚ) → dot (vector a b c) (vector a b c)
+    ≡ rat (a *ᵣ a +ᵣ b *ᵣ b +ᵣ c *ᵣ c)
+square a b c =
+    rw (rat-add (a *ᵣ a +ᵣ b *ᵣ b) (c *ᵣ c), rat-add (a *ᵣ a) (b *ᵣ b),
+        rat-mul a a, rat-mul b b, rat-mul c c) refl
+
+radius : (a b c : ℚ) (p : Vector) (ok : 𝟘 < dot p p) → p ≡ vector a b c →
+    inv (norm p) (inr (sqrt-pos _ ok)) ≡ inv_sqrt (a *ᵣ a +ᵣ b *ᵣ b +ᵣ c *ᵣ c)
+radius a b c p ok hp =
+    let q = a *ᵣ a +ᵣ b *ᵣ b +ᵣ c *ᵣ c in
+    let value = ap (λ u. dot u u) hp ∙ square a b c in
+    let pos : Q.𝟘 <ᵣ q = λ bad. not-≤_of_< 𝟘 (dot p p) ok
+        (rw (value) (rat_mono q Q.𝟘 bad)) in
+    let unit : norm p * inv_sqrt q ≡ 𝟙 =
+        mul_comm (norm p) (inv_sqrt q) ∙
+        ap (λ z. inv_sqrt q * sqrt z) value ∙ inv_sqrt-mul-sqrt q pos in
+    inv_unique (norm p) (inv_sqrt q) (inr (sqrt-pos _ ok)) unit
+
+pub width_positive : 𝟘 < rat {R = ℝ} width
+width_positive = rat-pos ℝ width (unfold computes in λ bad. bad)
+
+unit_width : rat {R = ℝ} width * rat D.gain ≡ 𝟙
+unit_width = sym (rat-mul width D.gain) ∙ ap (λ x. rat {R = ℝ} x) same_width
+
+interior : (t : ℝ) → rat threshold + rat (bit 32) ≺ t → t + rat (bit 32) ≺ 𝟘 →
+    (neg (rat width) < t) × (t < 𝟘)
+interior t lo hi =
+    let gap = rat-pos ℝ (bit 32) (unfold computes in λ bad. bad) in
+    (rw (← rat-neg ℝ_algebra width) (<_of_gap _ t _ gap (total _ _ lo)),
+     <_of_gap t 𝟘 _ gap (total _ _ hi))
+
+mod _ {κ} {Domain : ℝ → Type κ} where
+  pub derivative : (a b c x y z u v w : Float)
+      (donor hydrogen acceptor : Curve {D = Domain})
+      (left : Regular (E.ray donor hydrogen)) (right : Regular (E.ray acceptor hydrogen))
+      (s : ℝ) (h : Domain s) (pd ph pa : Vector)
+      → donor s h ≡ point a b c → hydrogen s h ≡ point u v w → acceptor s h ≡ point x y z
+      → Velocity donor s h pd → Velocity hydrogen s h ph → Velocity acceptor s h pa
+      → let t = C.cosine a b c x y z u v w in
+        rat threshold + rat (bit 32) ≺ t → t + rat (bit 32) ≺ 𝟘 →
+        let angle = cosine (E.ray donor hydrogen) (E.ray acceptor hydrogen) left right in
+        DerivAt (λ m j. E.weight (rat width) width_positive (angle m j)) s h
+            (E.work (target a b c x y z u v w) pd ph pa)
+  derivative a b c x y z u v w donor hydrogen acceptor left right s h pd ph pa
+             d p e vd vh va lo hi =
+      let l = exact2 a b c u v w in let r = exact2 x y z u v w in
+      let A = val a -ᵣ val u in let B = val b -ᵣ val v in let F = val c -ᵣ val w in
+      let X = val x -ᵣ val u in let Y = val y -ᵣ val v in let Z = val z -ᵣ val w in
+      let m = E.ray donor hydrogen in let n = E.ray acceptor hydrogen in
+      let P = m s h in let Q = n s h in
+      let I = reciprocal m left s h in let J = reciprocal n right s h in
+      let U = shift a b c u v w _ _ d p in let V = shift x y z u v w _ _ e p in
+      let L = radius A B F P (left s h) U in let R = radius X Y Z Q (right s h) V in
+      let angle = cosine m n left right in
+      let same : angle s h ≡ C.cosine a b c x y z u v w =
+          sym (E.normalized I J P Q) ∙
+          (λ τ. dot (E.scale (L τ) (U τ)) (E.scale (R τ) (V τ))) ∙
+          sym (λ τ. dot (aligned l A B F τ) (aligned r X Y Z τ)) in
+      let inside = interior (C.cosine a b c x y z u v w) lo hi in
+      let slope = E.explicit_slope (rat width) (rat D.gain) width_positive unit_width
+          donor hydrogen acceptor left right s h pd ph pa vd vh va
+          (rw (same) inside.0) (rw (same) inside.1) in
+      let agree : E.rows (rat D.gain) I J P Q ≡ target a b c x y z u v w =
+          λ τ. E.rows (rat D.gain) (L τ) (R τ) (U τ) (V τ) in
+      subst (λ rows. DerivAt (λ m j. E.weight (rat width) width_positive (angle m j)) s h
+          (E.work rows pd ph pa)) agree slope
