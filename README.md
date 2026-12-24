@@ -24,7 +24,8 @@ See [what was measured on specific binaries](docs/verified-share.md).
 The source code in this repository is licensed under [Apache-2.0](LICENSE).
 This development preview provides source and reproducible build materials.
 Prebuilt CPU packages and runtime images are distributed with the release
-checksums and notices in this repository.
+checksums and notices in this repository. The current source and CPU package are
+available from the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview).
 If you have only this source tree, start with the native build. The
 reference executable and its objects are used solely for separate
 comparisons. The candidate does not import, link or call them.
@@ -214,8 +215,7 @@ with venv and pip, rustup and [Bazelisk](https://bazel.build/install/bazelisk)
 installed as `bazel`. The pins select [Bazel 9.3.1](.bazelversion) and
 [Rust nightly 2026-08-15](MODULE.bazel). The test suite was run with GCC 13.3.0 and
 GNU binutils 2.40 (conda-forge `gcc_linux-64` and `binutils`). Allow network access for dependencies
-and the time, memory and disk in [resource needs](#resource-needs). There is
-the release includes a Linux CPU package and a runtime Docker recipe, so
+and the time, memory and disk in [resource needs](#resource-needs). The release includes a Linux CPU package and a runtime Docker recipe, so
 ordinary use does not require a Rattle compiler bootstrap. Source builds still
 require the pinned toolchain and dependencies. Allow
 additional time and disk space for Bazel, diagnostics and the negative
