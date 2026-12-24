@@ -22,8 +22,9 @@ See [what was measured on specific binaries](docs/verified-share.md).
 | Review an implementation | [Full engineering audit](#full-engineering-audit) | The build environment and a separate pinned upstream checkout for fixtures and dispatcher tests |
 
 The source code in this repository is licensed under [Apache-2.0](LICENSE).
-There is no public download or redistribution grant here for prebuilt
-packages, the tool image or the runtime image.
+This development preview provides source and reproducible build materials.
+Prebuilt CPU packages and runtime images are distributed with the release
+checksums and notices in this repository.
 If you have only this source tree, start with the native build. The
 reference executable and its objects are used solely for separate
 comparisons. The candidate does not import, link or call them.
@@ -214,8 +215,9 @@ installed as `bazel`. The pins select [Bazel 9.3.1](.bazelversion) and
 [Rust nightly 2026-08-15](MODULE.bazel). The test suite was run with GCC 13.3.0 and
 GNU binutils 2.40 (conda-forge `gcc_linux-64` and `binutils`). Allow network access for dependencies
 and the time, memory and disk in [resource needs](#resource-needs). There is
-currently no supported route that skips the compiler bootstrap. A prebuilt
-toolchain image will be offered only after its content review. Allow
+the release includes a Linux CPU package and a runtime Docker recipe, so
+ordinary use does not require a Rattle compiler bootstrap. Source builds still
+require the pinned toolchain and dependencies. Allow
 additional time and disk space for Bazel, diagnostics and the negative
 controls. The build checks both [source inventories](docs/native-identity.md).
 Place `HOME` and `TMPDIR` on a filesystem with enough free space for build

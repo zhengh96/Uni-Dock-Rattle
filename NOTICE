@@ -3,10 +3,9 @@ Copyright 2026 Hang Zheng
 
 This product includes software derived from Uni-Dock
 (https://github.com/dptech-corp/unidock-agent, revision
-bd2c5a876ac95e2047f53b2faf5c34325614fa6e), Copyright 2025 DP Technology,
+bd2c5a876ac95e2047f53b2faf5c34325614fa6e),
 licensed under the Apache License, Version 2.0. The following files contain
-Portions Copyright 2025 DP Technology and were reimplemented for Rattle by
-Hang Zheng in 2026:
+portions reimplemented for Rattle by Hang Zheng in 2026:
 
 - physics/src/vina.rs: the SEARCH and RESCORE weight sets of
   unidock/unidock_engine/src/model/model.h.
