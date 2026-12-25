@@ -5,7 +5,10 @@ includes the numerical executable, the ud2 launcher and Python dependencies.
 It has no Rattle compiler. A Docker save archive for candidate C is available
 in the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview)
 as `unidock-rattle-0.1.0-cpu-preview-image.tar.gz`. Load it locally and use
-the resulting image ID. A Docker Hub registry reference is not published yet.
+the resulting image ID. The same image is published at
+`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview` with manifest digest
+`sha256:35eef2485874d701507bc9beb774163e2e6b2ef094d9fa44d51289fa0a0838f0`.
+Use the registry tag only after checking the digest in your environment.
 The archive was built and run on the dedicated Linux host. Its finite
 container audit is disclosed as blocked because generic base-image, Python
 and RDKit strings matched the audit vocabulary. The package binding matched
@@ -37,6 +40,11 @@ opts=(--rm --pull=never --network none --read-only --cap-drop ALL
 docker run "${opts[@]}" "${IMAGE:?}" --version
 docker run "${opts[@]}" --mount "type=bind,src=$PWD,dst=/work" "$IMAGE" input.yaml
 ```
+
+To use the registry image, set `IMAGE` to
+`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview` and run
+`docker pull --pull=always "$IMAGE"` before the commands above. The GitHub
+Release archive remains available for offline loading and digest-pinned use.
 
 Check the exit status, log and requested SDF outputs. Keep separate working
 directories for separate runs. No compiler, host Python or GPU is needed.

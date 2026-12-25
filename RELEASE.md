@@ -27,6 +27,12 @@ candidate C, and an exact scan found no internal paths, private repository
 names, GitHub tokens or OpenSSH private-key markers. This preview does not
 claim that the finite audit passed.
 
+The same image is available from Docker Hub as
+`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview`. Its Docker Registry
+manifest digest is
+`sha256:35eef2485874d701507bc9beb774163e2e6b2ef094d9fa44d51289fa0a0838f0`.
+The GitHub archive remains the offline delivery and checksum-pinned option.
+
 Use the synthetic first-run guide before providing real prepared DMS inputs.
 Real inputs, output poses and benchmark records remain the responsibility of
 the user. The CPU preview has no GPU backend and does not prepare raw

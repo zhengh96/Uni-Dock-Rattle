@@ -25,7 +25,8 @@ The source code in this repository is licensed under [Apache-2.0](LICENSE).
 This development preview provides source and reproducible build materials.
 The prebuilt CPU package is distributed with the release checksums. The
 runtime Docker recipe and a Docker save archive of the candidate C image are
-included. A Docker Hub registry reference is still pending. The current source,
+included. The CPU image is also published at
+`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview`. The current source,
 CPU package and image archive are
 available from the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview).
 If you have only this source tree, start with the native build. The
