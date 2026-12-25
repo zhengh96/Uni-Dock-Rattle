@@ -165,5 +165,6 @@ before installation. Two generated searches passed readback. Two separate
 Astex 1G9V searches with seed 1234567 each returned ten poses. The SDF
 digest on both was
 `27ff101d8ebb183d35da7582f2744955f745fa55ee702fb28229721dee46b4fe`.
-The data were mounted at runtime. These checks do not qualify a different
-package, a registry transfer or the pending release candidate.
+The data were mounted at runtime. These checks are historical evidence for the
+rehearsal package only. They do not qualify the published `v0.1.0-cpu-preview`
+package or registry image.
