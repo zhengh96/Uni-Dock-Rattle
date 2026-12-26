@@ -5,13 +5,21 @@ databases and writes SDF poses and scores. Its Linux x86-64 package
 combines a [Rattle](https://github.com/anthropics/rattle) numerical
 executable with a Python `ud2` launcher and Python API.
 
-**Development preview.** Compatibility with Uni-Dock 0.4.8 is a target.
-Replacement acceptance, performance parity and release approval remain
-open. Verified Rattle CPU time share is **unmeasured** for a new build.
-See [what was measured on specific binaries](docs/verified-share.md).
+**Research preview.** We used docking to study what Rattle can verify
+in scientific software. On a previously seen 396-system panel, the frozen
+CPU preview used 37.42% less command CPU time than the pinned reference.
+Eight of nine quality endpoints could not rule out regression.
+Reviewed instructions with function-level numerical and mutation checks
+accounted for an estimated 14.81% of whole-command CPU time. Runtime
+preconditions remain open. New builds are unmeasured.
+
+Read the [study results and limitations](docs/cpu-preview-results.md)
+and [execution counting rules](docs/verified-share.md). Active development
+is paused. We welcome independent replication of the frozen preview.
 
 | Goal | Start here | What you need |
 |---|---|---|
+| Reproduce the released CPU examples | [Installation, two propane searches and two TYK2 searches](docs/cpu-preview-results.md#reproducing-the-preview) | Linux x86-64 AVX2, Python 3.12, curl and a fresh working directory |
 | Run without building Rattle or installing Python | [CPU container and two example searches](docs/container-runtime.md) | The public CPU image archive or a local Docker build, Docker on Linux x86-64 with AVX2 |
 | Rebuild the engine with a prebuilt Rattle compiler | [Install the pinned compiler and standalone AnTT](containers/toolchain/README.md#receiver) | A reviewed tool image, authenticated sources and the native build dependencies below |
 | Run an existing package | [Install the runtime and check the CLI](docs/preview-runtime.md#use-an-existing-package) | A trusted package, an independently saved manifest digest, Linux x86-64 with AVX2 and Python 3.12 |
@@ -26,9 +34,10 @@ This development preview provides source and reproducible build materials.
 The prebuilt CPU package is distributed with the release checksums. The
 runtime Docker recipe and a Docker save archive of the candidate C image are
 included. The CPU image is also published at
-`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview`. The current source,
+`docker.io/zhengh96/unidock-rattle:0.1.0-cpu-preview`. The frozen source snapshot,
 CPU package and image archive are
 available from the [0.1.0 CPU preview release](https://github.com/zhengh96/Uni-Dock-Rattle/releases/tag/v0.1.0-cpu-preview).
+The replay tools were added to `main` after the release and are absent from the frozen tag.
 If you have only this source tree, start with the native build. The
 reference executable and its objects are used solely for separate
 comparisons. The candidate does not import, link or call them.

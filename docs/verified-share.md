@@ -1,5 +1,9 @@
 # Verified Rattle CPU time share
 
+For the frozen CPU preview see the [396-system measurements](cpu-preview-results.md#execution-attribution).
+The numerical process and the complete command have different denominators.
+The records below refer to earlier experiments.
+
 **Evidence status.** This tree contains none of the raw sample streams,
 instruction maps, plans, result records or replay readers and tests
 behind the percentages on this page. Every sample count and share below

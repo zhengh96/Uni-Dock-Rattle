@@ -1209,3 +1209,14 @@
 /unidock_rattle/api/python/__init__.py -export-ignore
 /unidock_rattle/api/python/pipeline.py -export-ignore
 /versions.env -export-ignore
+/docs/cpu-preview-results.md -export-ignore
+/examples/preview-replay -export-ignore
+/examples/preview-replay/INVENTORY -export-ignore
+/examples/preview-replay/README.md -export-ignore
+/examples/preview-replay/RECEIPT.md -export-ignore
+/examples/preview-replay/SHA256SUMS -export-ignore
+/examples/preview-replay/START.md -export-ignore
+/examples/preview-replay/TYK2.md -export-ignore
+/examples/preview-replay/controls.py -export-ignore
+/examples/preview-replay/rerun.py -export-ignore
+/examples/preview-replay/tyk2.py -export-ignore

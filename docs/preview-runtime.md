@@ -2,6 +2,11 @@
 
 ## Use an existing package
 
+The [0.1.0 preview instructions](cpu-preview-results.md#reproducing-the-preview)
+give the current asset and manifest identities. When continuing with the
+portable example after these checks, return to the checkout with
+`cd "$project"` before copying relative paths.
+
 Use a trusted, intact package directory on Linux x86-64 with AVX2.
 Keep `bin/ud2`, `libexec/dock`, Python files, `requirements.txt` and
 `manifest.json` together. The package runs without Bazel, Rust, the
@@ -34,7 +39,7 @@ cmp requirements.txt "$package/requirements.txt"
 runtime=$(mktemp -d)
 python3.12 -I -m venv "$runtime/env"
 source "$runtime/env/bin/activate"
-python -I -m pip install --only-binary=:all: -r "$project/requirements.txt"
+python -I -m pip install --require-hashes --only-binary=:all: -r "$project/requirements.lock"
 python -I -m pip check
 ```
 
